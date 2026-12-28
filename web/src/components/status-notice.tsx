@@ -21,6 +21,8 @@ export const emptyCopy = {
 };
 
 export const errorCopy = {
+  login: "登录失败。检查 API 是否可用后重试。",
+  session: "登录状态确认失败。检查 API 是否可用后重试。",
   desk: "值班台加载失败。检查网络后重试，或打开故障页查看列表。",
   incidents: "故障列表加载失败。检查网络后重试，或回到值班台看待办。",
   schedules: "排班加载失败。检查网络后重试，或请管理员确认排班服务可用。",
