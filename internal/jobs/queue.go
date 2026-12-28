@@ -85,7 +85,7 @@ func (q *Queue) Fail(ctx context.Context, id, lastError string, retryAt time.Tim
 		set locked_at = null,
 		    last_error = $2,
 		    run_at = $3
-		where id = $1
+		where id = $1 and locked_at is not null
 	`, id, lastError, retryAt.UTC())
 	return err
 }

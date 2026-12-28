@@ -346,6 +346,9 @@ func (e *Engine) handleSnooze(ctx context.Context, payload jobPayload) error {
 		return nil
 	}
 	if inc.Status == "Snoozed" {
+		if !snoozeDue(inc, e.now()) {
+			return nil
+		}
 		updated, err := e.expireSnooze(ctx, inc.ID)
 		if err != nil {
 			return err
@@ -398,6 +401,10 @@ func (e *Engine) handleSnooze(ctx context.Context, payload jobPayload) error {
 	return e.MaybeStart(ctx, payload.IncidentID)
 }
 
+func snoozeDue(inc sqlc.Incident, now time.Time) bool {
+	return inc.SnoozedUntil.Valid && !inc.SnoozedUntil.Time.After(now)
+}
+
 func (e *Engine) expireSnooze(ctx context.Context, incidentID pgtype.UUID) (bool, error) {
 	tx, err := e.db.Begin(ctx)
 	if err != nil {
@@ -412,6 +419,8 @@ func (e *Engine) expireSnooze(ctx context.Context, incidentID pgtype.UUID) (bool
 		    updated_at = $2,
 		    version = version + 1
 		where id = $1 and status = 'Snoozed'
+		  and snoozed_until is not null
+		  and snoozed_until <= $2
 	`, incidentID, e.now())
 	if err != nil {
 		return false, err

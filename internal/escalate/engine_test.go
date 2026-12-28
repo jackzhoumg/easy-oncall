@@ -1392,3 +1392,83 @@ func TestSnoozeRescheduleSurvivesCompleteAfterExpiry(t *testing.T) {
 		t.Fatalf("rescheduled run_at = %s, want %s", runAt.UTC(), rescheduleAt)
 	}
 }
+
+func TestClaimedSnoozeDoesNotExpireAfterReschedule(t *testing.T) {
+	h := newEngine(t)
+	id := h.createIncident("Triggered")
+	if err := h.Start(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.db.Exec(context.Background(), `
+		update incidents
+		set status = 'Snoozed', assignee_id = $2, snoozed_until = $3, version = version + 1
+		where id = $1`, id, h.userA, h.now.Add(-time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	h.upsertJob("snooze", "snooze:"+id, map[string]any{"incident_id": id}, h.now.Add(-time.Second))
+	claimed, err := h.queue.ClaimDue(context.Background(), 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var snoozeJob jobs.Job
+	for _, job := range claimed {
+		if job.Kind == "snooze" {
+			snoozeJob = job
+		}
+	}
+	if snoozeJob.Kind != "snooze" {
+		t.Fatalf("claimed = %+v, want snooze job", claimed)
+	}
+
+	rescheduleAt := h.now.Add(15 * time.Minute)
+	if _, err := h.db.Exec(context.Background(), `
+		update incidents
+		set status = 'Snoozed', assignee_id = $2, snoozed_until = $3, version = version + 1
+		where id = $1`, id, h.userA, rescheduleAt); err != nil {
+		t.Fatal(err)
+	}
+	h.upsertJob("snooze", "snooze:"+id, map[string]any{"incident_id": id}, rescheduleAt)
+
+	if err := h.HandleJob(context.Background(), snoozeJob); err != nil {
+		t.Fatal(err)
+	}
+	inc := h.incident(id)
+	if inc.Status != "Snoozed" {
+		t.Fatalf("status = %s, want Snoozed after claimed handler ran before rescheduled due time", inc.Status)
+	}
+	if !inc.SnoozedUntil.Valid || inc.SnoozedUntil.Time.UTC().Sub(rescheduleAt).Abs() > time.Second {
+		t.Fatalf("snoozed_until = %v, want %s", inc.SnoozedUntil, rescheduleAt)
+	}
+	if got := len(h.events(id, "snooze_expired")); got != 0 {
+		t.Fatalf("snooze_expired events = %d, want 0 before rescheduled due time", got)
+	}
+	if got := len(h.notifiedByReason(id, "snooze_expired")); got != 0 {
+		t.Fatalf("snooze_expired notified events = %d, want 0 before rescheduled due time", got)
+	}
+
+	if err := h.queue.Complete(context.Background(), snoozeJob.ID); err != nil {
+		t.Fatal(err)
+	}
+	var remaining int
+	if err := h.db.QueryRow(context.Background(), `
+		select count(*) from jobs where unique_key = $1
+	`, "snooze:"+id).Scan(&remaining); err != nil {
+		t.Fatal(err)
+	}
+	if remaining != 1 {
+		t.Fatalf("snooze jobs = %d, want 1 so the rescheduled job can fire later", remaining)
+	}
+
+	h.now = rescheduleAt.Add(time.Second)
+	h.dueNow()
+	if err := h.Drain(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	inc = h.incident(id)
+	if inc.Status != "Triggered" {
+		t.Fatalf("status = %s, want Triggered after genuine rescheduled snooze expiry", inc.Status)
+	}
+	if got := len(h.notifiedByReason(id, "snooze_expired")); got != 1 {
+		t.Fatalf("snooze_expired notified events = %d, want 1 after genuine due expiry", got)
+	}
+}
