@@ -347,6 +347,174 @@ func TestResolveCancelsPendingIncidentJobs(t *testing.T) {
 	}
 }
 
+func TestAckResolveSnoozeAreIdempotentIncludingStaleVersion(t *testing.T) {
+	srv := newTestServer(t)
+	adminCookie := login(t, srv, "admin", "admin-pass")
+	memberCookie := login(t, srv, "member", "member-pass")
+	svcID := createTestService(t, srv, adminCookie, "idempotent")
+
+	inc := createManualIncident(t, srv, adminCookie, svcID, "idempotent ack", "P1")
+	acked := doJSON(t, srv, adminCookie, "POST", "/api/v1/incidents/"+inc.ID+"/ack", map[string]any{"version": inc.Version})
+	if acked.Code != http.StatusOK {
+		t.Fatalf("ack got %d body %s", acked.Code, acked.Body.String())
+	}
+	if err := json.Unmarshal(acked.Body.Bytes(), &inc); err != nil {
+		t.Fatal(err)
+	}
+	ackVersion := inc.Version
+	ackAssignee := inc.AssigneeID
+
+	repeatAck := doJSON(t, srv, memberCookie, "POST", "/api/v1/incidents/"+inc.ID+"/ack", map[string]any{"version": inc.Version})
+	if repeatAck.Code != http.StatusOK {
+		t.Fatalf("repeat ack got %d body %s, want 200", repeatAck.Code, repeatAck.Body.String())
+	}
+	if err := json.Unmarshal(repeatAck.Body.Bytes(), &inc); err != nil {
+		t.Fatal(err)
+	}
+	if inc.Status != "Acknowledged" || inc.Version != ackVersion || inc.AssigneeID != ackAssignee {
+		t.Fatalf("repeat ack mutated incident %+v", inc)
+	}
+
+	staleAck := doJSON(t, srv, memberCookie, "POST", "/api/v1/incidents/"+inc.ID+"/ack", map[string]any{"version": 1})
+	if staleAck.Code != http.StatusOK {
+		t.Fatalf("stale ack retry got %d body %s, want 200", staleAck.Code, staleAck.Body.String())
+	}
+	if err := json.Unmarshal(staleAck.Body.Bytes(), &inc); err != nil {
+		t.Fatal(err)
+	}
+	if inc.Status != "Acknowledged" || inc.Version != ackVersion {
+		t.Fatalf("stale ack retry body %+v", inc)
+	}
+
+	snoozed := doJSON(t, srv, adminCookie, "POST", "/api/v1/incidents/"+inc.ID+"/snooze", map[string]any{
+		"version":          inc.Version,
+		"duration_minutes": 15,
+	})
+	if snoozed.Code != http.StatusOK {
+		t.Fatalf("snooze got %d body %s", snoozed.Code, snoozed.Body.String())
+	}
+	if err := json.Unmarshal(snoozed.Body.Bytes(), &inc); err != nil {
+		t.Fatal(err)
+	}
+	snoozeVersion := inc.Version
+
+	repeatSnooze := doJSON(t, srv, memberCookie, "POST", "/api/v1/incidents/"+inc.ID+"/snooze", map[string]any{
+		"version":          inc.Version,
+		"duration_minutes": 30,
+	})
+	if repeatSnooze.Code != http.StatusOK {
+		t.Fatalf("repeat snooze got %d body %s, want 200", repeatSnooze.Code, repeatSnooze.Body.String())
+	}
+	if err := json.Unmarshal(repeatSnooze.Body.Bytes(), &inc); err != nil {
+		t.Fatal(err)
+	}
+	if inc.Status != "Snoozed" || inc.Version != snoozeVersion {
+		t.Fatalf("repeat snooze mutated incident %+v", inc)
+	}
+
+	staleSnooze := doJSON(t, srv, memberCookie, "POST", "/api/v1/incidents/"+inc.ID+"/snooze", map[string]any{
+		"version":          ackVersion,
+		"duration_minutes": 15,
+	})
+	if staleSnooze.Code != http.StatusOK {
+		t.Fatalf("stale snooze retry got %d body %s, want 200", staleSnooze.Code, staleSnooze.Body.String())
+	}
+
+	resolved := doJSON(t, srv, adminCookie, "POST", "/api/v1/incidents/"+inc.ID+"/resolve", map[string]any{"version": inc.Version})
+	if resolved.Code != http.StatusOK {
+		t.Fatalf("resolve got %d body %s", resolved.Code, resolved.Body.String())
+	}
+	if err := json.Unmarshal(resolved.Body.Bytes(), &inc); err != nil {
+		t.Fatal(err)
+	}
+	resolveVersion := inc.Version
+
+	repeatResolve := doJSON(t, srv, memberCookie, "POST", "/api/v1/incidents/"+inc.ID+"/resolve", map[string]any{"version": inc.Version})
+	if repeatResolve.Code != http.StatusOK {
+		t.Fatalf("repeat resolve got %d body %s, want 200", repeatResolve.Code, repeatResolve.Body.String())
+	}
+	if err := json.Unmarshal(repeatResolve.Body.Bytes(), &inc); err != nil {
+		t.Fatal(err)
+	}
+	if inc.Status != "Resolved" || inc.Version != resolveVersion {
+		t.Fatalf("repeat resolve mutated incident %+v", inc)
+	}
+
+	staleResolve := doJSON(t, srv, memberCookie, "POST", "/api/v1/incidents/"+inc.ID+"/resolve", map[string]any{"version": snoozeVersion})
+	if staleResolve.Code != http.StatusOK {
+		t.Fatalf("stale resolve retry got %d body %s, want 200", staleResolve.Code, staleResolve.Body.String())
+	}
+}
+
+func TestReassignOnTriggeredPersistsAssignee(t *testing.T) {
+	srv := newTestServer(t)
+	adminCookie := login(t, srv, "admin", "admin-pass")
+	svcID := createTestService(t, srv, adminCookie, "reassign-triggered")
+	inc := createManualIncident(t, srv, adminCookie, svcID, "triggered reassign", "P2")
+
+	var memberID string
+	if err := srv.DB.QueryRow(context.Background(), `select id from users where username = 'member'`).Scan(&memberID); err != nil {
+		t.Fatal(err)
+	}
+	reassigned := doJSON(t, srv, adminCookie, "POST", "/api/v1/incidents/"+inc.ID+"/reassign", map[string]any{
+		"version":     inc.Version,
+		"assignee_id": memberID,
+	})
+	if reassigned.Code != http.StatusOK {
+		t.Fatalf("reassign got %d body %s", reassigned.Code, reassigned.Body.String())
+	}
+	if err := json.Unmarshal(reassigned.Body.Bytes(), &inc); err != nil {
+		t.Fatal(err)
+	}
+	if inc.Status != "Triggered" || inc.AssigneeID != memberID {
+		t.Fatalf("reassign response %+v, want Triggered assignee %s", inc, memberID)
+	}
+
+	var storedAssignee *string
+	if err := srv.DB.QueryRow(context.Background(), `select assignee_id::text from incidents where id = $1`, inc.ID).Scan(&storedAssignee); err != nil {
+		t.Fatal(err)
+	}
+	if storedAssignee == nil || *storedAssignee != memberID {
+		t.Fatalf("stored assignee = %v, want %s", storedAssignee, memberID)
+	}
+}
+
+func TestReassignDoesNotCancelIncidentJobs(t *testing.T) {
+	srv := newTestServer(t)
+	adminCookie := login(t, srv, "admin", "admin-pass")
+	svcID := createTestService(t, srv, adminCookie, "reassign-jobs")
+	inc := createManualIncident(t, srv, adminCookie, svcID, "reassign keeps jobs", "P1")
+
+	if _, err := srv.DB.Exec(context.Background(), `
+		insert into jobs (kind, payload, run_at, unique_key)
+		values
+		  ('escalate', jsonb_build_object('incident_id', $1::text), now() + interval '5 minutes', $2),
+		  ('snooze', jsonb_build_object('incident_id', $1::text), now() + interval '15 minutes', $3)
+	`, inc.ID, "escalate:"+inc.ID, "snooze:"+inc.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	var memberID string
+	if err := srv.DB.QueryRow(context.Background(), `select id from users where username = 'member'`).Scan(&memberID); err != nil {
+		t.Fatal(err)
+	}
+	reassigned := doJSON(t, srv, adminCookie, "POST", "/api/v1/incidents/"+inc.ID+"/reassign", map[string]any{
+		"version":     inc.Version,
+		"assignee_id": memberID,
+	})
+	if reassigned.Code != http.StatusOK {
+		t.Fatalf("reassign got %d body %s", reassigned.Code, reassigned.Body.String())
+	}
+
+	var n int
+	if err := srv.DB.QueryRow(context.Background(), `select count(*) from jobs where payload->>'incident_id' = $1`, inc.ID).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 2 {
+		t.Fatalf("pending jobs = %d, want 2 after reassign", n)
+	}
+}
+
 func TestManualIncidentStaysOpenWithoutHumanResolve(t *testing.T) {
 	srv := newTestServer(t)
 	adminCookie := login(t, srv, "admin", "admin-pass")

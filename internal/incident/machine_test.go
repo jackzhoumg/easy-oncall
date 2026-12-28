@@ -133,17 +133,36 @@ func TestResolveFromOpenStatuses(t *testing.T) {
 	}
 }
 
-func TestResolveFromResolvedIsIllegal(t *testing.T) {
-	_, err := Apply(Incident{Status: "Resolved", Version: 3}, Action{Type: "resolve", ActorID: "u1"})
-	if err == nil {
-		t.Fatal("expected illegal transition")
+func TestResolveFromResolvedIsIdempotent(t *testing.T) {
+	current := Incident{Status: "Resolved", Version: 3, AssigneeID: "u1"}
+	next, err := Apply(current, Action{Type: "resolve", ActorID: "u2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next.Status != "Resolved" || next.Version != 3 || next.AssigneeID != "u1" {
+		t.Fatalf("%+v", next)
 	}
 }
 
-func TestAckFromAcknowledgedIsIllegal(t *testing.T) {
-	_, err := Apply(Incident{Status: "Acknowledged", Version: 2}, Action{Type: "ack", ActorID: "u1"})
-	if err == nil {
-		t.Fatal("expected illegal transition")
+func TestAckFromAcknowledgedIsIdempotent(t *testing.T) {
+	current := Incident{Status: "Acknowledged", Version: 2, AssigneeID: "u1"}
+	next, err := Apply(current, Action{Type: "ack", ActorID: "u2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next.Status != "Acknowledged" || next.Version != 2 || next.AssigneeID != "u1" {
+		t.Fatalf("%+v", next)
+	}
+}
+
+func TestSnoozeFromSnoozedIsIdempotent(t *testing.T) {
+	current := Incident{Status: "Snoozed", Version: 3, AssigneeID: "u1", SnoozeMinutes: 15, SnoozedTotalMinutes: 15}
+	next, err := Apply(current, Action{Type: "snooze", ActorID: "u2", DurationMinutes: 30})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next.Status != "Snoozed" || next.Version != 3 || next.AssigneeID != "u1" || next.SnoozeMinutes != 15 {
+		t.Fatalf("%+v", next)
 	}
 }
 

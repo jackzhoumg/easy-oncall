@@ -31,6 +31,9 @@ func Apply(current Incident, action Action) (Incident, error) {
 	next := current
 	switch action.Type {
 	case "ack":
+		if current.Status == "Acknowledged" {
+			return current, nil
+		}
 		if current.Status != "Triggered" {
 			return Incident{}, ErrIllegalTransition
 		}
@@ -44,6 +47,9 @@ func Apply(current Incident, action Action) (Incident, error) {
 		next.AssigneeID = ""
 		next.SnoozeMinutes = 0
 	case "snooze":
+		if current.Status == "Snoozed" {
+			return current, nil
+		}
 		if current.Status != "Acknowledged" {
 			return Incident{}, ErrIllegalTransition
 		}
@@ -65,6 +71,9 @@ func Apply(current Incident, action Action) (Incident, error) {
 		}
 		next.AssigneeID = action.AssigneeID
 	case "resolve":
+		if current.Status == "Resolved" {
+			return current, nil
+		}
 		if current.Status != "Triggered" && current.Status != "Acknowledged" && current.Status != "Snoozed" {
 			return Incident{}, ErrIllegalTransition
 		}

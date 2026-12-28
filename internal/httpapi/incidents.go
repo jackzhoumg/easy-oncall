@@ -311,6 +311,10 @@ func (s *Server) handleIncidentAction(w http.ResponseWriter, r *http.Request, ac
 		return
 	}
 	if int(row.Version) != req.Version {
+		if alreadyInResultingState(actionType, row.Status) {
+			writeJSON(w, http.StatusOK, incidentDetail(row))
+			return
+		}
 		writeError(w, http.StatusConflict, "conflict")
 		return
 	}
@@ -346,6 +350,10 @@ func (s *Server) handleIncidentAction(w http.ResponseWriter, r *http.Request, ac
 		writeError(w, http.StatusBadRequest, "invalid_transition")
 		return
 	}
+	if next.Version == current.Version {
+		writeJSON(w, http.StatusOK, incidentDetail(row))
+		return
+	}
 
 	now := time.Now().UTC()
 	params := lockedUpdateFrom(row, next, now)
@@ -370,9 +378,11 @@ func (s *Server) handleIncidentAction(w http.ResponseWriter, r *http.Request, ac
 		writeError(w, http.StatusInternalServerError, "internal_error")
 		return
 	}
-	if err := q.DeleteUnlockedJobsByIncidentID(r.Context(), formatUUID(updated.ID)); err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error")
-		return
+	if cancelsIncidentJobs(actionType) {
+		if err := q.DeleteUnlockedJobsByIncidentID(r.Context(), formatUUID(updated.ID)); err != nil {
+			writeError(w, http.StatusInternalServerError, "internal_error")
+			return
+		}
 	}
 	if actionType == "snooze" {
 		if err := enqueueSnoozeJob(r, q, updated.ID, now.Add(time.Duration(req.DurationMinutes)*time.Minute)); err != nil {
@@ -539,8 +549,12 @@ func lockedUpdateFrom(row sqlc.Incident, next incident.Incident, now time.Time) 
 		}
 		params.SnoozedUntil = pgtype.Timestamptz{}
 	case "Triggered":
-		params.AssigneeID = pgtype.UUID{}
-		params.AcknowledgedAt = pgtype.Timestamptz{}
+		if next.AssigneeID == "" {
+			params.AssigneeID = pgtype.UUID{}
+			params.AcknowledgedAt = pgtype.Timestamptz{}
+		} else {
+			params.AssigneeID = mustUUID(next.AssigneeID)
+		}
 		params.SnoozedUntil = pgtype.Timestamptz{}
 	case "Snoozed":
 		if next.AssigneeID != "" {
@@ -584,6 +598,23 @@ func enqueueSnoozeJob(r *http.Request, q *sqlc.Queries, incidentID pgtype.UUID, 
 		UniqueKey: pgtype.Text{String: "snooze:" + id, Valid: true},
 	})
 	return err
+}
+
+func alreadyInResultingState(actionType, status string) bool {
+	switch actionType {
+	case "ack":
+		return status == "Acknowledged"
+	case "resolve":
+		return status == "Resolved"
+	case "snooze":
+		return status == "Snoozed"
+	default:
+		return false
+	}
+}
+
+func cancelsIncidentJobs(actionType string) bool {
+	return actionType == "ack" || actionType == "unack" || actionType == "snooze" || actionType == "resolve"
 }
 
 func snoozedTotalMinutes(events []sqlc.IncidentEvent) int {
