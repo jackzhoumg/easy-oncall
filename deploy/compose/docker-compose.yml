@@ -1,0 +1,14 @@
+services:
+  postgres:
+    image: postgres:19.0
+    environment:
+      POSTGRES_USER: easyoncall
+      POSTGRES_PASSWORD: easyoncall
+      POSTGRES_DB: easyoncall
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U easyoncall -d easyoncall"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
