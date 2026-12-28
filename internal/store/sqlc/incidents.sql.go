@@ -302,11 +302,14 @@ func (q *Queries) GetOpenIncidentByAlertName(ctx context.Context, arg GetOpenInc
 }
 
 const getOpenIncidentByFingerprint = `-- name: GetOpenIncidentByFingerprint :one
-select id, service_id, fingerprint, alert_name, title, severity, status, assignee_id, acknowledged_at, resolved_at, snoozed_until, monitor_recovered, resolve_reason, occurrence_count, version, created_at, updated_at from incidents
-where service_id = $1
-  and fingerprint = $2
-  and status <> 'Resolved'
-order by created_at desc, id desc
+select i.id, i.service_id, i.fingerprint, i.alert_name, i.title, i.severity, i.status, i.assignee_id, i.acknowledged_at, i.resolved_at, i.snoozed_until, i.monitor_recovered, i.resolve_reason, i.occurrence_count, i.version, i.created_at, i.updated_at
+from incidents i
+join incident_alerts ia on ia.incident_id = i.id
+join alerts a on a.id = ia.alert_id
+where i.service_id = $1
+  and a.fingerprint = $2
+  and i.status <> 'Resolved'
+order by i.created_at desc, i.id desc
 limit 1
 `
 
@@ -488,6 +491,50 @@ func (q *Queries) ListAlertsByIncident(ctx context.Context, incidentID pgtype.UU
 			&i.StartsAt,
 			&i.LastSeenAt,
 			&i.OccurrenceCount,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listSuppressedIncidents = `-- name: ListSuppressedIncidents :many
+select id, service_id, fingerprint, alert_name, title, severity, status, assignee_id, acknowledged_at, resolved_at, snoozed_until, monitor_recovered, resolve_reason, occurrence_count, version, created_at, updated_at from incidents
+where status = 'Suppressed'
+order by created_at, id
+`
+
+func (q *Queries) ListSuppressedIncidents(ctx context.Context) ([]Incident, error) {
+	rows, err := q.db.Query(ctx, listSuppressedIncidents)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Incident
+	for rows.Next() {
+		var i Incident
+		if err := rows.Scan(
+			&i.ID,
+			&i.ServiceID,
+			&i.Fingerprint,
+			&i.AlertName,
+			&i.Title,
+			&i.Severity,
+			&i.Status,
+			&i.AssigneeID,
+			&i.AcknowledgedAt,
+			&i.ResolvedAt,
+			&i.SnoozedUntil,
+			&i.MonitorRecovered,
+			&i.ResolveReason,
+			&i.OccurrenceCount,
+			&i.Version,
+			&i.CreatedAt,
+			&i.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}

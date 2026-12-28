@@ -2,3 +2,15 @@
 insert into jobs (kind, payload, run_at, unique_key)
 values ($1, $2, $3, $4)
 returning *;
+
+-- name: UpsertJob :one
+insert into jobs (kind, payload, run_at, unique_key)
+values ($1, $2, $3, $4)
+on conflict (unique_key) do update
+set kind = excluded.kind,
+    payload = excluded.payload,
+    run_at = excluded.run_at,
+    locked_at = null,
+    attempts = 0,
+    last_error = null
+returning *;

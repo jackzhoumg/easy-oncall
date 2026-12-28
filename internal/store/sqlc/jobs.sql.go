@@ -45,3 +45,45 @@ func (q *Queries) CreateJob(ctx context.Context, arg CreateJobParams) (Job, erro
 	)
 	return i, err
 }
+
+const upsertJob = `-- name: UpsertJob :one
+insert into jobs (kind, payload, run_at, unique_key)
+values ($1, $2, $3, $4)
+on conflict (unique_key) do update
+set kind = excluded.kind,
+    payload = excluded.payload,
+    run_at = excluded.run_at,
+    locked_at = null,
+    attempts = 0,
+    last_error = null
+returning id, kind, payload, run_at, locked_at, attempts, last_error, unique_key, created_at
+`
+
+type UpsertJobParams struct {
+	Kind      string
+	Payload   []byte
+	RunAt     pgtype.Timestamptz
+	UniqueKey pgtype.Text
+}
+
+func (q *Queries) UpsertJob(ctx context.Context, arg UpsertJobParams) (Job, error) {
+	row := q.db.QueryRow(ctx, upsertJob,
+		arg.Kind,
+		arg.Payload,
+		arg.RunAt,
+		arg.UniqueKey,
+	)
+	var i Job
+	err := row.Scan(
+		&i.ID,
+		&i.Kind,
+		&i.Payload,
+		&i.RunAt,
+		&i.LockedAt,
+		&i.Attempts,
+		&i.LastError,
+		&i.UniqueKey,
+		&i.CreatedAt,
+	)
+	return i, err
+}

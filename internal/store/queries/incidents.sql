@@ -19,12 +19,20 @@ values ($1, $2)
 on conflict do nothing;
 
 -- name: GetOpenIncidentByFingerprint :one
-select * from incidents
-where service_id = $1
-  and fingerprint = $2
-  and status <> 'Resolved'
-order by created_at desc, id desc
+select i.*
+from incidents i
+join incident_alerts ia on ia.incident_id = i.id
+join alerts a on a.id = ia.alert_id
+where i.service_id = $1
+  and a.fingerprint = $2
+  and i.status <> 'Resolved'
+order by i.created_at desc, i.id desc
 limit 1;
+
+-- name: ListSuppressedIncidents :many
+select * from incidents
+where status = 'Suppressed'
+order by created_at, id;
 
 -- name: GetOpenIncidentByAlertName :one
 select * from incidents

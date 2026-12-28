@@ -576,3 +576,91 @@ func TestReopenAggregatedSecondaryFingerprintAfterTwentyFourHoursCreatesNew(t *t
 		t.Fatal("expected new incident after 24h for aggregated secondary fingerprint")
 	}
 }
+
+func TestOpenSecondaryFingerprintDedupAfterAggregateWindow(t *testing.T) {
+	p := newProcessor(t)
+	id := p.process(p.insertAlert("checkout", "fp-a", "HighError", "firing"))
+	idAgg := p.process(p.insertAlert("checkout", "fp-b", "HighError", "firing"))
+	if idAgg != id {
+		t.Fatalf("expected aggregation %s, got %s", id, idAgg)
+	}
+
+	p.now = p.now.Add(5*time.Minute + time.Second)
+	id2 := p.process(p.insertAlert("checkout", "fp-b", "HighError", "firing"))
+	if id2 != id {
+		t.Fatalf("open incident already containing fp-b must absorb later firing, got %s want %s", id2, id)
+	}
+	if p.incidentCount() != 1 {
+		t.Fatalf("incident count = %d, want 1", p.incidentCount())
+	}
+}
+
+func TestSilenceAttachesToOpenIncidentContainingSecondaryFingerprint(t *testing.T) {
+	p := newProcessor(t)
+	id := p.process(p.insertAlert("checkout", "fp-a", "HighError", "firing"))
+	p.process(p.insertAlert("checkout", "fp-b", "HighError", "firing"))
+	p.insertSilence("checkout", map[string]string{"fingerprint": "fp-b"}, p.now.Add(-time.Minute), p.now.Add(time.Hour))
+
+	id2 := p.process(p.insertAlert("checkout", "fp-b", "HighError", "firing"))
+	if id2 != id {
+		t.Fatalf("silence hit for contained fingerprint must attach to open incident, got %s want %s", id2, id)
+	}
+	if p.incidentCount() != 1 {
+		t.Fatalf("incident count = %d, want 1", p.incidentCount())
+	}
+	if p.incident(id).Status != "Suppressed" {
+		t.Fatalf("status = %s, want Suppressed", p.incident(id).Status)
+	}
+}
+
+func TestStormFingerprintDedup(t *testing.T) {
+	p := newProcessor(t)
+	for i := 0; i < 21; i++ {
+		fp := "fp-" + string(rune('a'+i))
+		name := "Alert-" + string(rune('a'+i))
+		p.process(p.insertAlert("checkout", fp, name, "firing"))
+	}
+	stormID := p.process(p.insertAlert("checkout", "fp-storm", "Alert-storm", "firing"))
+	if p.incident(stormID).Title != "告警风暴" {
+		t.Fatalf("title = %q, want 告警风暴", p.incident(stormID).Title)
+	}
+
+	p.now = p.now.Add(5*time.Minute + time.Second)
+	id2 := p.process(p.insertAlert("checkout", "fp-storm", "Alert-storm", "firing"))
+	if id2 != stormID {
+		t.Fatalf("open storm incident containing fp-storm must absorb later firing, got %s want %s", id2, stormID)
+	}
+	if p.incidentCount() != 22 {
+		t.Fatalf("incident count = %d, want 22", p.incidentCount())
+	}
+}
+
+func TestLiftExpiredSuppressionsWithoutNewFiring(t *testing.T) {
+	p := newProcessor(t)
+	p.insertSilence("checkout", map[string]string{"alertname": "HighError"}, p.now.Add(-time.Hour), p.now.Add(time.Hour))
+	id := p.process(p.insertAlert("checkout", "fp-1", "HighError", "firing"))
+	if p.incident(id).Status != "Suppressed" {
+		t.Fatalf("status = %s, want Suppressed", p.incident(id).Status)
+	}
+
+	p.now = p.now.Add(2 * time.Hour)
+	if err := p.LiftExpiredSuppressions(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	inc := p.incident(id)
+	if inc.Status != "Triggered" {
+		t.Fatalf("status = %s, want Triggered after silence ended without a new firing", inc.Status)
+	}
+}
+
+func TestLiftExpiredSuppressionsKeepsActiveSilence(t *testing.T) {
+	p := newProcessor(t)
+	p.insertSilence("checkout", map[string]string{"alertname": "HighError"}, p.now.Add(-time.Hour), p.now.Add(time.Hour))
+	id := p.process(p.insertAlert("checkout", "fp-1", "HighError", "firing"))
+	if err := p.LiftExpiredSuppressions(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if p.incident(id).Status != "Suppressed" {
+		t.Fatalf("status = %s, want Suppressed while silence is still active", p.incident(id).Status)
+	}
+}
