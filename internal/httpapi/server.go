@@ -98,15 +98,15 @@ func (s *Server) BootstrapAdmin(ctx context.Context) error {
 }
 
 func (s *Server) currentNotifyAdmin(ctx context.Context) (sqlc.User, error) {
-	return s.pickNotifyAdmin(ctx, pgtype.UUID{}, false)
+	return s.pickNotifyAdmin(ctx, s.queries, pgtype.UUID{}, false)
 }
 
 func (s *Server) currentNotifyAdminExcluding(ctx context.Context, exclude pgtype.UUID) (sqlc.User, error) {
-	return s.pickNotifyAdmin(ctx, exclude, true)
+	return s.pickNotifyAdmin(ctx, s.queries, exclude, true)
 }
 
-func (s *Server) pickNotifyAdmin(ctx context.Context, exclude pgtype.UUID, excluding bool) (sqlc.User, error) {
-	admin, err := s.queries.GetUserByUsername(ctx, "admin")
+func (s *Server) pickNotifyAdmin(ctx context.Context, q *sqlc.Queries, exclude pgtype.UUID, excluding bool) (sqlc.User, error) {
+	admin, err := q.GetUserByUsername(ctx, "admin")
 	if err == nil && admin.Role == "admin" && (!excluding || admin.ID != exclude) {
 		return admin, nil
 	}
@@ -114,9 +114,9 @@ func (s *Server) pickNotifyAdmin(ctx context.Context, exclude pgtype.UUID, exclu
 		return sqlc.User{}, err
 	}
 	if excluding {
-		admin, err = s.queries.GetFirstAdminExcluding(ctx, exclude)
+		admin, err = q.GetFirstAdminExcluding(ctx, exclude)
 	} else {
-		admin, err = s.queries.GetFirstAdmin(ctx)
+		admin, err = q.GetFirstAdmin(ctx)
 	}
 	if err != nil {
 		return sqlc.User{}, fmt.Errorf("notify-admin-only requires an admin user: %w", err)
@@ -222,21 +222,25 @@ func (s *Server) repairBuiltinPolicyReferences(ctx context.Context) error {
 }
 
 func (s *Server) repairBuiltinPolicyReferencesExcluding(ctx context.Context, exclude pgtype.UUID) error {
+	return s.repairBuiltinPolicyReferencesWith(ctx, s.queries, exclude)
+}
+
+func (s *Server) repairBuiltinPolicyReferencesWith(ctx context.Context, q *sqlc.Queries, exclude pgtype.UUID) error {
 	var admin sqlc.User
 	var err error
 	if exclude.Valid {
-		admin, err = s.currentNotifyAdminExcluding(ctx, exclude)
+		admin, err = s.pickNotifyAdmin(ctx, q, exclude, true)
 	} else {
-		admin, err = s.currentNotifyAdmin(ctx)
+		admin, err = s.pickNotifyAdmin(ctx, q, pgtype.UUID{}, false)
 	}
 	if err != nil {
 		return err
 	}
-	policy, err := s.loadBuiltinAdminOnlyPolicy(ctx, s.queries)
+	policy, err := s.loadBuiltinAdminOnlyPolicy(ctx, q)
 	if err != nil {
 		return err
 	}
-	return s.ensureAdminOnlyPolicy(ctx, s.queries, policy.ID, admin)
+	return s.ensureAdminOnlyPolicy(ctx, q, policy.ID, admin)
 }
 
 func (s *Server) BootstrapDefaults(ctx context.Context) error {
