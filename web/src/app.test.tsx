@@ -57,11 +57,36 @@ function mockLoggedIn(user = adminUser) {
     if (url.includes("/api/v1/me")) {
       return jsonResponse(200, user);
     }
+    if (url.includes("/overrides")) {
+      return jsonResponse(200, []);
+    }
+    if (url.includes("/oncall")) {
+      return jsonResponse(400, { error: "invalid_schedule" });
+    }
+    if (url.includes("/api/v1/stats/overview")) {
+      return jsonResponse(200, {
+        alert_count: 0,
+        incident_count: 0,
+        noise_reduction: 0,
+        mtta_seconds: 0,
+        mttr_seconds: 0,
+        ack_rate: 0,
+        escalate_rate: 0,
+        auto_resolve_rate: 0,
+        top_fingerprints: [],
+        user_stats: [],
+      });
+    }
     if (
       url.includes("/api/v1/incidents") ||
       url.includes("/api/v1/schedules") ||
       url.includes("/api/v1/users") ||
-      url.includes("/api/v1/services")
+      url.includes("/api/v1/services") ||
+      url.includes("/api/v1/integrations") ||
+      url.includes("/api/v1/channels") ||
+      url.includes("/api/v1/silences") ||
+      url.includes("/api/v1/escalation-policies") ||
+      url.includes("/api/v1/teams")
     ) {
       return emptyList();
     }
@@ -326,7 +351,7 @@ test("restores admin role from /me when sessionStorage is empty", async () => {
   );
 
   expect(await screen.findByRole("heading", { name: "设置" })).toBeInTheDocument();
-  expect(screen.getByText("还没有接入配置。管理员可在这里添加告警接入、通知渠道和用户。")).toBeInTheDocument();
+  expect(await screen.findByText("还没有接入配置。管理员可在这里添加告警接入、通知渠道和用户。")).toBeInTheDocument();
   expect(screen.queryByText("你没有权限改设置。请联系管理员完成接入、渠道或用户配置。")).not.toBeInTheDocument();
   expect(screen.queryByText("设置加载失败。检查网络后重试，或请管理员确认配置接口可用。")).not.toBeInTheDocument();
 });

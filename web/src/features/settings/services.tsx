@@ -1,0 +1,160 @@
+import { useState, type FormEvent } from "react";
+import { StatusNotice } from "@/components/status-notice";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import {
+  usePolicyOptionsQuery,
+  useServiceDetailsQuery,
+  useSettingsMutations,
+  type ServiceDetail,
+} from "@/features/settings/queries";
+
+const selectClass = "h-8 w-full rounded-lg border border-input bg-background px-2 text-sm";
+
+export function ServicesPanel() {
+  const servicesQuery = useServiceDetailsQuery();
+  const policiesQuery = usePolicyOptionsQuery();
+  const mutations = useSettingsMutations();
+  const [editing, setEditing] = useState<ServiceDetail | null>(null);
+  const [form, setForm] = useState({
+    name: "",
+    escalation_policy_id: "",
+    aggregate_window_seconds: "300",
+    ignore_labels: "",
+  });
+
+  function fill(service: ServiceDetail) {
+    setEditing(service);
+    setForm({
+      name: service.name,
+      escalation_policy_id: service.escalation_policy_id,
+      aggregate_window_seconds: String(service.aggregate_window_seconds),
+      ignore_labels: (service.ignore_labels ?? []).join(","),
+    });
+  }
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    const body = {
+      name: form.name.trim(),
+      escalation_policy_id: form.escalation_policy_id,
+      aggregate_window_seconds: Number(form.aggregate_window_seconds) || 300,
+      ignore_labels: form.ignore_labels
+        .split(",")
+        .map((item) => item.trim())
+        .filter(Boolean),
+    };
+    if (editing) {
+      await mutations.updateService.mutateAsync({ id: editing.id, body });
+    } else {
+      await mutations.createService.mutateAsync(body);
+    }
+    setEditing(null);
+    setForm({ name: "", escalation_policy_id: "", aggregate_window_seconds: "300", ignore_labels: "" });
+  }
+
+  const items = servicesQuery.data?.items ?? [];
+  const policies = policiesQuery.data?.items ?? [];
+
+  return (
+    <section className="space-y-3">
+      <div>
+        <h2 className="text-base font-semibold">服务与路由</h2>
+        <p className="mt-1 text-sm text-muted-foreground">每个服务绑定一条升级策略。聚合窗口和忽略标签决定降噪方式。</p>
+      </div>
+      {servicesQuery.isError ? (
+        <StatusNotice title="服务加载失败" nextStep="检查网络后重试，或确认服务接口可用。" />
+      ) : null}
+      {policiesQuery.isError ? (
+        <StatusNotice title="升级策略加载失败" nextStep="先到排班页确认策略接口可用，再回来绑定服务。" />
+      ) : null}
+      {!servicesQuery.isLoading && items.length === 0 ? (
+        <StatusNotice title="还没有业务服务" nextStep="先创建升级策略，再添加服务。未匹配告警会进入 unrouted。" />
+      ) : null}
+      {items.length > 0 ? (
+        <ul className="divide-y divide-border border border-border bg-card">
+          {items.map((item) => (
+            <li key={item.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-sm">
+              <div>
+                <p className="font-medium">{item.name}</p>
+                <p className="font-data text-xs text-muted-foreground">
+                  窗口 {item.aggregate_window_seconds}s · 策略 {policies.find((policy) => policy.id === item.escalation_policy_id)?.name ?? item.escalation_policy_id}
+                </p>
+              </div>
+              <div className="flex gap-2">
+                <Button type="button" variant="outline" onClick={() => fill(item)}>
+                  编辑
+                </Button>
+                {item.name !== "unrouted" ? (
+                  <Button type="button" variant="destructive" onClick={() => void mutations.deleteService.mutateAsync(item.id)}>
+                    删除
+                  </Button>
+                ) : null}
+              </div>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      <form className="grid gap-3 border border-border bg-card p-4 md:grid-cols-2" onSubmit={(event) => void submit(event)}>
+        <div className="space-y-1">
+          <Label htmlFor="service-name">名称</Label>
+          <Input id="service-name" value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} required />
+        </div>
+        <label className="space-y-1 text-sm">
+          升级策略
+          <select
+            className={selectClass}
+            value={form.escalation_policy_id}
+            onChange={(event) => setForm({ ...form, escalation_policy_id: event.target.value })}
+            required
+          >
+            <option value="">选择策略</option>
+            {policies.map((policy) => (
+              <option key={policy.id} value={policy.id}>
+                {policy.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <div className="space-y-1">
+          <Label htmlFor="aggregate-window">聚合窗口秒</Label>
+          <Input
+            id="aggregate-window"
+            className="font-data"
+            type="number"
+            value={form.aggregate_window_seconds}
+            onChange={(event) => setForm({ ...form, aggregate_window_seconds: event.target.value })}
+          />
+        </div>
+        <div className="space-y-1">
+          <Label htmlFor="ignore-labels">忽略标签</Label>
+          <Input
+            id="ignore-labels"
+            value={form.ignore_labels}
+            onChange={(event) => setForm({ ...form, ignore_labels: event.target.value })}
+            placeholder="pod,instance"
+          />
+        </div>
+        <div className="flex gap-2 md:col-span-2">
+          <Button type="submit">{editing ? "保存服务" : "添加服务"}</Button>
+          {editing ? (
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => {
+                setEditing(null);
+                setForm({ name: "", escalation_policy_id: "", aggregate_window_seconds: "300", ignore_labels: "" });
+              }}
+            >
+              取消编辑
+            </Button>
+          ) : null}
+        </div>
+      </form>
+      {mutations.createService.isError || mutations.updateService.isError || mutations.deleteService.isError ? (
+        <StatusNotice title="服务保存失败" nextStep="检查策略绑定后重试。仍有故障或接入的服务不能删除。" />
+      ) : null}
+    </section>
+  );
+}
