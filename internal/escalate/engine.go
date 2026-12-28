@@ -283,11 +283,14 @@ func (e *Engine) HandleJob(ctx context.Context, job jobs.Job) error {
 		if err := alert.LiftExpiredSuppressions(ctx, e.db); err != nil {
 			return err
 		}
-		return e.MaybeStartOpen(ctx)
+		if err := e.MaybeStartOpen(ctx); err != nil {
+			return err
+		}
+		return e.keepLiftSilenceIfNotDue(ctx, job, payload)
 	case "escalate":
 		return e.handleEscalate(ctx, payload)
 	case "snooze":
-		return e.handleSnooze(ctx, payload)
+		return e.handleSnooze(ctx, job, payload)
 	case "ack_timeout":
 		return e.handleAckTimeout(ctx, payload)
 	case "ack_escalate":
@@ -334,7 +337,7 @@ func (e *Engine) handleEscalate(ctx context.Context, payload jobPayload) error {
 	return e.scheduleAfterStep(ctx, inc, policy, steps, step, payload.Loop, payload.Cycle)
 }
 
-func (e *Engine) handleSnooze(ctx context.Context, payload jobPayload) error {
+func (e *Engine) handleSnooze(ctx context.Context, job jobs.Job, payload jobPayload) error {
 	inc, err := e.getIncident(ctx, payload.IncidentID)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -347,7 +350,7 @@ func (e *Engine) handleSnooze(ctx context.Context, payload jobPayload) error {
 	}
 	if inc.Status == "Snoozed" {
 		if !snoozeDue(inc, e.now()) {
-			return nil
+			return e.rescheduleSnoozeJob(ctx, job, inc)
 		}
 		updated, err := e.expireSnooze(ctx, inc.ID)
 		if err != nil {
@@ -359,6 +362,9 @@ func (e *Engine) handleSnooze(ctx context.Context, payload jobPayload) error {
 				return nil
 			}
 			return err
+		}
+		if inc.Status == "Snoozed" {
+			return e.rescheduleSnoozeJob(ctx, job, inc)
 		}
 		if !updated && inc.Status != "Triggered" {
 			return nil
@@ -403,6 +409,41 @@ func (e *Engine) handleSnooze(ctx context.Context, payload jobPayload) error {
 
 func snoozeDue(inc sqlc.Incident, now time.Time) bool {
 	return inc.SnoozedUntil.Valid && !inc.SnoozedUntil.Time.After(now)
+}
+
+func (e *Engine) rescheduleSnoozeJob(ctx context.Context, job jobs.Job, inc sqlc.Incident) error {
+	if job.ID == "" {
+		return nil
+	}
+	runAt := e.now().Add(retryDelay)
+	if inc.SnoozedUntil.Valid {
+		runAt = inc.SnoozedUntil.Time.UTC()
+	}
+	return e.queue.Reschedule(ctx, job.ID, runAt)
+}
+
+func (e *Engine) keepLiftSilenceIfNotDue(ctx context.Context, job jobs.Job, payload jobPayload) error {
+	if payload.SilenceID == "" {
+		return nil
+	}
+	id, err := parseUUID(payload.SilenceID)
+	if err != nil {
+		return nil
+	}
+	silence, err := e.queries.GetSilence(ctx, id)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		return err
+	}
+	if silence.EndsAt.Valid && silence.EndsAt.Time.After(e.now()) {
+		if job.ID == "" {
+			return nil
+		}
+		return e.queue.Reschedule(ctx, job.ID, silence.EndsAt.Time.UTC())
+	}
+	return nil
 }
 
 func (e *Engine) expireSnooze(ctx context.Context, incidentID pgtype.UUID) (bool, error) {

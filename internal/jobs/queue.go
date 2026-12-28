@@ -95,6 +95,16 @@ func (q *Queue) Unlock(ctx context.Context, id string) error {
 	return err
 }
 
+func (q *Queue) Reschedule(ctx context.Context, id string, runAt time.Time) error {
+	_, err := q.db.Exec(ctx, `
+		update jobs
+		set locked_at = null,
+		    run_at = $2
+		where id = $1 and locked_at is not null
+	`, id, runAt.UTC())
+	return err
+}
+
 func (q *Queue) UnlockLocked(ctx context.Context) error {
 	_, err := q.db.Exec(ctx, `update jobs set locked_at = null where locked_at is not null`)
 	return err
