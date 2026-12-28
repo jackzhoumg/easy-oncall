@@ -368,7 +368,7 @@ test("shows oncall load failure separately from an empty oncall result", async (
 
 test("shows empty oncall only after the oncall request completes", async () => {
   mockDeskBasics(async (url) => {
-    if (url.includes("/oncall")) return jsonResponse(200, { user_id: "" });
+    if (url.includes("/oncall")) return jsonResponse(400, { error: "invalid_schedule" });
     if (url.includes("/api/v1/incidents")) {
       return jsonResponse(200, { items: [], page: 1, page_size: 20, total: 0 });
     }
@@ -379,6 +379,90 @@ test("shows empty oncall only after the oncall request completes", async () => {
   expect(
     await screen.findByText("排班已存在，但此刻算不出值班人。请管理员检查参与人和开始时间，或先处理未认领故障。"),
   ).toBeInTheDocument();
+  expect(screen.queryByText("值班人加载失败")).not.toBeInTheDocument();
+});
+
+test("treats uncomputable oncall as empty rather than load failure", async () => {
+  mockDeskBasics(async (url) => {
+    if (url.includes("/oncall")) return jsonResponse(400, { error: "invalid_schedule" });
+    if (url.includes("/api/v1/incidents")) {
+      return jsonResponse(200, { items: [], page: 1, page_size: 20, total: 0 });
+    }
+    return null;
+  });
+
+  renderDesk();
+  expect(
+    await screen.findByText("排班已存在，但此刻算不出值班人。请管理员检查参与人和开始时间，或先处理未认领故障。"),
+  ).toBeInTheDocument();
+  expect(screen.getByText("当前没有值班人")).toBeInTheDocument();
+  expect(screen.queryByText("值班人加载失败")).not.toBeInTheDocument();
+  expect(screen.queryByText("检查网络后重试，或先处理下方未认领故障。")).not.toBeInTheDocument();
+});
+
+test("keeps computed oncall names when another schedule cannot be computed", async () => {
+  mockDeskBasics(async (url) => {
+    if (url.includes("/api/v1/schedules/sch-ok/oncall")) {
+      return jsonResponse(200, { user_id: "user-alice" });
+    }
+    if (url.includes("/api/v1/schedules/sch-bad/oncall")) {
+      return jsonResponse(400, { error: "invalid_schedule" });
+    }
+    if (url.includes("/api/v1/schedules") && !url.includes("/oncall")) {
+      return jsonResponse(200, {
+        items: [
+          { id: "sch-ok", name: "primary" },
+          { id: "sch-bad", name: "broken" },
+        ],
+        page: 1,
+        page_size: 100,
+        total: 2,
+      });
+    }
+    if (url.includes("/api/v1/incidents")) {
+      return jsonResponse(200, { items: [], page: 1, page_size: 20, total: 0 });
+    }
+    return null;
+  });
+
+  renderDesk();
+  expect(await screen.findByText("Alice")).toBeInTheDocument();
+  expect(screen.queryByText("值班人加载失败")).not.toBeInTheDocument();
+  expect(
+    screen.queryByText("排班已存在，但此刻算不出值班人。请管理员检查参与人和开始时间，或先处理未认领故障。"),
+  ).not.toBeInTheDocument();
+});
+
+test("keeps oncall unauthorized as an error rather than empty oncall", async () => {
+  mockDeskBasics(async (url) => {
+    if (url.includes("/oncall")) return jsonResponse(401, { error: "unauthorized" });
+    if (url.includes("/api/v1/incidents")) {
+      return jsonResponse(200, { items: [], page: 1, page_size: 20, total: 0 });
+    }
+    return null;
+  });
+
+  renderDesk();
+  expect(await screen.findByText("值班人加载失败")).toBeInTheDocument();
+  expect(
+    screen.queryByText("排班已存在，但此刻算不出值班人。请管理员检查参与人和开始时间，或先处理未认领故障。"),
+  ).not.toBeInTheDocument();
+});
+
+test("keeps oncall forbidden as an error rather than empty oncall", async () => {
+  mockDeskBasics(async (url) => {
+    if (url.includes("/oncall")) return jsonResponse(403, { error: "forbidden" });
+    if (url.includes("/api/v1/incidents")) {
+      return jsonResponse(200, { items: [], page: 1, page_size: 20, total: 0 });
+    }
+    return null;
+  });
+
+  renderDesk();
+  expect(await screen.findByText("值班人加载失败")).toBeInTheDocument();
+  expect(
+    screen.queryByText("排班已存在，但此刻算不出值班人。请管理员检查参与人和开始时间，或先处理未认领故障。"),
+  ).not.toBeInTheDocument();
 });
 
 test("shows desk action failure and retry next step", async () => {
