@@ -93,6 +93,16 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("PUT /api/v1/silences/{id}", s.requireAdmin(http.HandlerFunc(s.handleUpdateSilence)))
 	mux.Handle("DELETE /api/v1/silences/{id}", s.requireAdmin(http.HandlerFunc(s.handleDeleteSilence)))
 
+	mux.Handle("GET /api/v1/incidents", s.requireAuth(http.HandlerFunc(s.handleListIncidents)))
+	mux.Handle("POST /api/v1/incidents", s.requireAuth(http.HandlerFunc(s.handleCreateIncident)))
+	mux.Handle("GET /api/v1/incidents/{id}", s.requireAuth(http.HandlerFunc(s.handleGetIncident)))
+	mux.Handle("POST /api/v1/incidents/{id}/ack", s.requireAuth(http.HandlerFunc(s.handleAckIncident)))
+	mux.Handle("POST /api/v1/incidents/{id}/unack", s.requireAuth(http.HandlerFunc(s.handleUnackIncident)))
+	mux.Handle("POST /api/v1/incidents/{id}/snooze", s.requireAuth(http.HandlerFunc(s.handleSnoozeIncident)))
+	mux.Handle("POST /api/v1/incidents/{id}/reassign", s.requireAuth(http.HandlerFunc(s.handleReassignIncident)))
+	mux.Handle("POST /api/v1/incidents/{id}/resolve", s.requireAuth(http.HandlerFunc(s.handleResolveIncident)))
+	mux.Handle("POST /api/v1/incidents/{id}/comments", s.requireAuth(http.HandlerFunc(s.handleCommentIncident)))
+
 	return s.withSession(mux)
 }
 

@@ -46,6 +46,17 @@ func (q *Queries) CreateJob(ctx context.Context, arg CreateJobParams) (Job, erro
 	return i, err
 }
 
+const deleteUnlockedJobsByIncidentID = `-- name: DeleteUnlockedJobsByIncidentID :exec
+delete from jobs
+where payload->>'incident_id' = $1::text
+  and locked_at is null
+`
+
+func (q *Queries) DeleteUnlockedJobsByIncidentID(ctx context.Context, incidentID string) error {
+	_, err := q.db.Exec(ctx, deleteUnlockedJobsByIncidentID, incidentID)
+	return err
+}
+
 const upsertJob = `-- name: UpsertJob :one
 insert into jobs (kind, payload, run_at, unique_key)
 values ($1, $2, $3, $4)
