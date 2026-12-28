@@ -76,6 +76,27 @@ export function IncidentList({ items, onOpen, focusedId, onFocusId, hotkeys = tr
   const focused =
     items.find((item) => item.id === activeId) ?? (controlled && activeId ? null : items[0] ?? null);
   const actionFailed = mutations.ack.isError || mutations.resolve.isError || mutations.snooze.isError;
+  const resetAck = mutations.ack.reset;
+  const resetResolve = mutations.resolve.reset;
+  const resetSnooze = mutations.snooze.reset;
+  const actionPending = mutations.ack.isPending || mutations.resolve.isPending || mutations.snooze.isPending;
+  const actionPendingRef = useRef(actionPending);
+  const previousTargetRef = useRef<string | null>(null);
+  const actionTargetKey = `${activeId ?? ""}:${internalOpenId ?? ""}`;
+  actionPendingRef.current = actionPending;
+
+  useEffect(() => {
+    if (previousTargetRef.current === null) {
+      previousTargetRef.current = actionTargetKey;
+      return;
+    }
+    if (previousTargetRef.current === actionTargetKey) return;
+    previousTargetRef.current = actionTargetKey;
+    if (actionPendingRef.current) return;
+    resetAck();
+    resetResolve();
+    resetSnooze();
+  }, [actionTargetKey, resetAck, resetResolve, resetSnooze]);
 
   useEffect(() => {
     if (!items.length) {

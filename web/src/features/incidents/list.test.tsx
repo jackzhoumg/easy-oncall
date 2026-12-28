@@ -249,3 +249,24 @@ test("clears drawer action failure when opening another incident", async () => {
   expect(await within(secondDrawer).findByText("DiskFull")).toBeInTheDocument();
   expect(within(secondDrawer).queryByText("处理失败")).not.toBeInTheDocument();
 });
+
+test("clears list action failure when focusing another row", async () => {
+  const user = userEvent.setup();
+  fetchMock.mockImplementation(async () => jsonResponse(500, { error: "internal_error" }));
+  renderWithQuery(
+    <IncidentList
+      items={[
+        { id: "inc-1", title: "HighError", status: "Triggered", severity: "P1", version: 1 },
+        { id: "inc-2", title: "DiskFull", status: "Triggered", severity: "P2", version: 1 },
+      ]}
+    />,
+  );
+
+  await user.click(screen.getAllByRole("button", { name: "认领" })[0]);
+  expect(await screen.findByText("处理失败")).toBeInTheDocument();
+
+  await user.click(screen.getByRole("row", { name: /DiskFull/ }));
+  await waitFor(() => {
+    expect(screen.queryByText("处理失败")).not.toBeInTheDocument();
+  });
+});

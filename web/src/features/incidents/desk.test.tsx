@@ -38,13 +38,14 @@ function renderDesk() {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
-  return render(
+  const view = render(
     <QueryClientProvider client={client}>
       <MemoryRouter>
         <DeskPage />
       </MemoryRouter>
     </QueryClientProvider>,
   );
+  return { ...view, client };
 }
 
 beforeEach(() => {
@@ -540,4 +541,244 @@ test("acks the first escalating incident with A even when todos exist", async ()
     expect(fetchMock).toHaveBeenCalledWith("/api/v1/incidents/inc-unacked/ack", expect.anything());
   });
   expect(fetchMock).not.toHaveBeenCalledWith("/api/v1/incidents/todo-1/ack", expect.anything());
+});
+
+function deskIncident(
+  id: string,
+  title: string,
+  extras: Record<string, unknown> = {},
+) {
+  return {
+    id,
+    title,
+    status: "Triggered",
+    severity: "P1",
+    created_at: "2026-12-28T01:00:00Z",
+    version: 1,
+    ...extras,
+  };
+}
+
+test("does not ack another incident after resolving the open drawer incident", async () => {
+  const user = userEvent.setup();
+  let drawerResolved = false;
+  mockDeskBasics(async (url, init) => {
+    if (url.includes("/resolve") && init?.method === "POST") {
+      drawerResolved = true;
+      return jsonResponse(200, { id: "inc-drawer", status: "Resolved", version: 2 });
+    }
+    if (url.includes("/ack") && init?.method === "POST") {
+      return jsonResponse(200, {
+        id: url.includes("inc-drawer") ? "inc-drawer" : "inc-escalating",
+        status: "Acknowledged",
+        version: 2,
+      });
+    }
+    if (url.includes("/api/v1/incidents/inc-drawer")) {
+      return jsonResponse(200, {
+        ...deskIncident("inc-drawer", "DrawerTarget", {
+          status: drawerResolved ? "Resolved" : "Triggered",
+          version: drawerResolved ? 2 : 1,
+        }),
+        events: [],
+        alerts: [],
+      });
+    }
+    if (url.includes("/api/v1/incidents/inc-escalating")) {
+      return jsonResponse(200, {
+        ...deskIncident("inc-escalating", "NeedAckNow"),
+        events: [],
+        alerts: [],
+      });
+    }
+    if (!url.includes("/api/v1/incidents") || url.includes("/api/v1/incidents/")) return null;
+    const { status, page, pageSize } = parseIncidentsQuery(url);
+    if (status && status !== "Triggered") {
+      return jsonResponse(200, { items: [], page, page_size: pageSize, total: 0 });
+    }
+    const items = [
+      deskIncident("inc-escalating", "NeedAckNow", { created_at: "2026-12-28T00:00:00Z" }),
+      ...(drawerResolved ? [] : [deskIncident("inc-drawer", "DrawerTarget", { created_at: "2026-12-28T02:00:00Z" })]),
+    ];
+    return jsonResponse(200, { items, page, page_size: pageSize, total: items.length });
+  });
+
+  renderDesk();
+  expect((await screen.findAllByText("DrawerTarget")).length).toBeGreaterThan(0);
+  await user.click(screen.getAllByRole("button", { name: "DrawerTarget" })[0]);
+  const drawer = await screen.findByRole("dialog", { name: "故障详情" });
+  expect(await within(drawer).findByText("DrawerTarget")).toBeInTheDocument();
+
+  await user.click(within(drawer).getByRole("button", { name: "关闭" }));
+  await waitFor(() => {
+    expect(fetchMock).toHaveBeenCalledWith("/api/v1/incidents/inc-drawer/resolve", expect.anything());
+  });
+  await waitFor(() => {
+    expect(screen.queryAllByRole("button", { name: "DrawerTarget" }).length).toBe(0);
+  });
+
+  await user.keyboard("a");
+  expect(fetchMock).not.toHaveBeenCalledWith("/api/v1/incidents/inc-escalating/ack", expect.anything());
+});
+
+test("acks the open drawer incident with A even when it is no longer in the open list", async () => {
+  const user = userEvent.setup();
+  let hideDrawerIncident = false;
+  mockDeskBasics(async (url, init) => {
+    if (url.includes("/ack") && init?.method === "POST") {
+      return jsonResponse(200, {
+        id: url.includes("inc-drawer") ? "inc-drawer" : "inc-escalating",
+        status: "Acknowledged",
+        version: 2,
+      });
+    }
+    if (url.includes("/api/v1/incidents/inc-drawer")) {
+      return jsonResponse(200, {
+        ...deskIncident("inc-drawer", "DrawerTarget", { version: 4 }),
+        events: [],
+        alerts: [],
+      });
+    }
+    if (url.includes("/api/v1/incidents/inc-escalating")) {
+      return jsonResponse(200, {
+        ...deskIncident("inc-escalating", "NeedAckNow"),
+        events: [],
+        alerts: [],
+      });
+    }
+    if (!url.includes("/api/v1/incidents") || url.includes("/api/v1/incidents/")) return null;
+    const { status, page, pageSize } = parseIncidentsQuery(url);
+    if (status && status !== "Triggered") {
+      return jsonResponse(200, { items: [], page, page_size: pageSize, total: 0 });
+    }
+    const items = [
+      deskIncident("inc-escalating", "NeedAckNow", { created_at: "2026-12-28T00:00:00Z" }),
+      ...(hideDrawerIncident
+        ? []
+        : [deskIncident("inc-drawer", "DrawerTarget", { created_at: "2026-12-28T02:00:00Z" })]),
+    ];
+    return jsonResponse(200, { items, page, page_size: pageSize, total: items.length });
+  });
+
+  const { client } = renderDesk();
+  expect((await screen.findAllByText("DrawerTarget")).length).toBeGreaterThan(0);
+  await user.click(screen.getAllByRole("button", { name: "DrawerTarget" })[0]);
+  expect(await screen.findByRole("dialog", { name: "故障详情" })).toBeInTheDocument();
+  expect((await screen.findAllByText("DrawerTarget")).length).toBeGreaterThan(0);
+
+  hideDrawerIncident = true;
+  await client.invalidateQueries({ queryKey: ["incidents", "open"] });
+  await waitFor(() => {
+    expect(screen.queryAllByRole("button", { name: "DrawerTarget" }).length).toBe(0);
+  });
+
+  await user.keyboard("a");
+  await waitFor(() => {
+    expect(fetchMock).toHaveBeenCalledWith("/api/v1/incidents/inc-drawer/ack", expect.anything());
+  });
+  expect(fetchMock).not.toHaveBeenCalledWith("/api/v1/incidents/inc-escalating/ack", expect.anything());
+});
+
+test("does not ack another incident while the open drawer detail is not ready", async () => {
+  const user = userEvent.setup();
+  let hideDrawerIncident = false;
+  let resolveDetail: (value: Response) => void = () => {};
+  const detailPromise = new Promise<Response>((resolve) => {
+    resolveDetail = resolve;
+  });
+  mockDeskBasics(async (url, init) => {
+    if (url.includes("/ack") && init?.method === "POST") {
+      return jsonResponse(200, {
+        id: url.includes("inc-drawer") ? "inc-drawer" : "inc-escalating",
+        status: "Acknowledged",
+        version: 2,
+      });
+    }
+    if (url.includes("/api/v1/incidents/inc-drawer")) {
+      return detailPromise;
+    }
+    if (url.includes("/api/v1/incidents/inc-escalating")) {
+      return jsonResponse(200, {
+        ...deskIncident("inc-escalating", "NeedAckNow"),
+        events: [],
+        alerts: [],
+      });
+    }
+    if (!url.includes("/api/v1/incidents") || url.includes("/api/v1/incidents/")) return null;
+    const { status, page, pageSize } = parseIncidentsQuery(url);
+    if (status && status !== "Triggered") {
+      return jsonResponse(200, { items: [], page, page_size: pageSize, total: 0 });
+    }
+    const items = [
+      deskIncident("inc-escalating", "NeedAckNow", { created_at: "2026-12-28T00:00:00Z" }),
+      ...(hideDrawerIncident
+        ? []
+        : [deskIncident("inc-drawer", "DrawerTarget", { created_at: "2026-12-28T02:00:00Z" })]),
+    ];
+    return jsonResponse(200, { items, page, page_size: pageSize, total: items.length });
+  });
+
+  const { client } = renderDesk();
+  expect((await screen.findAllByText("DrawerTarget")).length).toBeGreaterThan(0);
+  await user.click(screen.getAllByRole("button", { name: "DrawerTarget" })[0]);
+  expect(await screen.findByRole("dialog", { name: "故障详情" })).toBeInTheDocument();
+
+  hideDrawerIncident = true;
+  await client.invalidateQueries({ queryKey: ["incidents", "open"] });
+  await waitFor(() => {
+    expect(screen.queryAllByRole("button", { name: "DrawerTarget" }).length).toBe(0);
+  });
+
+  await user.keyboard("a");
+  expect(fetchMock).not.toHaveBeenCalledWith("/api/v1/incidents/inc-escalating/ack", expect.anything());
+  expect(fetchMock).not.toHaveBeenCalledWith("/api/v1/incidents/inc-drawer/ack", expect.anything());
+
+  resolveDetail(
+    jsonResponse(200, {
+      ...deskIncident("inc-drawer", "DrawerTarget"),
+      events: [],
+      alerts: [],
+    }),
+  );
+});
+
+test("clears desk action failure when focusing another incident", async () => {
+  const user = userEvent.setup();
+  mockDeskBasics(async (url, init) => {
+    if (url.includes("/ack") && init?.method === "POST") {
+      return jsonResponse(500, { error: "internal_error" });
+    }
+    if (url.includes("/api/v1/incidents/inc-1") || url.includes("/api/v1/incidents/inc-2")) {
+      const id = url.includes("inc-2") ? "inc-2" : "inc-1";
+      return jsonResponse(200, {
+        ...deskIncident(id, id === "inc-2" ? "DiskFull" : "HighError"),
+        events: [],
+        alerts: [],
+      });
+    }
+    if (!url.includes("/api/v1/incidents") || url.includes("/api/v1/incidents/")) return null;
+    const { status, page, pageSize } = parseIncidentsQuery(url);
+    if (status && status !== "Triggered") {
+      return jsonResponse(200, { items: [], page, page_size: pageSize, total: 0 });
+    }
+    return jsonResponse(200, {
+      items: [
+        deskIncident("inc-1", "HighError", { created_at: "2026-12-28T00:00:00Z" }),
+        deskIncident("inc-2", "DiskFull", { created_at: "2026-12-28T02:00:00Z", severity: "P2" }),
+      ],
+      page,
+      page_size: pageSize,
+      total: 2,
+    });
+  });
+
+  renderDesk();
+  expect((await screen.findAllByText("HighError")).length).toBeGreaterThan(0);
+  await user.keyboard("a");
+  expect(await screen.findByText("处理失败")).toBeInTheDocument();
+
+  await user.click(screen.getAllByRole("row", { name: /DiskFull/ })[0]);
+  await waitFor(() => {
+    expect(screen.queryByText("处理失败")).not.toBeInTheDocument();
+  });
 });
