@@ -207,3 +207,119 @@ func TestCompleteDoesNotDeleteRescheduledLiftSilenceJob(t *testing.T) {
 		t.Fatalf("lift_silence jobs = %d, want 1 after Complete of rescheduled job", n)
 	}
 }
+
+func TestFailRetriesClaimedJob(t *testing.T) {
+	q := newQueue(t)
+	ctx := context.Background()
+	if err := q.Enqueue(ctx, "escalate", "inc-1-step-1", map[string]any{"incident_id": "inc-1"}, time.Now().Add(-time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	claimed, err := q.ClaimDue(ctx, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(claimed) != 1 {
+		t.Fatalf("claimed %d, want 1", len(claimed))
+	}
+	retryAt := time.Now().Add(5 * time.Second).UTC()
+	if err := q.Fail(ctx, claimed[0].ID, "boom", retryAt); err != nil {
+		t.Fatal(err)
+	}
+	var runAt time.Time
+	var lockedAt *time.Time
+	var lastError *string
+	if err := q.db.QueryRow(ctx, `
+		select run_at, locked_at, last_error from jobs where id = $1
+	`, claimed[0].ID).Scan(&runAt, &lockedAt, &lastError); err != nil {
+		t.Fatal(err)
+	}
+	if lockedAt != nil {
+		t.Fatal("failed claimed job should be unlocked")
+	}
+	if lastError == nil || *lastError != "boom" {
+		t.Fatalf("last_error = %v, want boom", lastError)
+	}
+	if runAt.UTC().Sub(retryAt).Abs() > time.Second {
+		t.Fatalf("run_at = %s, want retry at %s", runAt.UTC(), retryAt)
+	}
+}
+
+func TestFailDoesNotOverwriteRescheduledSnoozeJob(t *testing.T) {
+	q := newQueue(t)
+	ctx := context.Background()
+	if err := q.Enqueue(ctx, "snooze", "snooze:inc-1", map[string]any{"incident_id": "inc-1"}, time.Now().Add(-time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	claimed, err := q.ClaimDue(ctx, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(claimed) != 1 {
+		t.Fatalf("claimed %d, want 1", len(claimed))
+	}
+	rescheduleAt := time.Now().Add(15 * time.Minute).UTC()
+	upsertJob(t, q, "snooze", "snooze:inc-1", []byte(`{"incident_id":"inc-1"}`), rescheduleAt)
+	if err := q.Fail(ctx, claimed[0].ID, "handler failed", time.Now().Add(5*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := q.db.QueryRow(ctx, `select count(*) from jobs where unique_key = $1`, "snooze:inc-1").Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 {
+		t.Fatalf("snooze jobs = %d, want 1 after Fail of rescheduled job", n)
+	}
+	var runAt time.Time
+	var lockedAt *time.Time
+	if err := q.db.QueryRow(ctx, `
+		select run_at, locked_at from jobs where unique_key = $1
+	`, "snooze:inc-1").Scan(&runAt, &lockedAt); err != nil {
+		t.Fatal(err)
+	}
+	if lockedAt != nil {
+		t.Fatal("rescheduled snooze job should stay unlocked")
+	}
+	if runAt.UTC().Sub(rescheduleAt).Abs() > time.Second {
+		t.Fatalf("run_at = %s, want rescheduled %s (Fail must not pull it forward)", runAt.UTC(), rescheduleAt)
+	}
+}
+
+func TestFailDoesNotOverwriteRescheduledLiftSilenceJob(t *testing.T) {
+	q := newQueue(t)
+	ctx := context.Background()
+	if err := q.Enqueue(ctx, "lift_silence", "lift_silence:sil-1", map[string]any{"silence_id": "sil-1"}, time.Now().Add(-time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	claimed, err := q.ClaimDue(ctx, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(claimed) != 1 {
+		t.Fatalf("claimed %d, want 1", len(claimed))
+	}
+	rescheduleAt := time.Now().Add(2 * time.Hour).UTC()
+	upsertJob(t, q, "lift_silence", "lift_silence:sil-1", []byte(`{"silence_id":"sil-1"}`), rescheduleAt)
+	if err := q.Fail(ctx, claimed[0].ID, "handler failed", time.Now().Add(5*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := q.db.QueryRow(ctx, `select count(*) from jobs where unique_key = $1`, "lift_silence:sil-1").Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 {
+		t.Fatalf("lift_silence jobs = %d, want 1 after Fail of rescheduled job", n)
+	}
+	var runAt time.Time
+	var lockedAt *time.Time
+	if err := q.db.QueryRow(ctx, `
+		select run_at, locked_at from jobs where unique_key = $1
+	`, "lift_silence:sil-1").Scan(&runAt, &lockedAt); err != nil {
+		t.Fatal(err)
+	}
+	if lockedAt != nil {
+		t.Fatal("rescheduled lift_silence job should stay unlocked")
+	}
+	if runAt.UTC().Sub(rescheduleAt).Abs() > time.Second {
+		t.Fatalf("run_at = %s, want rescheduled %s (Fail must not pull it forward)", runAt.UTC(), rescheduleAt)
+	}
+}
