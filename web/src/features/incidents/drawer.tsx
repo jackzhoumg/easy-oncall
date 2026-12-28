@@ -64,6 +64,20 @@ export function IncidentDrawer({ incidentId, onClose }: IncidentDrawerProps) {
     setAssigneeId(incident?.assignee_id ?? "");
   }, [incident?.assignee_id, incidentId]);
 
+  const resetAck = mutations.ack.reset;
+  const resetResolve = mutations.resolve.reset;
+  const resetSnooze = mutations.snooze.reset;
+  const resetReassign = mutations.reassign.reset;
+  const resetComment = mutations.comment.reset;
+
+  useEffect(() => {
+    resetAck();
+    resetResolve();
+    resetSnooze();
+    resetReassign();
+    resetComment();
+  }, [incidentId, resetAck, resetResolve, resetSnooze, resetReassign, resetComment]);
+
   useEffect(() => {
     if (!incidentId) return;
     const onKeyDown = (event: KeyboardEvent) => {

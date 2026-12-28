@@ -69,10 +69,13 @@ export function DeskPage() {
   const mine = incidents.filter((item) => item.assignee_id === currentUserId && isOpenIncident(item.status));
   const escalating = sortOldest(incidents.filter((item) => item.status === "Triggered"));
   const open = incidents.filter((item) => isOpenIncident(item.status));
+  const defaultFocusId = escalating[0]?.id ?? mine[0]?.id ?? open[0]?.id ?? null;
+  const activeFocusId =
+    focusedId && incidents.some((item) => item.id === focusedId) ? focusedId : defaultFocusId;
   const focused =
-    [...mine, ...escalating, ...open].find((item) => item.id === focusedId) ??
-    mine[0] ??
+    [...escalating, ...mine, ...open].find((item) => item.id === activeFocusId) ??
     escalating[0] ??
+    mine[0] ??
     open[0] ??
     null;
 
@@ -96,8 +99,8 @@ export function DeskPage() {
     scheduleIds.length > 0 &&
     (oncallQueries.length < scheduleIds.length || oncallQueries.some((query) => query.isPending));
   const oncallError = oncallQueries.find((query) => query.error)?.error;
-  const loadError = meQuery.error ?? incidentsQuery.error ?? schedulesQuery.error ?? usersQuery.error;
-  const loading = meQuery.isLoading || incidentsQuery.isLoading || schedulesQuery.isLoading;
+  const loadError = meQuery.error ?? incidentsQuery.error;
+  const loading = meQuery.isLoading || incidentsQuery.isLoading;
   const actionFailed = mutations.ack.isError || mutations.resolve.isError || mutations.snooze.isError;
 
   return (
@@ -114,6 +117,13 @@ export function DeskPage() {
         <p className="text-xs text-muted-foreground">当前值班人</p>
         {schedulesQuery.isLoading ? (
           <p className="mt-1 text-sm text-muted-foreground">正在读取排班</p>
+        ) : schedulesQuery.isError ? (
+          <div className="mt-2 space-y-2">
+            <StatusNotice title="排班加载失败" nextStep={errorCopy.schedules} />
+            <Button type="button" variant="outline" onClick={() => void schedulesQuery.refetch()}>
+              重试
+            </Button>
+          </div>
         ) : scheduleIds.length === 0 ? (
           <StatusNotice
             title="当前没有值班人"
@@ -155,10 +165,17 @@ export function DeskPage() {
             onClick={() => {
               void meQuery.refetch();
               void incidentsQuery.refetch();
-              void schedulesQuery.refetch();
-              void usersQuery.refetch();
             }}
           >
+            重试
+          </Button>
+        </div>
+      ) : null}
+
+      {!loadError && usersQuery.isError ? (
+        <div className="space-y-2">
+          <StatusNotice title="用户列表加载失败" nextStep={errorCopy.users} />
+          <Button type="button" variant="outline" onClick={() => void usersQuery.refetch()}>
             重试
           </Button>
         </div>
@@ -170,7 +187,7 @@ export function DeskPage() {
           escalating={escalating}
           open={open}
           onOpen={setOpenId}
-          focusedId={focusedId}
+          focusedId={activeFocusId}
           onFocusId={setFocusedId}
         />
       ) : null}

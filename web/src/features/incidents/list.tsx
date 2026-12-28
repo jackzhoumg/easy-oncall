@@ -48,7 +48,8 @@ export function IncidentList({ items, onOpen, focusedId, onFocusId, hotkeys = tr
   const [internalFocus, setInternalFocus] = useState<string | null>(items[0]?.id ?? null);
   const [internalOpenId, setInternalOpenId] = useState<string | null>(null);
   const [snoozeFor, setSnoozeFor] = useState<string | null>(null);
-  const activeId = focusedId ?? internalFocus;
+  const controlled = focusedId !== undefined;
+  const activeId = controlled ? focusedId : internalFocus;
   const actionsRef = useRef<ListActions | null>(null);
 
   function focusIncident(id: string) {
@@ -83,9 +84,11 @@ export function IncidentList({ items, onOpen, focusedId, onFocusId, hotkeys = tr
     if (!activeId || !items.some((item) => item.id === activeId)) {
       const nextId = items[0].id;
       setInternalFocus(nextId);
-      onFocusId?.(nextId);
+      if (!controlled || !focusedId) {
+        onFocusId?.(nextId);
+      }
     }
-  }, [activeId, items, onFocusId]);
+  }, [activeId, controlled, focusedId, items, onFocusId]);
 
   useEffect(() => {
     if (!hotkeys) return;
