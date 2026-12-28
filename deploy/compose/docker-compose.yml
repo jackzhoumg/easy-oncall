@@ -12,3 +12,47 @@ services:
       interval: 5s
       timeout: 3s
       retries: 20
+
+  api:
+    build:
+      context: ../..
+      dockerfile: deploy/compose/api.Dockerfile
+    ports:
+      - "8080:8080"
+    environment:
+      EASYONCALL_HTTP_ADDR: ":8080"
+      EASYONCALL_DATABASE_URL: postgres://easyoncall:easyoncall@postgres:5432/easyoncall?sslmode=disable
+      EASYONCALL_MASTER_KEY: "0123456789abcdef0123456789abcdef"
+      EASYONCALL_BOOTSTRAP_ADMIN_PASSWORD: admin-pass
+      EASYONCALL_SESSION_COOKIE: easy_oncall_session
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/healthz | grep -q ok"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  worker:
+    build:
+      context: ../..
+      dockerfile: deploy/compose/worker.Dockerfile
+    environment:
+      EASYONCALL_DATABASE_URL: postgres://easyoncall:easyoncall@postgres:5432/easyoncall?sslmode=disable
+      EASYONCALL_MASTER_KEY: "0123456789abcdef0123456789abcdef"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      api:
+        condition: service_healthy
+
+  web:
+    build:
+      context: ../..
+      dockerfile: deploy/compose/web.Dockerfile
+    ports:
+      - "8081:80"
+    depends_on:
+      api:
+        condition: service_healthy

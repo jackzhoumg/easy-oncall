@@ -1,6 +1,6 @@
 # Easy Oncall
 
-值班与告警响应服务。第一期提供仓库骨架、配置加载与本地 PostgreSQL 依赖。
+值班与告警响应服务。第一期提供仓库骨架、配置加载、API、worker、Web 控制台与本地 PostgreSQL 依赖。
 
 ## 环境要求
 
@@ -25,6 +25,43 @@ make db-up
 
 - `EASYONCALL_HTTP_ADDR`：HTTP 监听地址，默认 `:8080`
 - `EASYONCALL_SESSION_COOKIE`：会话 Cookie 名，默认 `easy_oncall_session`
+- `EASYONCALL_BOOTSTRAP_ADMIN_PASSWORD`：库中尚无 admin 时用于创建管理员
+
+## Compose 启动
+
+构建并启动 `api`、`worker`、`web`、`postgres`：
+
+```bash
+docker compose -f deploy/compose/docker-compose.yml up --build
+```
+
+启动后：
+
+- API：`http://127.0.0.1:8080`，`GET /healthz` 返回 `ok`
+- Web：`http://127.0.0.1:8081`，同源代理 `/api` 到 api 服务
+- 本地演示登录：用户名 `admin`，密码 `admin-pass`
+
+Compose 会注入 `EASYONCALL_DATABASE_URL`、32 字节 `EASYONCALL_MASTER_KEY`，并在尚无管理员时用 `EASYONCALL_BOOTSTRAP_ADMIN_PASSWORD=admin-pass` 创建 `admin`。
+
+## 第一期验收
+
+Compose 启动后，按下列步骤验收：
+
+1. 创建用户、服务、排班、升级策略和飞书或企微渠道。
+2. 向 Alertmanager 接入点发送 firing，当前值班人在 IM 收到通知。
+3. 重复 firing 不会刷出多条未关闭 Incident。
+4. 5 分钟内无人认领会升级到下一级。
+5. 可在 UI 或 IM 卡片上认领、延时、关闭。
+6. 恢复事件能自动关闭未认领故障。
+7. 值班台能看到待办，统计页能看到 MTTA/MTTR。
+8. 故障列表可在行内认领，详情以右侧抽屉打开。
+9. 桌面和手机宽度下都能完成认领和关闭。
+
+健康检查：
+
+```bash
+bash scripts/phase1_accept.sh
+```
 
 ## 测试
 
