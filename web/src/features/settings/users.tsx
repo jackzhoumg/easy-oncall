@@ -11,6 +11,7 @@ export function UsersPanel() {
   const usersQuery = useUserDetailsQuery();
   const mutations = useSettingsMutations();
   const [editing, setEditing] = useState<UserDetail | null>(null);
+  const [unbindBlocked, setUnbindBlocked] = useState(false);
   const [form, setForm] = useState({
     username: "",
     password: "",
@@ -23,6 +24,7 @@ export function UsersPanel() {
 
   function fill(user: UserDetail) {
     setEditing(user);
+    setUnbindBlocked(false);
     setForm({
       username: user.username,
       password: "",
@@ -34,9 +36,22 @@ export function UsersPanel() {
     });
   }
 
+  function clearedExistingBinding(user: UserDetail) {
+    return (
+      (Boolean(user.wecom_userid) && form.wecom_userid.trim() === "") ||
+      (Boolean(user.feishu_open_id) && form.feishu_open_id.trim() === "") ||
+      (Boolean(user.phone) && form.phone.trim() === "")
+    );
+  }
+
   async function submit(event: FormEvent) {
     event.preventDefault();
     if (editing) {
+      if (clearedExistingBinding(editing)) {
+        setUnbindBlocked(true);
+        return;
+      }
+      setUnbindBlocked(false);
       await mutations.updateUser.mutateAsync({
         id: editing.id,
         body: {
@@ -165,12 +180,25 @@ export function UsersPanel() {
         <div className="flex gap-2 md:col-span-2">
           <Button type="submit">{editing ? "保存绑定" : "创建用户"}</Button>
           {editing ? (
-            <Button type="button" variant="outline" onClick={() => setEditing(null)}>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => {
+                setEditing(null);
+                setUnbindBlocked(false);
+              }}
+            >
               取消编辑
             </Button>
           ) : null}
         </div>
       </form>
+      {unbindBlocked ? (
+        <StatusNotice
+          title="暂不支持解绑"
+          nextStep="清空已有绑定不会生效。请改成新的企业微信 userid、飞书 open_id 或手机号后再保存。"
+        />
+      ) : null}
       {mutations.createUser.isError || mutations.updateUser.isError ? (
         <StatusNotice title="用户保存失败" nextStep="检查用户名是否重复，以及角色是否为 admin 或 member。" />
       ) : null}
