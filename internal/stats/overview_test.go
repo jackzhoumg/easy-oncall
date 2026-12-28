@@ -1,0 +1,461 @@
+package stats
+
+import (
+	"context"
+	"os"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/jackzhoumg/easy-oncall/internal/auth"
+	"github.com/jackzhoumg/easy-oncall/internal/store"
+	"github.com/jackzhoumg/easy-oncall/internal/store/sqlc"
+)
+
+const testDBLockKey = 87236401
+const testDSNEnv = "EASYONCALL_DATABASE_URL"
+
+func TestNoiseReductionRatio(t *testing.T) {
+	got := NoiseReduction(10, 4)
+	if got != 0.6 {
+		t.Fatalf("got %v", got)
+	}
+}
+
+func TestNoiseReductionZeroAlerts(t *testing.T) {
+	if got := NoiseReduction(0, 3); got != 0 {
+		t.Fatalf("got %v, want 0", got)
+	}
+}
+
+func TestOverviewEmptyWindowIsZero(t *testing.T) {
+	h := newStatsHarness(t)
+	got, err := Overview(context.Background(), h.db, Query{
+		From: ts(h.now.Add(-7 * 24 * time.Hour)),
+		To:   ts(h.now),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.AlertCount != 0 || got.IncidentCount != 0 || got.NoiseReduction != 0 {
+		t.Fatalf("counts = %+v", got)
+	}
+	if got.MTTASeconds != 0 || got.MTTRSeconds != 0 || got.AckRate != 0 || got.EscalateRate != 0 || got.AutoResolveRate != 0 {
+		t.Fatalf("rates = %+v", got)
+	}
+	if len(got.TopFingerprints) != 0 || len(got.UserStats) != 0 {
+		t.Fatalf("lists = %+v", got)
+	}
+}
+
+func TestOverviewCountsNoiseMTTAMTTRAndRates(t *testing.T) {
+	h := newStatsHarness(t)
+	from := h.now.Add(-2 * time.Hour)
+	to := h.now.Add(time.Hour)
+
+	h.insertAlert("fp-a", h.now.Add(-90*time.Minute))
+	h.insertAlert("fp-a", h.now.Add(-80*time.Minute))
+	h.insertAlert("fp-b", h.now.Add(-70*time.Minute))
+	h.insertAlert("fp-old", h.now.Add(-10*24*time.Hour))
+
+	acked := h.insertIncident("fp-a", h.now.Add(-90*time.Minute), incidentTimes{
+		ackedAt:    ptrTime(h.now.Add(-90*time.Minute + 30*time.Second)),
+		resolvedAt: ptrTime(h.now.Add(-90*time.Minute + 90*time.Second)),
+		reason:     "manual",
+		status:     "Resolved",
+		assignee:   h.memberID,
+	})
+	h.insertAckEvent(acked, h.memberID)
+
+	auto := h.insertIncident("fp-b", h.now.Add(-70*time.Minute), incidentTimes{
+		resolvedAt: ptrTime(h.now.Add(-70*time.Minute + 120*time.Second)),
+		reason:     "auto_resolved",
+		status:     "Resolved",
+	})
+	_ = auto
+
+	open := h.insertIncident("fp-c", h.now.Add(-60*time.Minute), incidentTimes{
+		status: "Triggered",
+	})
+	h.insertNotified(open, "escalate")
+
+	h.insertIncident("fp-old", h.now.Add(-10*24*time.Hour), incidentTimes{status: "Triggered"})
+
+	got, err := Overview(context.Background(), h.db, Query{From: ts(from), To: ts(to)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.AlertCount != 3 {
+		t.Fatalf("alert_count = %d, want 3", got.AlertCount)
+	}
+	if got.IncidentCount != 3 {
+		t.Fatalf("incident_count = %d, want 3", got.IncidentCount)
+	}
+	if got.NoiseReduction != NoiseReduction(3, 3) {
+		t.Fatalf("noise_reduction = %v", got.NoiseReduction)
+	}
+	if got.MTTASeconds != 30 {
+		t.Fatalf("mtta_seconds = %v, want 30", got.MTTASeconds)
+	}
+	if got.MTTRSeconds != 105 {
+		t.Fatalf("mttr_seconds = %v, want 105", got.MTTRSeconds)
+	}
+	if got.AckRate != 1.0/3.0 {
+		t.Fatalf("ack_rate = %v, want 1/3", got.AckRate)
+	}
+	if got.EscalateRate != 1.0/3.0 {
+		t.Fatalf("escalate_rate = %v, want 1/3", got.EscalateRate)
+	}
+	if got.AutoResolveRate != 0.5 {
+		t.Fatalf("auto_resolve_rate = %v, want 0.5", got.AutoResolveRate)
+	}
+}
+
+func TestOverviewServiceFilterAndHalfOpenWindow(t *testing.T) {
+	h := newStatsHarness(t)
+	other := h.insertService("other")
+	from := h.now.Add(-time.Hour)
+	to := h.now
+
+	h.insertAlertOn(h.serviceID, "fp-in", from)
+	h.insertAlertOn(h.serviceID, "fp-to", to)
+	h.insertAlertOn(other, "fp-other", from.Add(time.Minute))
+	h.insertIncidentOn(h.serviceID, "fp-in", from, incidentTimes{status: "Triggered"})
+	h.insertIncidentOn(h.serviceID, "fp-to", to, incidentTimes{status: "Triggered"})
+	h.insertIncidentOn(other, "fp-other", from.Add(time.Minute), incidentTimes{status: "Triggered"})
+
+	got, err := Overview(context.Background(), h.db, Query{From: ts(from), To: ts(to), ServiceID: h.serviceID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.AlertCount != 1 || got.IncidentCount != 1 {
+		t.Fatalf("filtered counts alerts=%d incidents=%d, want 1 and 1", got.AlertCount, got.IncidentCount)
+	}
+}
+
+func TestOverviewTopFingerprintsLimitTen(t *testing.T) {
+	h := newStatsHarness(t)
+	from := h.now.Add(-time.Hour)
+	to := h.now.Add(time.Hour)
+	for i := 0; i < 12; i++ {
+		fp := "fp-" + string(rune('a'+i))
+		for n := 0; n <= i; n++ {
+			h.insertAlert(fp, h.now.Add(-time.Duration(n)*time.Minute))
+		}
+	}
+	got, err := Overview(context.Background(), h.db, Query{From: ts(from), To: ts(to)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.TopFingerprints) != 10 {
+		t.Fatalf("top_fingerprints = %d, want 10", len(got.TopFingerprints))
+	}
+	if got.TopFingerprints[0].Count < got.TopFingerprints[9].Count {
+		t.Fatalf("top fingerprints not sorted by count: %+v", got.TopFingerprints)
+	}
+	if got.TopFingerprints[0].Fingerprint != "fp-l" || got.TopFingerprints[0].Count != 12 {
+		t.Fatalf("top = %+v, want fp-l count 12", got.TopFingerprints[0])
+	}
+}
+
+func TestOverviewUserStatsUsesAckActor(t *testing.T) {
+	h := newStatsHarness(t)
+	from := h.now.Add(-time.Hour)
+	to := h.now.Add(time.Hour)
+	created := h.now.Add(-30 * time.Minute)
+	ackedAt := created.Add(10 * time.Second)
+	resolvedAt := ackedAt.Add(40 * time.Second)
+
+	id := h.insertIncident("fp-user", created, incidentTimes{
+		ackedAt:    &ackedAt,
+		resolvedAt: &resolvedAt,
+		reason:     "manual",
+		status:     "Resolved",
+		assignee:   h.adminID, // reassigned after ack; stats must follow ack actor
+	})
+	h.insertAckEvent(id, h.memberID)
+
+	got, err := Overview(context.Background(), h.db, Query{From: ts(from), To: ts(to)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.UserStats) != 1 {
+		t.Fatalf("user_stats = %+v, want 1 row for ack actor", got.UserStats)
+	}
+	row := got.UserStats[0]
+	if row.UserID != formatUUID(h.memberID) {
+		t.Fatalf("user_id = %s, want ack actor %s", row.UserID, formatUUID(h.memberID))
+	}
+	if row.AckCount != 1 {
+		t.Fatalf("ack_count = %d, want 1", row.AckCount)
+	}
+	if row.AvgHandleSeconds != 40 {
+		t.Fatalf("avg_handle_seconds = %v, want 40", row.AvgHandleSeconds)
+	}
+}
+
+func TestOverviewEscalateJobCountsWithoutNotifyEvent(t *testing.T) {
+	h := newStatsHarness(t)
+	from := h.now.Add(-time.Hour)
+	to := h.now.Add(time.Hour)
+	id := h.insertIncident("fp-job", h.now.Add(-10*time.Minute), incidentTimes{status: "Triggered"})
+	h.insertEscalateJob(id)
+
+	got, err := Overview(context.Background(), h.db, Query{From: ts(from), To: ts(to)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.EscalateRate != 1 {
+		t.Fatalf("escalate_rate = %v, want 1 from escalate job", got.EscalateRate)
+	}
+}
+
+func TestOverviewQueryFailure(t *testing.T) {
+	h := newStatsHarness(t)
+	h.db.Close()
+	_, err := Overview(context.Background(), h.db, Query{
+		From: ts(h.now.Add(-time.Hour)),
+		To:   ts(h.now),
+	})
+	if err == nil {
+		t.Fatal("expected query error")
+	}
+}
+
+type statsHarness struct {
+	t             *testing.T
+	db            *store.DB
+	queries       *sqlc.Queries
+	now           time.Time
+	serviceID     pgtype.UUID
+	adminID       pgtype.UUID
+	memberID      pgtype.UUID
+	integrationID pgtype.UUID
+	alertSeq      int
+}
+
+type incidentTimes struct {
+	ackedAt    *time.Time
+	resolvedAt *time.Time
+	reason     string
+	status     string
+	assignee   pgtype.UUID
+}
+
+func newStatsHarness(t *testing.T) *statsHarness {
+	t.Helper()
+	dsn := os.Getenv(testDSNEnv)
+	if dsn == "" {
+		t.Fatal("EASYONCALL_DATABASE_URL not set")
+	}
+	lockSharedTestDB(t, dsn)
+	if err := store.Migrate(dsn); err != nil {
+		t.Fatal(err)
+	}
+	db, err := store.Open(context.Background(), dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(db.Close)
+
+	ctx := context.Background()
+	if _, err := db.Exec(ctx, `
+		truncate table
+			notification_deliveries, jobs, silences, incident_events, incident_alerts,
+			incidents, alerts, schedule_overrides, schedules, notification_channels,
+			integrations, services, escalation_steps, escalation_policies,
+			team_members, teams, sessions, users
+		restart identity cascade`); err != nil {
+		t.Fatal(err)
+	}
+
+	hash, err := auth.HashPassword("pass")
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := sqlc.New(db)
+	admin, err := q.CreateUser(ctx, sqlc.CreateUserParams{
+		Username: "admin", PasswordHash: hash, DisplayName: "Admin", Role: "admin",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	member, err := q.CreateUser(ctx, sqlc.CreateUserParams{
+		Username: "member", PasswordHash: hash, DisplayName: "Member", Role: "member",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy, err := q.CreateEscalationPolicy(ctx, sqlc.CreateEscalationPolicyParams{
+		Name: "p", AckTimeoutSeconds: 1800, AckEscalateSeconds: 900, LoopLastLevel: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc, err := q.CreateService(ctx, sqlc.CreateServiceParams{
+		Name: "svc", EscalationPolicyID: policy.ID, AggregateWindowSeconds: 300, IgnoreLabels: []string{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var integrationID pgtype.UUID
+	if err := db.QueryRow(ctx, `
+		insert into integrations (name, type, key_hash, key_suffix, default_service_id, enabled)
+		values ('hook', 'webhook', 'hash', 'sufx', $1, true)
+		returning id
+	`, svc.ID).Scan(&integrationID); err != nil {
+		t.Fatal(err)
+	}
+
+	return &statsHarness{
+		t:             t,
+		db:            db,
+		queries:       q,
+		now:           time.Now().UTC().Truncate(time.Second),
+		serviceID:     svc.ID,
+		adminID:       admin.ID,
+		memberID:      member.ID,
+		integrationID: integrationID,
+	}
+}
+
+func (h *statsHarness) insertService(name string) pgtype.UUID {
+	h.t.Helper()
+	var policyID pgtype.UUID
+	if err := h.db.QueryRow(context.Background(), `select escalation_policy_id from services where id = $1`, h.serviceID).Scan(&policyID); err != nil {
+		h.t.Fatal(err)
+	}
+	svc, err := h.queries.CreateService(context.Background(), sqlc.CreateServiceParams{
+		Name: name, EscalationPolicyID: policyID, AggregateWindowSeconds: 300, IgnoreLabels: []string{},
+	})
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return svc.ID
+}
+
+func (h *statsHarness) insertAlert(fp string, at time.Time) {
+	h.insertAlertOn(h.serviceID, fp, at)
+}
+
+func (h *statsHarness) insertAlertOn(serviceID pgtype.UUID, fp string, at time.Time) {
+	h.t.Helper()
+	h.alertSeq++
+	_, err := h.db.Exec(context.Background(), `
+		insert into alerts (integration_id, event_id, fingerprint, service_id, title, severity, status, starts_at, last_seen_at)
+		values ($1, $2, $3, $4, $5, 'P2', 'firing', $6, $6)
+	`, h.integrationID, fp+"-"+itoa(h.alertSeq), fp, serviceID, fp, at)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+func (h *statsHarness) insertIncident(fp string, created time.Time, times incidentTimes) pgtype.UUID {
+	return h.insertIncidentOn(h.serviceID, fp, created, times)
+}
+
+func (h *statsHarness) insertIncidentOn(serviceID pgtype.UUID, fp string, created time.Time, times incidentTimes) pgtype.UUID {
+	h.t.Helper()
+	if times.status == "" {
+		times.status = "Triggered"
+	}
+	var id pgtype.UUID
+	var acked, resolved any
+	if times.ackedAt != nil {
+		acked = *times.ackedAt
+	}
+	if times.resolvedAt != nil {
+		resolved = *times.resolvedAt
+	}
+	var reason any
+	if times.reason != "" {
+		reason = times.reason
+	}
+	var assignee any
+	if times.assignee.Valid {
+		assignee = times.assignee
+	}
+	err := h.db.QueryRow(context.Background(), `
+		insert into incidents (
+			service_id, fingerprint, title, severity, status, assignee_id,
+			acknowledged_at, resolved_at, resolve_reason, created_at, updated_at
+		) values ($1,$2,$3,'P2',$4,$5,$6,$7,$8,$9,$9)
+		returning id
+	`, serviceID, fp, fp, times.status, assignee, acked, resolved, reason, created).Scan(&id)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return id
+}
+
+func (h *statsHarness) insertAckEvent(incidentID, actor pgtype.UUID) {
+	h.t.Helper()
+	_, err := h.db.Exec(context.Background(), `
+		insert into incident_events (incident_id, actor_id, source, action, detail)
+		values ($1, $2, 'ui', 'ack', '{}')
+	`, incidentID, actor)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+func (h *statsHarness) insertNotified(incidentID pgtype.UUID, reason string) {
+	h.t.Helper()
+	_, err := h.db.Exec(context.Background(), `
+		insert into incident_events (incident_id, source, action, detail)
+		values ($1, 'system', 'notified', jsonb_build_object('reason', $2::text, 'step', 2))
+	`, incidentID, reason)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+func (h *statsHarness) insertEscalateJob(incidentID pgtype.UUID) {
+	h.t.Helper()
+	_, err := h.db.Exec(context.Background(), `
+		insert into jobs (kind, payload, run_at, unique_key)
+		values ('escalate', jsonb_build_object('incident_id', $1::text), now(), $2)
+	`, formatUUID(incidentID), "escalate:"+formatUUID(incidentID))
+	if err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+func lockSharedTestDB(t *testing.T, dsn string) {
+	t.Helper()
+	ctx := context.Background()
+	conn, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Exec(ctx, `select pg_advisory_lock($1)`, testDBLockKey); err != nil {
+		_ = conn.Close(ctx)
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = conn.Exec(context.Background(), `select pg_advisory_unlock($1)`, testDBLockKey)
+		_ = conn.Close(context.Background())
+	})
+}
+
+func ptrTime(t time.Time) *time.Time { return &t }
+
+func ts(t time.Time) pgtype.Timestamptz {
+	return pgtype.Timestamptz{Time: t, Valid: true}
+}
+
+func itoa(n int) string {
+	if n == 0 {
+		return "0"
+	}
+	var b [12]byte
+	i := len(b)
+	for n > 0 {
+		i--
+		b[i] = byte('0' + n%10)
+		n /= 10
+	}
+	return string(b[i:])
+}
+
