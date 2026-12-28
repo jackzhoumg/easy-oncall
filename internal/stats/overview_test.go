@@ -211,6 +211,57 @@ func TestOverviewEscalateJobCountsWithoutNotifyEvent(t *testing.T) {
 	}
 }
 
+func TestOverviewOneStepAckEscalateCountsAsEscalation(t *testing.T) {
+	h := newStatsHarness(t)
+	h.insertOneStepPolicy()
+	from := h.now.Add(-time.Hour)
+	to := h.now.Add(time.Hour)
+	id := h.insertIncident("fp-ack-esc", h.now.Add(-10*time.Minute), incidentTimes{
+		ackedAt:  ptrTime(h.now.Add(-9 * time.Minute)),
+		status:   "Acknowledged",
+		assignee: h.memberID,
+	})
+	h.insertAckEvent(id, h.memberID, h.now.Add(-9*time.Minute))
+	// One-step policy: last step is 1. Engine writes ack_timeout at step 0,
+	// then ack_escalate at the last step. Neither reason=escalate nor step>1.
+	h.insertNotifiedAt(id, "triggered", 1)
+	h.insertNotifiedAt(id, "ack_timeout", 0)
+	h.insertNotifiedAt(id, "ack_escalate", 1)
+
+	got, err := Overview(context.Background(), h.db, Query{From: ts(from), To: ts(to)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.EscalateRate != 1 {
+		t.Fatalf("escalate_rate = %v, want 1 when one-step policy already notified ack_escalate", got.EscalateRate)
+	}
+}
+
+func TestOverviewAckTimeoutAndSnoozeExpiredDoNotCountAsEscalation(t *testing.T) {
+	h := newStatsHarness(t)
+	from := h.now.Add(-time.Hour)
+	to := h.now.Add(time.Hour)
+	timeoutID := h.insertIncident("fp-ack-timeout", h.now.Add(-20*time.Minute), incidentTimes{
+		ackedAt:  ptrTime(h.now.Add(-19 * time.Minute)),
+		status:   "Acknowledged",
+		assignee: h.memberID,
+	})
+	h.insertNotifiedAt(timeoutID, "triggered", 1)
+	h.insertNotifiedAt(timeoutID, "ack_timeout", 0)
+
+	snoozeID := h.insertIncident("fp-snooze", h.now.Add(-15*time.Minute), incidentTimes{status: "Triggered"})
+	h.insertNotifiedAt(snoozeID, "triggered", 1)
+	h.insertNotifiedAt(snoozeID, "snooze_expired", 0)
+
+	got, err := Overview(context.Background(), h.db, Query{From: ts(from), To: ts(to)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.EscalateRate != 0 {
+		t.Fatalf("escalate_rate = %v, want 0 when only ack_timeout or snooze_expired notified", got.EscalateRate)
+	}
+}
+
 func TestOverviewMTTAUsesFirstAckAfterUnack(t *testing.T) {
 	h := newStatsHarness(t)
 	from := h.now.Add(-time.Hour)
@@ -438,12 +489,30 @@ func (h *statsHarness) insertUnackEvent(incidentID, actor pgtype.UUID, at time.T
 }
 
 func (h *statsHarness) insertNotified(incidentID pgtype.UUID, reason string) {
+	h.insertNotifiedAt(incidentID, reason, 2)
+}
+
+func (h *statsHarness) insertNotifiedAt(incidentID pgtype.UUID, reason string, step int) {
 	h.t.Helper()
 	_, err := h.db.Exec(context.Background(), `
 		insert into incident_events (incident_id, source, action, detail)
-		values ($1, 'system', 'notified', jsonb_build_object('reason', $2::text, 'step', 2))
-	`, incidentID, reason)
+		values ($1, 'system', 'notified', jsonb_build_object('reason', $2::text, 'step', $3::int))
+	`, incidentID, reason, step)
 	if err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+func (h *statsHarness) insertOneStepPolicy() {
+	h.t.Helper()
+	var policyID pgtype.UUID
+	if err := h.db.QueryRow(context.Background(), `select escalation_policy_id from services where id = $1`, h.serviceID).Scan(&policyID); err != nil {
+		h.t.Fatal(err)
+	}
+	if _, err := h.db.Exec(context.Background(), `
+		insert into escalation_steps (policy_id, step_order, wait_seconds, target_type, target_id)
+		values ($1, 1, 300, 'user', $2)
+	`, policyID, h.memberID); err != nil {
 		h.t.Fatal(err)
 	}
 }
