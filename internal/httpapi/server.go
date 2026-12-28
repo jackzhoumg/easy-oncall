@@ -78,6 +78,15 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("PUT /api/v1/schedules/{id}/overrides/{override_id}", s.requireAdmin(http.HandlerFunc(s.handleUpdateOverride)))
 	mux.Handle("DELETE /api/v1/schedules/{id}/overrides/{override_id}", s.requireAdmin(http.HandlerFunc(s.handleDeleteOverride)))
 
+	mux.Handle("GET /api/v1/integrations", s.requireAuth(http.HandlerFunc(s.handleListIntegrations)))
+	mux.Handle("POST /api/v1/integrations", s.requireAdmin(http.HandlerFunc(s.handleCreateIntegration)))
+	mux.Handle("GET /api/v1/integrations/{id}", s.requireAuth(http.HandlerFunc(s.handleGetIntegration)))
+	mux.Handle("PUT /api/v1/integrations/{id}", s.requireAdmin(http.HandlerFunc(s.handleUpdateIntegration)))
+	mux.Handle("DELETE /api/v1/integrations/{id}", s.requireAdmin(http.HandlerFunc(s.handleDeleteIntegration)))
+
+	mux.HandleFunc("POST /api/v1/integrations/{key}/webhook", s.handleWebhookIngest)
+	mux.HandleFunc("POST /api/v1/integrations/{key}/alertmanager", s.handleAlertmanagerIngest)
+
 	return s.withSession(mux)
 }
 
