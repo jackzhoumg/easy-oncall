@@ -1472,3 +1472,168 @@ func TestClaimedSnoozeDoesNotExpireAfterReschedule(t *testing.T) {
 		t.Fatalf("snooze_expired notified events = %d, want 1 after genuine due expiry", got)
 	}
 }
+
+func TestClaimedSnoozeNotDueIsRescheduledNotCompleted(t *testing.T) {
+	h := newEngine(t)
+	id := h.createIncident("Snoozed")
+	snoozedUntil := h.now.Add(15 * time.Minute)
+	if _, err := h.db.Exec(context.Background(), `
+		update incidents set assignee_id = $2, snoozed_until = $3 where id = $1`,
+		id, h.userA, snoozedUntil); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.queue.Enqueue(context.Background(), "snooze", "snooze:"+id, map[string]any{"incident_id": id}, h.now.Add(-time.Second)); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := h.DrainOnce(context.Background(), 10); err != nil {
+		t.Fatal(err)
+	}
+	inc := h.incident(id)
+	if inc.Status != "Snoozed" {
+		t.Fatalf("status = %s, want Snoozed when claimed before process due time", inc.Status)
+	}
+	if got := len(h.events(id, "snooze_expired")); got != 0 {
+		t.Fatalf("snooze_expired events = %d, want 0 before due time", got)
+	}
+	if got := len(h.notifiedByReason(id, "snooze_expired")); got != 0 {
+		t.Fatalf("snooze_expired notified events = %d, want 0 before due time", got)
+	}
+
+	var remaining int
+	if err := h.db.QueryRow(context.Background(), `
+		select count(*) from jobs where unique_key = $1
+	`, "snooze:"+id).Scan(&remaining); err != nil {
+		t.Fatal(err)
+	}
+	if remaining != 1 {
+		t.Fatalf("snooze jobs = %d, want 1 after early claim so expiry can fire later", remaining)
+	}
+	var runAt time.Time
+	var lockedAt *time.Time
+	if err := h.db.QueryRow(context.Background(), `
+		select run_at, locked_at from jobs where unique_key = $1
+	`, "snooze:"+id).Scan(&runAt, &lockedAt); err != nil {
+		t.Fatal(err)
+	}
+	if lockedAt != nil {
+		t.Fatal("early-claimed snooze job should be unlocked for a later claim")
+	}
+	if runAt.UTC().Sub(snoozedUntil).Abs() > time.Second {
+		t.Fatalf("run_at = %s, want snoozed_until %s", runAt.UTC(), snoozedUntil)
+	}
+
+	h.now = snoozedUntil.Add(time.Second)
+	h.dueNow()
+	if err := h.Drain(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	inc = h.incident(id)
+	if inc.Status != "Triggered" {
+		t.Fatalf("status = %s, want Triggered after genuine snooze expiry", inc.Status)
+	}
+	if got := len(h.notifiedByReason(id, "snooze_expired")); got != 1 {
+		t.Fatalf("snooze_expired notified events = %d, want 1 after genuine due expiry", got)
+	}
+}
+
+func TestClaimedLiftSilenceNotDueIsRescheduledNotCompleted(t *testing.T) {
+	h := newEngine(t)
+	alert, err := h.queries.CreateAlert(context.Background(), sqlc.CreateAlertParams{
+		IntegrationID: h.integrationID,
+		Fingerprint:   "fp-silence-early",
+		ServiceID:     h.serviceID,
+		Title:         "HighError",
+		Severity:      "P2",
+		Status:        "firing",
+		Labels:        []byte(`{"alertname":"HighError"}`),
+		Annotations:   []byte(`{}`),
+		StartsAt:      pgtype.Timestamptz{Time: h.now, Valid: true},
+		LastSeenAt:    pgtype.Timestamptz{Time: h.now, Valid: true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := pgtype.Timestamptz{Time: h.now, Valid: true}
+	inc, err := h.queries.CreateIncident(context.Background(), sqlc.CreateIncidentParams{
+		ServiceID:       h.serviceID,
+		Fingerprint:     "fp-silence-early",
+		Title:           "HighError",
+		Severity:        "P2",
+		Status:          "Suppressed",
+		OccurrenceCount: 1,
+		CreatedAt:       now,
+		UpdatedAt:       now,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.queries.AttachAlertToIncident(context.Background(), sqlc.AttachAlertToIncidentParams{
+		IncidentID: inc.ID,
+		AlertID:    alert.ID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	endsAt := h.now.Add(time.Hour)
+	silence, err := h.queries.CreateSilence(context.Background(), sqlc.CreateSilenceParams{
+		ServiceID: h.serviceID,
+		Matchers:  []byte(`{"alertname":"HighError"}`),
+		StartsAt:  pgtype.Timestamptz{Time: h.now.Add(-time.Hour), Valid: true},
+		EndsAt:    pgtype.Timestamptz{Time: endsAt, Valid: true},
+		CreatedBy: h.adminID,
+		Comment:   "early claim",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	silenceID := formatUUID(silence.ID)
+	if err := h.queue.Enqueue(context.Background(), "lift_silence", "lift_silence:"+silenceID, map[string]any{"silence_id": silenceID}, h.now.Add(-time.Second)); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := h.DrainOnce(context.Background(), 10); err != nil {
+		t.Fatal(err)
+	}
+	got := h.incident(formatUUID(inc.ID))
+	if got.Status != "Suppressed" {
+		t.Fatalf("status = %s, want Suppressed when lift_silence claimed before silence ends", got.Status)
+	}
+
+	var remaining int
+	if err := h.db.QueryRow(context.Background(), `
+		select count(*) from jobs where unique_key = $1
+	`, "lift_silence:"+silenceID).Scan(&remaining); err != nil {
+		t.Fatal(err)
+	}
+	if remaining != 1 {
+		t.Fatalf("lift_silence jobs = %d, want 1 after early claim so silence can lift later", remaining)
+	}
+	var runAt time.Time
+	var lockedAt *time.Time
+	if err := h.db.QueryRow(context.Background(), `
+		select run_at, locked_at from jobs where unique_key = $1
+	`, "lift_silence:"+silenceID).Scan(&runAt, &lockedAt); err != nil {
+		t.Fatal(err)
+	}
+	if lockedAt != nil {
+		t.Fatal("early-claimed lift_silence job should be unlocked for a later claim")
+	}
+	if runAt.UTC().Sub(endsAt).Abs() > time.Second {
+		t.Fatalf("run_at = %s, want silence ends_at %s", runAt.UTC(), endsAt)
+	}
+
+	if _, err := h.db.Exec(context.Background(), `update silences set ends_at = $2 where id = $1`, silence.ID, h.now.Add(-time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	h.dueNow()
+	if err := h.Drain(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	got = h.incident(formatUUID(inc.ID))
+	if got.Status != "Triggered" {
+		t.Fatalf("status = %s, want Triggered after silence actually ended", got.Status)
+	}
+	if n := len(h.events(formatUUID(inc.ID), "notified")); n != 1 {
+		t.Fatalf("notified events = %d, want 1 after genuine silence lift", n)
+	}
+}

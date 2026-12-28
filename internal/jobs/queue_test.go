@@ -323,3 +323,68 @@ func TestFailDoesNotOverwriteRescheduledLiftSilenceJob(t *testing.T) {
 		t.Fatalf("run_at = %s, want rescheduled %s (Fail must not pull it forward)", runAt.UTC(), rescheduleAt)
 	}
 }
+
+func TestRescheduleUnlocksClaimedJob(t *testing.T) {
+	q := newQueue(t)
+	ctx := context.Background()
+	if err := q.Enqueue(ctx, "snooze", "snooze:inc-1", map[string]any{"incident_id": "inc-1"}, time.Now().Add(-time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	claimed, err := q.ClaimDue(ctx, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(claimed) != 1 {
+		t.Fatalf("claimed %d, want 1", len(claimed))
+	}
+	runAt := time.Now().Add(15 * time.Minute).UTC()
+	if err := q.Reschedule(ctx, claimed[0].ID, runAt); err != nil {
+		t.Fatal(err)
+	}
+	var gotRunAt time.Time
+	var lockedAt *time.Time
+	if err := q.db.QueryRow(ctx, `
+		select run_at, locked_at from jobs where id = $1
+	`, claimed[0].ID).Scan(&gotRunAt, &lockedAt); err != nil {
+		t.Fatal(err)
+	}
+	if lockedAt != nil {
+		t.Fatal("rescheduled claimed job should be unlocked")
+	}
+	if gotRunAt.UTC().Sub(runAt).Abs() > time.Second {
+		t.Fatalf("run_at = %s, want %s", gotRunAt.UTC(), runAt)
+	}
+}
+
+func TestRescheduleDoesNotOverwriteUnlockedJob(t *testing.T) {
+	q := newQueue(t)
+	ctx := context.Background()
+	if err := q.Enqueue(ctx, "snooze", "snooze:inc-1", map[string]any{"incident_id": "inc-1"}, time.Now().Add(-time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	claimed, err := q.ClaimDue(ctx, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(claimed) != 1 {
+		t.Fatalf("claimed %d, want 1", len(claimed))
+	}
+	rescheduleAt := time.Now().Add(15 * time.Minute).UTC()
+	upsertJob(t, q, "snooze", "snooze:inc-1", []byte(`{"incident_id":"inc-1"}`), rescheduleAt)
+	if err := q.Reschedule(ctx, claimed[0].ID, time.Now().Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	var runAt time.Time
+	var lockedAt *time.Time
+	if err := q.db.QueryRow(ctx, `
+		select run_at, locked_at from jobs where unique_key = $1
+	`, "snooze:inc-1").Scan(&runAt, &lockedAt); err != nil {
+		t.Fatal(err)
+	}
+	if lockedAt != nil {
+		t.Fatal("upserted snooze job should stay unlocked")
+	}
+	if runAt.UTC().Sub(rescheduleAt).Abs() > time.Second {
+		t.Fatalf("run_at = %s, want upserted %s (Reschedule must not overwrite unlocked job)", runAt.UTC(), rescheduleAt)
+	}
+}
