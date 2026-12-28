@@ -66,7 +66,7 @@ func TestOverviewCountsNoiseMTTAMTTRAndRates(t *testing.T) {
 		status:     "Resolved",
 		assignee:   h.memberID,
 	})
-	h.insertAckEvent(acked, h.memberID)
+	h.insertAckEvent(acked, h.memberID, h.now.Add(-90*time.Minute+30*time.Second))
 
 	auto := h.insertIncident("fp-b", h.now.Add(-70*time.Minute), incidentTimes{
 		resolvedAt: ptrTime(h.now.Add(-70*time.Minute + 120*time.Second)),
@@ -174,7 +174,7 @@ func TestOverviewUserStatsUsesAckActor(t *testing.T) {
 		status:     "Resolved",
 		assignee:   h.adminID, // reassigned after ack; stats must follow ack actor
 	})
-	h.insertAckEvent(id, h.memberID)
+	h.insertAckEvent(id, h.memberID, ackedAt)
 
 	got, err := Overview(context.Background(), h.db, Query{From: ts(from), To: ts(to)})
 	if err != nil {
@@ -206,8 +206,34 @@ func TestOverviewEscalateJobCountsWithoutNotifyEvent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.EscalateRate != 1 {
-		t.Fatalf("escalate_rate = %v, want 1 from escalate job", got.EscalateRate)
+	if got.EscalateRate != 0 {
+		t.Fatalf("escalate_rate = %v, want 0 when only a pending escalate job exists", got.EscalateRate)
+	}
+}
+
+func TestOverviewMTTAUsesFirstAckAfterUnack(t *testing.T) {
+	h := newStatsHarness(t)
+	from := h.now.Add(-time.Hour)
+	to := h.now.Add(time.Hour)
+	created := h.now.Add(-30 * time.Minute)
+	firstAck := created.Add(30 * time.Second)
+	secondAck := created.Add(120 * time.Second)
+
+	id := h.insertIncident("fp-reack", created, incidentTimes{
+		ackedAt:  &secondAck,
+		status:   "Acknowledged",
+		assignee: h.memberID,
+	})
+	h.insertAckEvent(id, h.memberID, firstAck)
+	h.insertUnackEvent(id, h.memberID, firstAck.Add(10*time.Second))
+	h.insertAckEvent(id, h.memberID, secondAck)
+
+	got, err := Overview(context.Background(), h.db, Query{From: ts(from), To: ts(to)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.MTTASeconds != 30 {
+		t.Fatalf("mtta_seconds = %v, want 30 from first ack", got.MTTASeconds)
 	}
 }
 
@@ -389,12 +415,23 @@ func (h *statsHarness) insertIncidentOn(serviceID pgtype.UUID, fp string, create
 	return id
 }
 
-func (h *statsHarness) insertAckEvent(incidentID, actor pgtype.UUID) {
+func (h *statsHarness) insertAckEvent(incidentID, actor pgtype.UUID, at time.Time) {
 	h.t.Helper()
 	_, err := h.db.Exec(context.Background(), `
-		insert into incident_events (incident_id, actor_id, source, action, detail)
-		values ($1, $2, 'ui', 'ack', '{}')
-	`, incidentID, actor)
+		insert into incident_events (incident_id, actor_id, source, action, detail, created_at)
+		values ($1, $2, 'ui', 'ack', '{}', $3)
+	`, incidentID, actor, at)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+func (h *statsHarness) insertUnackEvent(incidentID, actor pgtype.UUID, at time.Time) {
+	h.t.Helper()
+	_, err := h.db.Exec(context.Background(), `
+		insert into incident_events (incident_id, actor_id, source, action, detail, created_at)
+		values ($1, $2, 'ui', 'unack', '{}', $3)
+	`, incidentID, actor, at)
 	if err != nil {
 		h.t.Fatal(err)
 	}
