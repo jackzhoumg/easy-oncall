@@ -67,7 +67,7 @@ func (a *App) Send(ctx context.Context, msg notify.Message) error {
 				"title": msg.Title,
 				"desc":  fmt.Sprintf("%s · %s", msg.Severity, notify.StatusLabel(msg.Status)),
 			},
-			"task_id": msg.IncidentID,
+			"task_id": wecomTaskID(msg),
 			"button_list": []map[string]any{
 				{"text": "认领", "style": 1, "key": "ack|" + msg.IncidentID},
 				{"text": "延时", "style": 2, "key": "snooze|" + msg.IncidentID},
@@ -92,7 +92,12 @@ func (a *App) Send(ctx context.Context, msg notify.Message) error {
 
 func (a *App) Update(ctx context.Context, msg notify.Message) error {
 	if msg.ResponseCode == "" {
-		return nil
+		if msg.WeComUserID == "" {
+			return fmt.Errorf("wecom app update missing recipient")
+		}
+		replacement := msg
+		replacement.Kind = "status"
+		return a.Send(ctx, replacement)
 	}
 	token, err := a.accessToken(ctx)
 	if err != nil {
@@ -112,7 +117,7 @@ func (a *App) Update(ctx context.Context, msg notify.Message) error {
 				"title": msg.Title,
 				"desc":  notify.StatusLabel(msg.Status) + " " + msg.Status,
 			},
-			"task_id": msg.IncidentID,
+			"task_id": wecomTaskID(msg),
 		},
 	}
 	var out struct {
@@ -167,7 +172,7 @@ func parseWeComEvent(plain string) (notify.Action, error) {
 	taskID := extractXML(plain, "TaskId")
 	actionType, incidentID := splitEventKey(key)
 	if incidentID == "" {
-		incidentID = taskID
+		incidentID = incidentFromTaskID(taskID, user)
 	}
 	if actionType == "" {
 		actionType = key
@@ -190,6 +195,44 @@ func splitEventKey(key string) (string, string) {
 		return parts[0], parts[1]
 	}
 	return key, ""
+}
+
+func wecomTaskID(msg notify.Message) string {
+	id := msg.IncidentID
+	if msg.WeComUserID != "" {
+		id += "_" + msg.WeComUserID
+	}
+	if msg.Kind == "status" && msg.Version > 0 {
+		id += "_v" + strconv.Itoa(msg.Version)
+	}
+	return id
+}
+
+func incidentFromTaskID(taskID, user string) string {
+	if taskID == "" {
+		return ""
+	}
+	if i := strings.LastIndex(taskID, "_v"); i > 0 {
+		if _, err := strconv.Atoi(taskID[i+2:]); err == nil {
+			taskID = taskID[:i]
+		}
+	}
+	if user != "" && strings.HasSuffix(taskID, "_"+user) {
+		return strings.TrimSuffix(taskID, "_"+user)
+	}
+	if i := strings.Index(taskID, "_"); i > 0 {
+		return taskID[:i]
+	}
+	return taskID
+}
+
+func EncryptReply(encodingAESKey, corpID, token, timestamp, nonce, plain string) (string, error) {
+	encrypt, err := EncryptWeCom(encodingAESKey, corpID, plain)
+	if err != nil {
+		return "", err
+	}
+	sig := SignWeCom(token, timestamp, nonce, encrypt)
+	return "<xml><Encrypt><![CDATA[" + encrypt + "]]></Encrypt><MsgSignature><![CDATA[" + sig + "]]></MsgSignature><TimeStamp>" + timestamp + "</TimeStamp><Nonce><![CDATA[" + nonce + "]]></Nonce></xml>", nil
 }
 
 func extractXML(body, tag string) string {

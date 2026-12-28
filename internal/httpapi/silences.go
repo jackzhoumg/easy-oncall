@@ -177,10 +177,12 @@ func (s *Server) handleUpdateSilence(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal_error")
 		return
 	}
+	before := s.suppressedIncidentIDs(r)
 	if err := alert.LiftExpiredSuppressions(r.Context(), s.db); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error")
 		return
 	}
+	s.syncLiftedIncidents(r, before)
 	if err := s.escalate.MaybeStartOpen(r.Context()); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error")
 		return
@@ -220,15 +222,48 @@ func (s *Server) handleDeleteSilence(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal_error")
 		return
 	}
+	before := s.suppressedIncidentIDs(r)
 	if err := alert.LiftExpiredSuppressions(r.Context(), s.db); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error")
 		return
 	}
+	s.syncLiftedIncidents(r, before)
 	if err := s.escalate.MaybeStartOpen(r.Context()); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error")
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) suppressedIncidentIDs(r *http.Request) map[string]struct{} {
+	out := map[string]struct{}{}
+	rows, err := s.queries.ListSuppressedIncidents(r.Context())
+	if err != nil {
+		return out
+	}
+	for _, inc := range rows {
+		out[formatUUID(inc.ID)] = struct{}{}
+	}
+	return out
+}
+
+func (s *Server) syncLiftedIncidents(r *http.Request, before map[string]struct{}) {
+	if s.sender == nil {
+		return
+	}
+	for id := range before {
+		parsed, err := parseUUID(id)
+		if err != nil {
+			continue
+		}
+		inc, err := s.queries.GetIncident(r.Context(), parsed)
+		if err != nil {
+			continue
+		}
+		if inc.Status != "Suppressed" {
+			_ = s.sender.SyncIncident(r.Context(), id)
+		}
+	}
 }
 
 func (s *Server) decodeSilence(w http.ResponseWriter, r *http.Request, creating bool) (silenceRequest, pgtype.UUID, []byte, pgtype.Timestamptz, pgtype.Timestamptz, bool) {

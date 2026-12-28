@@ -86,15 +86,16 @@ func channelSecretMap(req channelRequest) (map[string]string, string, error) {
 		if appSecret == "" {
 			appSecret = strings.TrimSpace(req.Secret)
 		}
-		if strings.TrimSpace(req.AppID) == "" || appSecret == "" {
+		verificationToken := strings.TrimSpace(req.VerificationToken)
+		if verificationToken == "" {
+			verificationToken = strings.TrimSpace(req.Token)
+		}
+		if strings.TrimSpace(req.AppID) == "" || appSecret == "" || verificationToken == "" {
 			return nil, "", errors.New("missing feishu app secret")
 		}
 		secret["app_id"] = strings.TrimSpace(req.AppID)
 		secret["app_secret"] = appSecret
-		secret["verification_token"] = strings.TrimSpace(req.VerificationToken)
-		if secret["verification_token"] == "" {
-			secret["verification_token"] = strings.TrimSpace(req.Token)
-		}
+		secret["verification_token"] = verificationToken
 		secret["encrypt_key"] = strings.TrimSpace(req.EncryptKey)
 		primary = appSecret
 	default:
@@ -221,7 +222,7 @@ func (s *Server) handleUpdateChannel(w http.ResponseWriter, r *http.Request) {
 	if req.Type == "" {
 		req.Type = existing.Type
 	}
-	if req.WebhookURL != "" || req.Secret != "" || req.AppSecret != "" || req.CorpID != "" || req.AppID != "" {
+	if req.WebhookURL != "" || req.Secret != "" || req.AppSecret != "" || req.CorpID != "" || req.AppID != "" || req.VerificationToken != "" || req.EncryptKey != "" || req.Token != "" {
 		secret, primary, err := channelSecretMap(req)
 		if err != nil {
 			writeError(w, http.StatusBadRequest, "invalid_channel")

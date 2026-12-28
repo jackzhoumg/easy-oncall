@@ -164,6 +164,12 @@ func (s *Sender) sendToUser(ctx context.Context, payload NotifyPayload) error {
 		} else {
 			sent = true
 			s.recordDelivery(ctx, inc.ID, groupCh.ID, user.ID, "", "sent")
+			if groupCh.Type == "feishu_bot" && !feishu.CanMention(msg) {
+				_ = s.writeEvent(ctx, payload.IncidentID, "mention_failed", map[string]any{
+					"user_id": payload.UserID,
+					"reason":  "user could not be @-mentioned",
+				})
+			}
 		}
 	}
 	if sent {
