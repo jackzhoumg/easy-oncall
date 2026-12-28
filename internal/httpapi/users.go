@@ -259,7 +259,7 @@ func (s *Server) handleDeleteUser(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if err := s.repairBuiltinPolicyReferences(r.Context()); err != nil {
+	if err := s.repairBuiltinPolicyReferencesExcluding(r.Context(), id); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error")
 		return
 	}

@@ -1182,3 +1182,41 @@ func TestDemoteAdminRepairsBuiltinPolicyTarget(t *testing.T) {
 		t.Fatalf("unrouted notify target = %s %s role %s, want admin %s", targetType, targetID, role, admin2.ID)
 	}
 }
+
+func TestDeleteNotifyAdminRebindsBuiltinPolicy(t *testing.T) {
+	srv := newTestServer(t)
+	adminCookie := login(t, srv, "admin", "admin-pass")
+	ctx := context.Background()
+	adminID := lookupUserID(t, srv, "admin")
+
+	second := doJSON(t, srv, adminCookie, "POST", "/api/v1/users", map[string]any{
+		"username": "admin2", "password": "admin2-pass", "display_name": "Admin Two", "role": "admin",
+	})
+	if second.Code != http.StatusCreated {
+		t.Fatalf("create second admin got %d body %s", second.Code, second.Body.String())
+	}
+	var admin2 struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(second.Body.Bytes(), &admin2); err != nil {
+		t.Fatal(err)
+	}
+
+	del := doJSON(t, srv, adminCookie, "DELETE", "/api/v1/users/"+adminID, nil)
+	if del.Code != http.StatusNoContent {
+		t.Fatalf("delete username admin got %d body %s", del.Code, del.Body.String())
+	}
+
+	var targetType, targetID string
+	if err := srv.DB.QueryRow(ctx, `
+		select target_type, target_id::text
+		from escalation_steps
+		where policy_id=$1
+		order by step_order
+		limit 1`, srv.AdminPolicyID).Scan(&targetType, &targetID); err != nil {
+		t.Fatal(err)
+	}
+	if targetType != "user" || targetID != admin2.ID {
+		t.Fatalf("builtin step target = %s %s, want remaining admin %s", targetType, targetID, admin2.ID)
+	}
+}

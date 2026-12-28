@@ -98,14 +98,26 @@ func (s *Server) BootstrapAdmin(ctx context.Context) error {
 }
 
 func (s *Server) currentNotifyAdmin(ctx context.Context) (sqlc.User, error) {
+	return s.pickNotifyAdmin(ctx, pgtype.UUID{}, false)
+}
+
+func (s *Server) currentNotifyAdminExcluding(ctx context.Context, exclude pgtype.UUID) (sqlc.User, error) {
+	return s.pickNotifyAdmin(ctx, exclude, true)
+}
+
+func (s *Server) pickNotifyAdmin(ctx context.Context, exclude pgtype.UUID, excluding bool) (sqlc.User, error) {
 	admin, err := s.queries.GetUserByUsername(ctx, "admin")
-	if err == nil && admin.Role == "admin" {
+	if err == nil && admin.Role == "admin" && (!excluding || admin.ID != exclude) {
 		return admin, nil
 	}
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return sqlc.User{}, err
 	}
-	admin, err = s.queries.GetFirstAdmin(ctx)
+	if excluding {
+		admin, err = s.queries.GetFirstAdminExcluding(ctx, exclude)
+	} else {
+		admin, err = s.queries.GetFirstAdmin(ctx)
+	}
 	if err != nil {
 		return sqlc.User{}, fmt.Errorf("notify-admin-only requires an admin user: %w", err)
 	}
@@ -206,7 +218,17 @@ func (s *Server) ensureAdminOnlyPolicy(ctx context.Context, q *sqlc.Queries, pol
 }
 
 func (s *Server) repairBuiltinPolicyReferences(ctx context.Context) error {
-	admin, err := s.currentNotifyAdmin(ctx)
+	return s.repairBuiltinPolicyReferencesExcluding(ctx, pgtype.UUID{})
+}
+
+func (s *Server) repairBuiltinPolicyReferencesExcluding(ctx context.Context, exclude pgtype.UUID) error {
+	var admin sqlc.User
+	var err error
+	if exclude.Valid {
+		admin, err = s.currentNotifyAdminExcluding(ctx, exclude)
+	} else {
+		admin, err = s.currentNotifyAdmin(ctx)
+	}
 	if err != nil {
 		return err
 	}
