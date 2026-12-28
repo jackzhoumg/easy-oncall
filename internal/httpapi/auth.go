@@ -12,6 +12,19 @@ import (
 	"github.com/jackzhoumg/easy-oncall/internal/store/sqlc"
 )
 
+// dummyPasswordHash is a bcrypt hash of a value that is never a real password.
+// Unknown-username logins still compare against it so response time does not
+// reveal whether the account exists.
+var dummyPasswordHash = mustDummyPasswordHash()
+
+func mustDummyPasswordHash() string {
+	hash, err := auth.HashPassword("dummy-password-for-timing")
+	if err != nil {
+		panic(err)
+	}
+	return hash
+}
+
 type loginRequest struct {
 	Username string `json:"username"`
 	Password string `json:"password"`
@@ -34,6 +47,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	user, err := s.queries.GetUserByUsername(r.Context(), req.Username)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
+			auth.CheckPassword(dummyPasswordHash, req.Password)
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid_credentials"})
 			return
 		}
