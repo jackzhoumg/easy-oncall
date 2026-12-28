@@ -98,6 +98,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("PUT /api/v1/channels/{id}", s.requireAdmin(http.HandlerFunc(s.handleUpdateChannel)))
 	mux.Handle("DELETE /api/v1/channels/{id}", s.requireAdmin(http.HandlerFunc(s.handleDeleteChannel)))
 	mux.Handle("POST /api/v1/channels/{id}/test", s.requireAdmin(http.HandlerFunc(s.handleTestChannel)))
+	mux.Handle("GET /api/v1/settings/callback", s.requireAdmin(http.HandlerFunc(s.handleCallbackSettings)))
 
 	mux.HandleFunc("POST /api/v1/callbacks/wecom", s.handleWeComCallback)
 	mux.HandleFunc("GET /api/v1/callbacks/wecom", s.handleWeComCallback)

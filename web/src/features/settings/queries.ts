@@ -19,6 +19,12 @@ export type ChannelItem = {
   enabled: boolean;
 };
 
+export type CallbackSettings = {
+  platform_token: string;
+  wecom_callback_path: string;
+  feishu_callback_path: string;
+};
+
 export type ServiceDetail = {
   id: string;
   name: string;
@@ -68,6 +74,13 @@ export function useChannelsQuery() {
   return useQuery({
     queryKey: ["channels"],
     queryFn: () => apiJson<ListResponse<ChannelItem>>("/api/v1/channels?page=1&page_size=100"),
+  });
+}
+
+export function useCallbackSettingsQuery() {
+  return useQuery({
+    queryKey: ["settings", "callback"],
+    queryFn: () => apiJson<CallbackSettings>("/api/v1/settings/callback"),
   });
 }
 

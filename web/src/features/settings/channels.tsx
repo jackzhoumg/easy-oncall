@@ -3,7 +3,13 @@ import { StatusNotice } from "@/components/status-notice";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { maskSuffix, useChannelsQuery, useSettingsMutations, type ChannelItem } from "@/features/settings/queries";
+import {
+  maskSuffix,
+  useCallbackSettingsQuery,
+  useChannelsQuery,
+  useSettingsMutations,
+  type ChannelItem,
+} from "@/features/settings/queries";
 
 const selectClass = "h-8 w-full rounded-lg border border-input bg-background px-2 text-sm";
 
@@ -24,6 +30,7 @@ const emptyForm = {
 
 export function ChannelsPanel() {
   const channelsQuery = useChannelsQuery();
+  const callbackQuery = useCallbackSettingsQuery();
   const mutations = useSettingsMutations();
   const [form, setForm] = useState(emptyForm);
   const [testResult, setTestResult] = useState<{ id: string; ok: boolean; error?: string } | null>(null);
@@ -68,11 +75,17 @@ export function ChannelsPanel() {
       <div>
         <h2 className="text-base font-semibold">通知渠道</h2>
         <p className="mt-1 text-sm text-muted-foreground">测试通知会给出明确成功或失败。密钥只显示末尾 4 位。</p>
-        <p className="mt-1 text-sm text-muted-foreground">
-          企微回调 URL：<span className="font-data">/api/v1/callbacks/wecom?platform_token=平台回调令牌</span>
-          。飞书回调 URL：<span className="font-data">/api/v1/callbacks/feishu?platform_token=平台回调令牌</span>
-          。`platform_token` 必须带上，由主密钥派生，不能省略。
-        </p>
+        {callbackQuery.isLoading ? <p className="mt-1 text-sm text-muted-foreground">正在加载回调地址</p> : null}
+        {callbackQuery.isError ? (
+          <StatusNotice title="回调地址加载失败" nextStep="确认当前账号是管理员后重试，或调用 GET /api/v1/settings/callback。" />
+        ) : null}
+        {callbackQuery.data ? (
+          <p className="mt-1 text-sm text-muted-foreground">
+            企微回调 URL：<span className="font-data">{callbackQuery.data.wecom_callback_path}</span>
+            。飞书回调 URL：<span className="font-data">{callbackQuery.data.feishu_callback_path}</span>
+            。把完整 URL 配到企业微信或飞书应用后台。`platform_token` 必须带上，不能省略。
+          </p>
+        ) : null}
       </div>
 
       {channelsQuery.isLoading ? <p className="text-sm text-muted-foreground">正在加载通知渠道</p> : null}

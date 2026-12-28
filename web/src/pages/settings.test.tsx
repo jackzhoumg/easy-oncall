@@ -77,6 +77,15 @@ test("one-time integration key stays visible after switching settings sections u
     if (url.includes("/api/v1/integrations")) {
       return listResponse(integrations);
     }
+    if (url.includes("/api/v1/settings/callback")) {
+      return jsonResponse(200, {
+        platform_token: "aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899",
+        wecom_callback_path:
+          "/api/v1/callbacks/wecom?platform_token=aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899",
+        feishu_callback_path:
+          "/api/v1/callbacks/feishu?platform_token=aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899",
+      });
+    }
     if (
       url.includes("/api/v1/services") ||
       url.includes("/api/v1/channels") ||
@@ -112,6 +121,15 @@ test("one-time integration key stays visible after switching settings sections u
 test("shows alertmanager ingest url and one-time key guidance", async () => {
   fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
     const url = requestUrl(input);
+    if (url.includes("/api/v1/settings/callback")) {
+      return jsonResponse(200, {
+        platform_token: "aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899",
+        wecom_callback_path:
+          "/api/v1/callbacks/wecom?platform_token=aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899",
+        feishu_callback_path:
+          "/api/v1/callbacks/feishu?platform_token=aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899",
+      });
+    }
     if (
       url.includes("/api/v1/integrations") ||
       url.includes("/api/v1/services") ||
