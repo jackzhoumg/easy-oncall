@@ -8,6 +8,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/jackzhoumg/easy-oncall/internal/notify"
 )
 
 func TestMemberCannotCreateChannel(t *testing.T) {
@@ -182,6 +184,191 @@ func TestChannelTestReturnsExplicitSuccessOrFailure(t *testing.T) {
 	}
 	if failBody.OK || failBody.Error == "" {
 		t.Fatalf("expected explicit failure, got %+v body %s", failBody, failRes.Body.String())
+	}
+}
+
+func TestAppChannelTestRequiresBoundAdmin(t *testing.T) {
+	var wecomSends, feishuSends int
+	wecomMux := http.NewServeMux()
+	wecomMux.HandleFunc("/cgi-bin/gettoken", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"errcode":0,"access_token":"tok","expires_in":7200}`))
+	})
+	wecomMux.HandleFunc("/cgi-bin/message/send", func(w http.ResponseWriter, r *http.Request) {
+		wecomSends++
+		_, _ = w.Write([]byte(`{"errcode":0,"errmsg":"ok","msgid":"msg-test"}`))
+	})
+	wecomSrv := httptest.NewServer(wecomMux)
+	t.Cleanup(wecomSrv.Close)
+
+	feishuMux := http.NewServeMux()
+	feishuMux.HandleFunc("/open-apis/auth/v3/tenant_access_token/internal", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"code":0,"tenant_access_token":"t-xxx","expire":7200}`))
+	})
+	feishuMux.HandleFunc("/open-apis/im/v1/messages", func(w http.ResponseWriter, r *http.Request) {
+		feishuSends++
+		_, _ = w.Write([]byte(`{"code":0,"data":{"message_id":"om_test"}}`))
+	})
+	feishuSrv := httptest.NewServer(feishuMux)
+	t.Cleanup(feishuSrv.Close)
+
+	notify.WeComAPIBase = wecomSrv.URL
+	notify.FeishuAPIBase = feishuSrv.URL
+	t.Cleanup(func() {
+		notify.WeComAPIBase = ""
+		notify.FeishuAPIBase = ""
+	})
+
+	srv := newTestServer(t)
+	adminCookie := login(t, srv, "admin", "admin-pass")
+
+	wecomCreated := doJSON(t, srv, adminCookie, "POST", "/api/v1/channels", map[string]any{
+		"name": "wecom-app", "type": "wecom_app",
+		"corp_id": "corp", "agent_id": "1000001", "secret": "app-secret-xxxx",
+		"token": "cb-token", "encoding_aes_key": "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG",
+	})
+	if wecomCreated.Code != http.StatusCreated {
+		t.Fatalf("wecom channel %d %s", wecomCreated.Code, wecomCreated.Body.String())
+	}
+	var wecomCh struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(wecomCreated.Body.Bytes(), &wecomCh)
+	wecomRes := doJSON(t, srv, adminCookie, "POST", "/api/v1/channels/"+wecomCh.ID+"/test", map[string]any{})
+	if wecomRes.Code != http.StatusOK && wecomRes.Code != http.StatusBadGateway {
+		t.Fatalf("wecom unbound test status %d body %s", wecomRes.Code, wecomRes.Body.String())
+	}
+	var wecomBody struct {
+		OK    bool   `json:"ok"`
+		Error string `json:"error"`
+	}
+	if err := json.Unmarshal(wecomRes.Body.Bytes(), &wecomBody); err != nil {
+		t.Fatal(err)
+	}
+	if wecomBody.OK || wecomBody.Error == "" {
+		t.Fatalf("unbound admin wecom app test must fail explicitly, got %+v body %s", wecomBody, wecomRes.Body.String())
+	}
+	if wecomSends != 0 {
+		t.Fatalf("unbound admin must not send wecom app message, sends=%d", wecomSends)
+	}
+
+	feishuCreated := doJSON(t, srv, adminCookie, "POST", "/api/v1/channels", map[string]any{
+		"name": "feishu-app", "type": "feishu_app",
+		"app_id": "cli_xxx", "app_secret": "app-secret-xxxx", "verification_token": "verify-me",
+	})
+	if feishuCreated.Code != http.StatusCreated {
+		t.Fatalf("feishu channel %d %s", feishuCreated.Code, feishuCreated.Body.String())
+	}
+	var feishuCh struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(feishuCreated.Body.Bytes(), &feishuCh)
+	feishuRes := doJSON(t, srv, adminCookie, "POST", "/api/v1/channels/"+feishuCh.ID+"/test", map[string]any{})
+	if feishuRes.Code != http.StatusOK && feishuRes.Code != http.StatusBadGateway {
+		t.Fatalf("feishu unbound test status %d body %s", feishuRes.Code, feishuRes.Body.String())
+	}
+	var feishuBody struct {
+		OK    bool   `json:"ok"`
+		Error string `json:"error"`
+	}
+	if err := json.Unmarshal(feishuRes.Body.Bytes(), &feishuBody); err != nil {
+		t.Fatal(err)
+	}
+	if feishuBody.OK || feishuBody.Error == "" {
+		t.Fatalf("unbound admin feishu app test must fail explicitly, got %+v body %s", feishuBody, feishuRes.Body.String())
+	}
+	if feishuSends != 0 {
+		t.Fatalf("unbound admin must not send feishu app message, sends=%d", feishuSends)
+	}
+}
+
+func TestAppChannelTestSendsToBoundAdmin(t *testing.T) {
+	var wecomToUser, feishuReceiveID string
+	wecomMux := http.NewServeMux()
+	wecomMux.HandleFunc("/cgi-bin/gettoken", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"errcode":0,"access_token":"tok","expires_in":7200}`))
+	})
+	wecomMux.HandleFunc("/cgi-bin/message/send", func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		var payload map[string]any
+		_ = json.Unmarshal(body, &payload)
+		wecomToUser, _ = payload["touser"].(string)
+		_, _ = w.Write([]byte(`{"errcode":0,"errmsg":"ok","msgid":"msg-test"}`))
+	})
+	wecomSrv := httptest.NewServer(wecomMux)
+	t.Cleanup(wecomSrv.Close)
+
+	feishuMux := http.NewServeMux()
+	feishuMux.HandleFunc("/open-apis/auth/v3/tenant_access_token/internal", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"code":0,"tenant_access_token":"t-xxx","expire":7200}`))
+	})
+	feishuMux.HandleFunc("/open-apis/im/v1/messages", func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		var payload map[string]any
+		_ = json.Unmarshal(body, &payload)
+		feishuReceiveID, _ = payload["receive_id"].(string)
+		_, _ = w.Write([]byte(`{"code":0,"data":{"message_id":"om_test"}}`))
+	})
+	feishuSrv := httptest.NewServer(feishuMux)
+	t.Cleanup(feishuSrv.Close)
+
+	notify.WeComAPIBase = wecomSrv.URL
+	notify.FeishuAPIBase = feishuSrv.URL
+	t.Cleanup(func() {
+		notify.WeComAPIBase = ""
+		notify.FeishuAPIBase = ""
+	})
+
+	srv := newTestServer(t)
+	adminCookie := login(t, srv, "admin", "admin-pass")
+	if _, err := srv.DB.Exec(context.Background(), `update users set wecom_userid = 'zhangsan', feishu_open_id = 'ou_admin' where username = 'admin'`); err != nil {
+		t.Fatal(err)
+	}
+
+	wecomCreated := doJSON(t, srv, adminCookie, "POST", "/api/v1/channels", map[string]any{
+		"name": "wecom-app", "type": "wecom_app",
+		"corp_id": "corp", "agent_id": "1000001", "secret": "app-secret-xxxx",
+		"token": "cb-token", "encoding_aes_key": "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG",
+	})
+	var wecomCh struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(wecomCreated.Body.Bytes(), &wecomCh)
+	wecomRes := doJSON(t, srv, adminCookie, "POST", "/api/v1/channels/"+wecomCh.ID+"/test", map[string]any{})
+	var wecomBody struct {
+		OK    bool   `json:"ok"`
+		Error string `json:"error"`
+	}
+	if err := json.Unmarshal(wecomRes.Body.Bytes(), &wecomBody); err != nil {
+		t.Fatal(err)
+	}
+	if !wecomBody.OK {
+		t.Fatalf("bound admin wecom app test should succeed, got %+v body %s", wecomBody, wecomRes.Body.String())
+	}
+	if wecomToUser != "zhangsan" {
+		t.Fatalf("wecom app test touser = %q, want zhangsan", wecomToUser)
+	}
+
+	feishuCreated := doJSON(t, srv, adminCookie, "POST", "/api/v1/channels", map[string]any{
+		"name": "feishu-app", "type": "feishu_app",
+		"app_id": "cli_xxx", "app_secret": "app-secret-xxxx", "verification_token": "verify-me",
+	})
+	var feishuCh struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(feishuCreated.Body.Bytes(), &feishuCh)
+	feishuRes := doJSON(t, srv, adminCookie, "POST", "/api/v1/channels/"+feishuCh.ID+"/test", map[string]any{})
+	var feishuBody struct {
+		OK    bool   `json:"ok"`
+		Error string `json:"error"`
+	}
+	if err := json.Unmarshal(feishuRes.Body.Bytes(), &feishuBody); err != nil {
+		t.Fatal(err)
+	}
+	if !feishuBody.OK {
+		t.Fatalf("bound admin feishu app test should succeed, got %+v body %s", feishuBody, feishuRes.Body.String())
+	}
+	if feishuReceiveID != "ou_admin" {
+		t.Fatalf("feishu app test receive_id = %q, want ou_admin", feishuReceiveID)
 	}
 }
 

@@ -22,6 +22,7 @@ type Message struct {
 	Phone        string
 	DisplayName  string
 	ExternalID   string
+	ResponseCode string
 	Kind         string
 }
 
@@ -34,6 +35,7 @@ type Action struct {
 	Source          string
 	Challenge       string
 	Echo            string
+	ResponseCode    string
 }
 
 type Channel interface {

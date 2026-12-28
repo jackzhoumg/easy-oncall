@@ -82,6 +82,15 @@ func (s *Server) handleIMCallback(w http.ResponseWriter, r *http.Request, channe
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "unbound", "message": "请先绑定 IM 账号"})
 		return
 	}
+	if source == "wecom" && action.ResponseCode != "" {
+		if incID, parseErr := parseUUID(action.IncidentID); parseErr == nil {
+			_ = s.queries.SetWeComDeliveryResponseCode(r.Context(), sqlc.SetWeComDeliveryResponseCodeParams{
+				ResponseCode: optionalText(action.ResponseCode),
+				IncidentID:   incID,
+				UserID:       user.ID,
+			})
+		}
+	}
 
 	version := action.Version
 	if version <= 0 {

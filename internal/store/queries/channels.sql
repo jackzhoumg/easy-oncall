@@ -48,6 +48,16 @@ select * from notification_deliveries
 where incident_id = $1
 order by created_at, id;
 
+-- name: SetWeComDeliveryResponseCode :exec
+update notification_deliveries d
+set response_code = $1
+from notification_channels c
+where d.channel_id = c.id
+  and c.type = 'wecom_app'
+  and d.incident_id = $2
+  and d.user_id = $3
+  and d.status = 'sent';
+
 -- name: GetUserByWecomUserID :one
 select * from users where wecom_userid = $1;
 

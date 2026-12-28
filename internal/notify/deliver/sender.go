@@ -227,6 +227,9 @@ func (s *Sender) SyncIncident(ctx context.Context, incidentID string) error {
 		if d.ExternalID.Valid {
 			msg.ExternalID = d.ExternalID.String
 		}
+		if d.ResponseCode.Valid {
+			msg.ResponseCode = d.ResponseCode.String
+		}
 		_ = channel.Update(ctx, msg)
 	}
 	if groupCh != nil {
@@ -240,7 +243,7 @@ func (s *Sender) SyncIncident(ctx context.Context, incidentID string) error {
 	return nil
 }
 
-func (s *Sender) TestChannel(ctx context.Context, channelID string) error {
+func (s *Sender) TestChannel(ctx context.Context, channelID string, user sqlc.User) error {
 	id, err := parseUUID(channelID)
 	if err != nil {
 		return err
@@ -249,17 +252,30 @@ func (s *Sender) TestChannel(ctx context.Context, channelID string) error {
 	if err != nil {
 		return err
 	}
+	msg := notify.Message{
+		Title:        "Easy Oncall 测试通知",
+		Severity:     "P3",
+		Status:       "Triggered",
+		DisplayName:  user.DisplayName,
+		WeComUserID:  textOrEmpty(user.WecomUserid),
+		FeishuOpenID: textOrEmpty(user.FeishuOpenID),
+		Kind:         "test",
+	}
+	switch row.Type {
+	case "wecom_app":
+		if msg.WeComUserID == "" {
+			return fmt.Errorf("admin is not bound to wecom")
+		}
+	case "feishu_app":
+		if msg.FeishuOpenID == "" {
+			return fmt.Errorf("admin is not bound to feishu")
+		}
+	}
 	channel, err := s.openChannel(row)
 	if err != nil {
 		return err
 	}
-	return channel.Send(ctx, notify.Message{
-		Title:       "Easy Oncall 测试通知",
-		Severity:    "P3",
-		Status:      "Triggered",
-		DisplayName: "admin",
-		Kind:        "test",
-	})
+	return channel.Send(ctx, msg)
 }
 
 func (s *Sender) OpenChannel(row sqlc.NotificationChannel) (notify.Channel, error) {
