@@ -51,3 +51,62 @@ func TestAppParseCallbackMapsAck(t *testing.T) {
 		t.Fatalf("response_code %q", action.ResponseCode)
 	}
 }
+
+func TestAppParseCallbackResolvesIncidentFromEventKeyWithUserTaskID(t *testing.T) {
+	app := NewApp(AppConfig{
+		CorpID: "corp", AgentID: "1", Secret: "s",
+		Token: "cb-token", EncodingAESKey: "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG",
+	})
+	plain := `<xml>
+<FromUserName><![CDATA[zhangsan]]></FromUserName>
+<MsgType><![CDATA[event]]></MsgType>
+<Event><![CDATA[template_card_event]]></Event>
+<EventKey><![CDATA[ack|inc-1]]></EventKey>
+<TaskId><![CDATA[inc-1_zhangsan]]></TaskId>
+<ResponseCode><![CDATA[callback-resp-2]]></ResponseCode>
+</xml>`
+	encrypt, err := EncryptWeCom("abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG", "corp", plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	timestamp, nonce := "1400000000", "nonce1"
+	sig := SignWeCom("cb-token", timestamp, nonce, encrypt)
+	body := "<xml><Encrypt><![CDATA[" + encrypt + "]]></Encrypt></xml>"
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/callbacks/wecom?msg_signature="+sig+"&timestamp="+timestamp+"&nonce="+nonce, bytes.NewReader([]byte(body)))
+	action, err := app.ParseCallback(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if action.Type != "ack" || action.IncidentID != "inc-1" || action.IMUserID != "zhangsan" {
+		t.Fatalf("action %+v", action)
+	}
+}
+
+func TestAppParseCallbackResolvesIncidentFromCompositeTaskID(t *testing.T) {
+	app := NewApp(AppConfig{
+		CorpID: "corp", AgentID: "1", Secret: "s",
+		Token: "cb-token", EncodingAESKey: "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG",
+	})
+	plain := `<xml>
+<FromUserName><![CDATA[lisi]]></FromUserName>
+<MsgType><![CDATA[event]]></MsgType>
+<Event><![CDATA[template_card_event]]></Event>
+<EventKey><![CDATA[resolve]]></EventKey>
+<TaskId><![CDATA[inc-9_lisi]]></TaskId>
+</xml>`
+	encrypt, err := EncryptWeCom("abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG", "corp", plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	timestamp, nonce := "1400000000", "nonce1"
+	sig := SignWeCom("cb-token", timestamp, nonce, encrypt)
+	body := "<xml><Encrypt><![CDATA[" + encrypt + "]]></Encrypt></xml>"
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/callbacks/wecom?msg_signature="+sig+"&timestamp="+timestamp+"&nonce="+nonce, bytes.NewReader([]byte(body)))
+	action, err := app.ParseCallback(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if action.Type != "resolve" || action.IncidentID != "inc-9" {
+		t.Fatalf("composite task_id must still resolve incident, action %+v", action)
+	}
+}

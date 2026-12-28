@@ -274,6 +274,82 @@ func (e *Engine) syncIncident(ctx context.Context, incidentID string) {
 	_ = e.notifier.SyncIncident(ctx, incidentID)
 }
 
+func (e *Engine) incidentStatusForAlert(ctx context.Context, alertID string) (string, string) {
+	id, err := parseUUID(alertID)
+	if err != nil {
+		return "", ""
+	}
+	alertRow, err := e.queries.GetAlert(ctx, id)
+	if err != nil {
+		return "", ""
+	}
+	if existing, err := e.queries.GetIncidentIDByAlertID(ctx, alertRow.ID); err == nil {
+		inc, getErr := e.queries.GetIncident(ctx, existing)
+		if getErr != nil {
+			return formatUUID(existing), ""
+		}
+		return formatUUID(inc.ID), inc.Status
+	}
+	inc, err := e.queries.GetLatestIncidentByFingerprint(ctx, sqlc.GetLatestIncidentByFingerprintParams{
+		ServiceID:   alertRow.ServiceID,
+		Fingerprint: alertRow.Fingerprint,
+	})
+	if err != nil {
+		inc, err = e.queries.GetOpenIncidentByFingerprint(ctx, sqlc.GetOpenIncidentByFingerprintParams{
+			ServiceID:   alertRow.ServiceID,
+			Fingerprint: alertRow.Fingerprint,
+		})
+		if err != nil {
+			return "", ""
+		}
+	}
+	return formatUUID(inc.ID), inc.Status
+}
+
+func (e *Engine) syncIfStatusChanged(ctx context.Context, incidentID, prevID, prevStatus string) {
+	if incidentID == "" {
+		return
+	}
+	inc, err := e.getIncident(ctx, incidentID)
+	if err != nil {
+		return
+	}
+	if prevStatus == "" {
+		return
+	}
+	if prevID != "" && prevID != incidentID {
+		e.syncIncident(ctx, incidentID)
+		return
+	}
+	if prevStatus != inc.Status {
+		e.syncIncident(ctx, incidentID)
+	}
+}
+
+func (e *Engine) suppressedIncidentIDs(ctx context.Context) map[string]struct{} {
+	out := map[string]struct{}{}
+	rows, err := e.queries.ListSuppressedIncidents(ctx)
+	if err != nil {
+		return out
+	}
+	for _, inc := range rows {
+		out[formatUUID(inc.ID)] = struct{}{}
+	}
+	return out
+}
+
+func (e *Engine) syncLiftedIncidents(ctx context.Context, before map[string]struct{}) {
+	for id := range before {
+		inc, err := e.getIncident(ctx, id)
+		if err != nil {
+			continue
+		}
+		if inc.Status != "Suppressed" {
+			e.syncIncident(ctx, id)
+		}
+	}
+}
+
 func (e *Engine) unlockClaimed(ctx context.Context, claimed []jobs.Job) {
 	for _, job := range claimed {
 		_ = e.queue.Unlock(ctx, job.ID)
@@ -292,6 +368,7 @@ func (e *Engine) HandleJob(ctx context.Context, job jobs.Job) error {
 		if payload.AlertID == "" {
 			return errors.New("process_alert missing alert_id")
 		}
+		prevID, prevStatus := e.incidentStatusForAlert(ctx, payload.AlertID)
 		incidentID, err := alert.Process(ctx, e.db, payload.AlertID)
 		if err != nil {
 			return err
@@ -299,11 +376,14 @@ func (e *Engine) HandleJob(ctx context.Context, job jobs.Job) error {
 		if incidentID == "" {
 			return nil
 		}
+		e.syncIfStatusChanged(ctx, incidentID, prevID, prevStatus)
 		return e.MaybeStart(ctx, incidentID)
 	case "lift_silence":
+		before := e.suppressedIncidentIDs(ctx)
 		if err := alert.LiftExpiredSuppressions(ctx, e.db); err != nil {
 			return err
 		}
+		e.syncLiftedIncidents(ctx, before)
 		if err := e.MaybeStartOpen(ctx); err != nil {
 			return err
 		}

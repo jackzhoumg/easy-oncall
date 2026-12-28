@@ -372,6 +372,40 @@ func TestAppChannelTestSendsToBoundAdmin(t *testing.T) {
 	}
 }
 
+func TestFeishuAppCreateRequiresVerificationToken(t *testing.T) {
+	srv := newTestServer(t)
+	adminCookie := login(t, srv, "admin", "admin-pass")
+	created := doJSON(t, srv, adminCookie, "POST", "/api/v1/channels", map[string]any{
+		"name": "feishu-app", "type": "feishu_app",
+		"app_id": "cli_xxx", "app_secret": "app-secret-xxxx",
+	})
+	if created.Code != http.StatusBadRequest {
+		t.Fatalf("feishu_app create without verification_token got %d body %s", created.Code, created.Body.String())
+	}
+}
+
+func TestFeishuAppUpdateRequiresVerificationToken(t *testing.T) {
+	srv := newTestServer(t)
+	adminCookie := login(t, srv, "admin", "admin-pass")
+	created := doJSON(t, srv, adminCookie, "POST", "/api/v1/channels", map[string]any{
+		"name": "feishu-app", "type": "feishu_app",
+		"app_id": "cli_xxx", "app_secret": "app-secret-xxxx", "verification_token": "verify-me",
+	})
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create got %d body %s", created.Code, created.Body.String())
+	}
+	var ch struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(created.Body.Bytes(), &ch)
+	updated := doJSON(t, srv, adminCookie, "PUT", "/api/v1/channels/"+ch.ID, map[string]any{
+		"app_id": "cli_xxx", "app_secret": "rotated-secret-xxxx",
+	})
+	if updated.Code != http.StatusBadRequest {
+		t.Fatalf("feishu_app update without verification_token got %d body %s", updated.Code, updated.Body.String())
+	}
+}
+
 func TestEscalationPolicyStoresAppAndGroupChannels(t *testing.T) {
 	srv := newTestServer(t)
 	adminCookie := login(t, srv, "admin", "admin-pass")

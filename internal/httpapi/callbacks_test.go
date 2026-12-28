@@ -3,15 +3,94 @@ package httpapi
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/jackzhoumg/easy-oncall/internal/notify"
 	"github.com/jackzhoumg/easy-oncall/internal/notify/feishu"
 	"github.com/jackzhoumg/easy-oncall/internal/notify/wecom"
 )
+
+func platformCallbackToken() string {
+	mac := hmac.New(sha256.New, []byte("0123456789abcdef0123456789abcdef"))
+	_, _ = mac.Write([]byte("easy-oncall-callback"))
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+func callbackURL(path string) string {
+	sep := "?"
+	if strings.Contains(path, "?") {
+		sep = "&"
+	}
+	return path + sep + "platform_token=" + platformCallbackToken()
+}
+
+func postCallback(t *testing.T, srv *testServer, path string, body any) jsonResult {
+	t.Helper()
+	return doJSON(t, srv, "", "POST", callbackURL(path), body)
+}
+
+func extractEncryptForTest(body string) string {
+	const start = "<Encrypt><![CDATA["
+	const end = "]]></Encrypt>"
+	i := strings.Index(body, start)
+	if i < 0 {
+		return ""
+	}
+	rest := body[i+len(start):]
+	j := strings.Index(rest, end)
+	if j < 0 {
+		return ""
+	}
+	return rest[:j]
+}
+
+func TestCallbacksRejectMissingPlatformToken(t *testing.T) {
+	srv := newTestServer(t)
+	adminCookie := login(t, srv, "admin", "admin-pass")
+	_ = doJSON(t, srv, adminCookie, "POST", "/api/v1/channels", map[string]any{
+		"name": "feishu-app", "type": "feishu_app",
+		"app_id": "cli_xxx", "app_secret": "app-secret-xxxx", "verification_token": "verify-me",
+	})
+	_ = doJSON(t, srv, adminCookie, "POST", "/api/v1/channels", map[string]any{
+		"name": "wecom-app", "type": "wecom_app",
+		"corp_id": "corp", "agent_id": "1000001", "secret": "app-secret-xxxx",
+		"token": "cb-token", "encoding_aes_key": "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG",
+	})
+	feishu := doJSON(t, srv, "", "POST", "/api/v1/callbacks/feishu", map[string]any{
+		"token": "verify-me", "type": "url_verification", "challenge": "xyz",
+	})
+	if feishu.Code == http.StatusOK {
+		t.Fatalf("feishu callback without platform token must be rejected, body %s", feishu.Body.String())
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/callbacks/wecom?msg_signature=bad&timestamp=1&nonce=n", bytes.NewReader([]byte(`<xml></xml>`)))
+	rec := httptest.NewRecorder()
+	srv.Handler.ServeHTTP(rec, req)
+	if rec.Code == http.StatusOK {
+		t.Fatalf("wecom callback without platform token must be rejected, body %s", rec.Body.String())
+	}
+}
+
+func TestCallbacksRejectInvalidPlatformToken(t *testing.T) {
+	srv := newTestServer(t)
+	adminCookie := login(t, srv, "admin", "admin-pass")
+	_ = doJSON(t, srv, adminCookie, "POST", "/api/v1/channels", map[string]any{
+		"name": "feishu-app", "type": "feishu_app",
+		"app_id": "cli_xxx", "app_secret": "app-secret-xxxx", "verification_token": "verify-me",
+	})
+	res := doJSON(t, srv, "", "POST", "/api/v1/callbacks/feishu?platform_token=wrong", map[string]any{
+		"token": "verify-me", "type": "url_verification", "challenge": "xyz",
+	})
+	if res.Code == http.StatusOK {
+		t.Fatalf("invalid platform token must be rejected, body %s", res.Body.String())
+	}
+}
 
 func TestWeComCallbackRejectsBadSignature(t *testing.T) {
 	srv := newTestServer(t)
@@ -24,7 +103,7 @@ func TestWeComCallbackRejectsBadSignature(t *testing.T) {
 	if created.Code != http.StatusCreated {
 		t.Fatalf("channel %d %s", created.Code, created.Body.String())
 	}
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/callbacks/wecom?msg_signature=bad&timestamp=1&nonce=n", bytes.NewReader([]byte(`<xml></xml>`)))
+	req := httptest.NewRequest(http.MethodPost, callbackURL("/api/v1/callbacks/wecom")+"&msg_signature=bad&timestamp=1&nonce=n", bytes.NewReader([]byte(`<xml></xml>`)))
 	rec := httptest.NewRecorder()
 	srv.Handler.ServeHTTP(rec, req)
 	if rec.Code == http.StatusOK {
@@ -55,9 +134,13 @@ func TestFeishuCallbackRejectsUnmappedUser(t *testing.T) {
 			},
 		},
 	}
-	res := doJSON(t, srv, "", "POST", "/api/v1/callbacks/feishu", payload)
+	res := postCallback(t, srv, "/api/v1/callbacks/feishu", payload)
 	if res.Code == http.StatusOK {
-		t.Fatalf("unmapped user must be rejected, body %s", res.Body.String())
+		if !containsBindHint(res.Body.String()) {
+			t.Fatalf("unmapped user must be rejected, body %s", res.Body.String())
+		}
+	} else if res.Code != http.StatusForbidden && res.Code != http.StatusUnauthorized {
+		t.Fatalf("unmapped user must be rejected, got %d body %s", res.Code, res.Body.String())
 	}
 	var status string
 	if err := srv.DB.QueryRow(context.Background(), `select status from incidents where id = $1`, inc.ID).Scan(&status); err != nil {
@@ -94,13 +177,13 @@ func TestFeishuCallbackAckWritesTimelineAndIsIdempotent(t *testing.T) {
 			},
 		},
 	}
-	res := doJSON(t, srv, "", "POST", "/api/v1/callbacks/feishu", payload)
+	res := postCallback(t, srv, "/api/v1/callbacks/feishu", payload)
 	if res.Code != http.StatusOK {
 		t.Fatalf("ack callback got %d body %s", res.Code, res.Body.String())
 	}
 	assertIncidentEvent(t, srv, inc.ID, "ack", "feishu")
 
-	again := doJSON(t, srv, "", "POST", "/api/v1/callbacks/feishu", payload)
+	again := postCallback(t, srv, "/api/v1/callbacks/feishu", payload)
 	if again.Code != http.StatusOK {
 		t.Fatalf("idempotent ack got %d body %s", again.Code, again.Body.String())
 	}
@@ -172,7 +255,7 @@ func TestWeComCallbackPersistsResponseCode(t *testing.T) {
 	timestamp, nonce := "1400000000", "nonce1"
 	sig := wecom.SignWeCom("cb-token", timestamp, nonce, encrypt)
 	body := "<xml><Encrypt><![CDATA[" + encrypt + "]]></Encrypt></xml>"
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/callbacks/wecom?msg_signature="+sig+"&timestamp="+timestamp+"&nonce="+nonce, bytes.NewReader([]byte(body)))
+	req := httptest.NewRequest(http.MethodPost, callbackURL("/api/v1/callbacks/wecom")+"&msg_signature="+sig+"&timestamp="+timestamp+"&nonce="+nonce, bytes.NewReader([]byte(body)))
 	rec := httptest.NewRecorder()
 	srv.Handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -225,13 +308,138 @@ func TestWeComCallbackAckUsesBoundUser(t *testing.T) {
 	timestamp, nonce := "1400000000", "nonce1"
 	sig := wecom.SignWeCom("cb-token", timestamp, nonce, encrypt)
 	body := "<xml><Encrypt><![CDATA[" + encrypt + "]]></Encrypt></xml>"
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/callbacks/wecom?msg_signature="+sig+"&timestamp="+timestamp+"&nonce="+nonce, bytes.NewReader([]byte(body)))
+	req := httptest.NewRequest(http.MethodPost, callbackURL("/api/v1/callbacks/wecom")+"&msg_signature="+sig+"&timestamp="+timestamp+"&nonce="+nonce, bytes.NewReader([]byte(body)))
 	rec := httptest.NewRecorder()
 	srv.Handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("wecom ack got %d body %s", rec.Code, rec.Body.String())
 	}
 	assertIncidentEvent(t, srv, inc.ID, "ack", "wecom")
+}
+
+func TestFeishuUnboundCallbackReturnsToastProtocol(t *testing.T) {
+	srv := newTestServer(t)
+	adminCookie := login(t, srv, "admin", "admin-pass")
+	_ = doJSON(t, srv, adminCookie, "POST", "/api/v1/channels", map[string]any{
+		"name": "feishu-app", "type": "feishu_app",
+		"app_id": "cli_xxx", "app_secret": "app-secret-xxxx", "verification_token": "verify-me",
+	})
+	svcID := createTestService(t, srv, adminCookie, "cb-toast")
+	inc := createManualIncident(t, srv, adminCookie, svcID, "need bind toast", "P1")
+	payload := map[string]any{
+		"schema": "2.0",
+		"header": map[string]any{"token": "verify-me", "event_type": "card.action.trigger"},
+		"event": map[string]any{
+			"operator": map[string]any{"open_id": "ou_nobody"},
+			"action": map[string]any{
+				"value": map[string]any{"incident_id": inc.ID, "action": "ack", "version": inc.Version},
+			},
+		},
+	}
+	res := postCallback(t, srv, "/api/v1/callbacks/feishu", payload)
+	if res.Code != http.StatusOK {
+		t.Fatalf("feishu unbound callback must return 200 toast, got %d body %s", res.Code, res.Body.String())
+	}
+	var body map[string]any
+	if err := json.Unmarshal(res.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	toast, _ := body["toast"].(map[string]any)
+	if toast == nil {
+		t.Fatalf("feishu unbound response must use toast protocol, body %s", res.Body.String())
+	}
+	content, _ := toast["content"].(string)
+	if !containsBindHint(content) && !containsBindHint(res.Body.String()) {
+		t.Fatalf("feishu toast must tell user to bind, body %s", res.Body.String())
+	}
+	if _, ok := body["id"]; ok {
+		t.Fatalf("feishu callback must not return incident detail, body %s", res.Body.String())
+	}
+}
+
+func TestFeishuAckCallbackReturnsToastNotIncidentDetail(t *testing.T) {
+	srv := newTestServer(t)
+	adminCookie := login(t, srv, "admin", "admin-pass")
+	_ = doJSON(t, srv, adminCookie, "POST", "/api/v1/channels", map[string]any{
+		"name": "feishu-app", "type": "feishu_app",
+		"app_id": "cli_xxx", "app_secret": "app-secret-xxxx", "verification_token": "verify-me",
+	})
+	if _, err := srv.DB.Exec(context.Background(), `update users set feishu_open_id = 'ou_admin' where username = 'admin'`); err != nil {
+		t.Fatal(err)
+	}
+	svcID := createTestService(t, srv, adminCookie, "cb-ack-toast")
+	inc := createManualIncident(t, srv, adminCookie, svcID, "ack toast", "P1")
+	payload := map[string]any{
+		"schema": "2.0",
+		"header": map[string]any{"token": "verify-me", "event_type": "card.action.trigger"},
+		"event": map[string]any{
+			"operator": map[string]any{"open_id": "ou_admin"},
+			"action": map[string]any{
+				"value": map[string]any{"incident_id": inc.ID, "action": "ack", "version": inc.Version},
+			},
+		},
+	}
+	res := postCallback(t, srv, "/api/v1/callbacks/feishu", payload)
+	if res.Code != http.StatusOK {
+		t.Fatalf("ack callback got %d body %s", res.Code, res.Body.String())
+	}
+	var body map[string]any
+	if err := json.Unmarshal(res.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := body["toast"]; !ok {
+		t.Fatalf("feishu success must return toast protocol, body %s", res.Body.String())
+	}
+	if _, ok := body["status"]; ok {
+		t.Fatalf("feishu success must not return incident detail, body %s", res.Body.String())
+	}
+}
+
+func TestWeComUnboundCallbackReturnsBindPrompt(t *testing.T) {
+	srv := newTestServer(t)
+	adminCookie := login(t, srv, "admin", "admin-pass")
+	_ = doJSON(t, srv, adminCookie, "POST", "/api/v1/channels", map[string]any{
+		"name": "wecom-app", "type": "wecom_app",
+		"corp_id": "corp", "agent_id": "1000001", "secret": "app-secret-xxxx",
+		"token": "cb-token", "encoding_aes_key": "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG",
+	})
+	svcID := createTestService(t, srv, adminCookie, "cb-wecom-bind")
+	inc := createManualIncident(t, srv, adminCookie, svcID, "wecom bind", "P1")
+	plain := `<xml>
+<FromUserName><![CDATA[nobody]]></FromUserName>
+<MsgType><![CDATA[event]]></MsgType>
+<Event><![CDATA[template_card_event]]></Event>
+<EventKey><![CDATA[ack|` + inc.ID + `]]></EventKey>
+<TaskId><![CDATA[` + inc.ID + `_nobody]]></TaskId>
+</xml>`
+	encrypt, err := wecom.EncryptWeCom("abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG", "corp", plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	timestamp, nonce := "1400000000", "nonce1"
+	sig := wecom.SignWeCom("cb-token", timestamp, nonce, encrypt)
+	body := "<xml><Encrypt><![CDATA[" + encrypt + "]]></Encrypt></xml>"
+	req := httptest.NewRequest(http.MethodPost, callbackURL("/api/v1/callbacks/wecom")+"&msg_signature="+sig+"&timestamp="+timestamp+"&nonce="+nonce, bytes.NewReader([]byte(body)))
+	rec := httptest.NewRecorder()
+	srv.Handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("wecom unbound callback must return protocol response, got %d body %s", rec.Code, rec.Body.String())
+	}
+	raw := rec.Body.String()
+	if strings.Contains(raw, `"error":"unbound"`) {
+		t.Fatalf("wecom unbound must not return generic JSON, body %s", raw)
+	}
+	plainResp := raw
+	if enc := extractEncryptForTest(raw); enc != "" {
+		decoded, err := wecom.DecryptWeCom("abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG", "corp", enc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		plainResp = decoded
+	}
+	if !containsBindHint(plainResp) {
+		t.Fatalf("wecom unbound callback must tell user to bind, body %s", raw)
+	}
 }
 
 func TestFeishuCallbackUnboundUserToldToBind(t *testing.T) {
@@ -253,7 +461,7 @@ func TestFeishuCallbackUnboundUserToldToBind(t *testing.T) {
 			},
 		},
 	}
-	res := doJSON(t, srv, "", "POST", "/api/v1/callbacks/feishu", payload)
+	res := postCallback(t, srv, "/api/v1/callbacks/feishu", payload)
 	if res.Code == http.StatusOK {
 		var body map[string]any
 		_ = json.Unmarshal(res.Body.Bytes(), &body)
@@ -279,7 +487,7 @@ func TestFeishuURLVerificationReturnsChallenge(t *testing.T) {
 		"name": "feishu-app", "type": "feishu_app",
 		"app_id": "cli_xxx", "app_secret": "app-secret-xxxx", "verification_token": "verify-me",
 	})
-	res := doJSON(t, srv, "", "POST", "/api/v1/callbacks/feishu", map[string]any{
+	res := postCallback(t, srv, "/api/v1/callbacks/feishu", map[string]any{
 		"token": "verify-me", "type": "url_verification", "challenge": "xyz",
 	})
 	if res.Code != http.StatusOK {

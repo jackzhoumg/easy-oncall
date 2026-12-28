@@ -6,7 +6,9 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -137,6 +139,11 @@ func (a *App) ParseCallback(r *http.Request) (notify.Action, error) {
 	if err != nil {
 		return notify.Action{}, err
 	}
+	if a.cfg.EncryptKey != "" {
+		if err := verifyFeishuSignature(r, a.cfg.EncryptKey, body); err != nil {
+			return notify.Action{}, err
+		}
+	}
 	var envelope map[string]any
 	if err := json.Unmarshal(body, &envelope); err != nil {
 		return notify.Action{}, err
@@ -156,7 +163,7 @@ func (a *App) ParseCallback(r *http.Request) (notify.Action, error) {
 			token = stringField(header, "token")
 		}
 	}
-	if a.cfg.VerificationToken != "" && token != a.cfg.VerificationToken {
+	if a.cfg.VerificationToken == "" || token == "" || subtle.ConstantTimeCompare([]byte(token), []byte(a.cfg.VerificationToken)) != 1 {
 		return notify.Action{}, fmt.Errorf("invalid feishu token")
 	}
 	if stringField(envelope, "type") == "url_verification" {
@@ -249,6 +256,21 @@ func (a *App) doJSON(ctx context.Context, method, path, token string, payload an
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(resp.Body)
 	return json.Unmarshal(body, dest)
+}
+
+func verifyFeishuSignature(r *http.Request, encryptKey string, body []byte) error {
+	timestamp := r.Header.Get("X-Lark-Request-Timestamp")
+	nonce := r.Header.Get("X-Lark-Request-Nonce")
+	sig := r.Header.Get("X-Lark-Signature")
+	if timestamp == "" || nonce == "" || sig == "" {
+		return fmt.Errorf("missing feishu signature")
+	}
+	sum := sha256.Sum256([]byte(timestamp + nonce + encryptKey + string(body)))
+	want := hex.EncodeToString(sum[:])
+	if subtle.ConstantTimeCompare([]byte(strings.ToLower(sig)), []byte(want)) != 1 {
+		return fmt.Errorf("invalid feishu signature")
+	}
+	return nil
 }
 
 func decryptFeishu(encryptKey, encrypt string) (string, error) {

@@ -78,6 +78,32 @@ func TestWeComBotSendUnboundUserStillMentionsPhone(t *testing.T) {
 	}
 }
 
+func TestFeishuBotSendUnboundUserMentionsPhone(t *testing.T) {
+	var got string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		got = string(body)
+		_, _ = w.Write([]byte(`{"code":0,"msg":"success"}`))
+	}))
+	t.Cleanup(srv.Close)
+
+	ch := feishu.NewBot(srv.URL, "", srv.Client())
+	err := ch.Send(context.Background(), notify.Message{
+		Title:       "disk full",
+		Phone:       "13900000000",
+		DisplayName: "李四",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(got, "13900000000") || (!strings.Contains(got, "<at ") && !strings.Contains(got, `\u003cat `)) {
+		t.Fatalf("unbound feishu user with phone must be @-mentioned, payload %s", got)
+	}
+	if strings.Contains(got, `"text":"@李四`) {
+		t.Fatalf("plain @display-name is not a Feishu mention: %s", got)
+	}
+}
+
 func TestFeishuBotSendMentionsOpenID(t *testing.T) {
 	var got string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -119,6 +145,12 @@ func TestWeComAppSendUsesAccessTokenAndReturnsMessageID(t *testing.T) {
 		}
 		if !strings.Contains(string(body), "认领") {
 			t.Errorf("app card missing ack button: %s", body)
+		}
+		if !strings.Contains(string(body), "inc-9_zhangsan") {
+			t.Errorf("task_id must include incident and userid, body %s", body)
+		}
+		if strings.Contains(string(body), `"task_id":"inc-9"`) {
+			t.Errorf("task_id must not be incident id alone: %s", body)
 		}
 		_, _ = w.Write([]byte(`{"errcode":0,"errmsg":"ok","msgid":"msg-1"}`))
 	})
@@ -225,8 +257,9 @@ func TestWeComAppUpdatePatchesCard(t *testing.T) {
 	}
 }
 
-func TestWeComAppUpdateSkipsWithoutResponseCode(t *testing.T) {
-	var updated bool
+func TestWeComAppUpdateSendsReplacementCardWithoutResponseCode(t *testing.T) {
+	var updated, sent bool
+	var sendBody string
 	mux := http.NewServeMux()
 	mux.HandleFunc("/cgi-bin/gettoken", func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{"errcode":0,"access_token":"tok","expires_in":7200}`))
@@ -237,6 +270,12 @@ func TestWeComAppUpdateSkipsWithoutResponseCode(t *testing.T) {
 		t.Errorf("must not call update_template_card without response_code: %s", body)
 		_, _ = w.Write([]byte(`{"errcode":0,"errmsg":"ok"}`))
 	})
+	mux.HandleFunc("/cgi-bin/message/send", func(w http.ResponseWriter, r *http.Request) {
+		sent = true
+		body, _ := io.ReadAll(r.Body)
+		sendBody = string(body)
+		_, _ = w.Write([]byte(`{"errcode":0,"errmsg":"ok","msgid":"msg-replace"}`))
+	})
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 
@@ -245,12 +284,21 @@ func TestWeComAppUpdateSkipsWithoutResponseCode(t *testing.T) {
 	})
 	if err := ch.Update(context.Background(), notify.Message{
 		IncidentID: "inc-9", Title: "checkout down", Status: "Acknowledged",
-		WeComUserID: "zhangsan", ExternalID: "msg-1",
+		WeComUserID: "zhangsan", ExternalID: "msg-1", Version: 2,
 	}); err != nil {
 		t.Fatal(err)
 	}
 	if updated {
 		t.Fatal("msgid must not be used as response_code")
+	}
+	if !sent {
+		t.Fatal("missing response_code must still update recipient with a replacement card")
+	}
+	if !strings.Contains(sendBody, "zhangsan") {
+		t.Fatalf("replacement card missing userid: %s", sendBody)
+	}
+	if strings.Contains(sendBody, `"response_code":"msg-1"`) {
+		t.Fatalf("msgid must not be sent as response_code: %s", sendBody)
 	}
 }
 

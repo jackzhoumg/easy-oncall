@@ -295,20 +295,55 @@ func (s *Server) handleIncidentAction(w http.ResponseWriter, r *http.Request, ac
 	s.applyIncidentAction(w, r, formatUUID(id), actionType, "ui", user, req)
 }
 
+func imActionSource(source string) bool {
+	return source == "wecom" || source == "feishu"
+}
+
+func (s *Server) writeActionError(w http.ResponseWriter, r *http.Request, source string, status int, code, imMessage string) {
+	if imActionSource(source) {
+		s.writeIMCallbackResult(w, r, source, false, imMessage)
+		return
+	}
+	writeError(w, status, code)
+}
+
+func (s *Server) writeActionSuccess(w http.ResponseWriter, r *http.Request, source, actionType string, row sqlc.Incident) {
+	if imActionSource(source) {
+		s.writeIMCallbackResult(w, r, source, true, imActionSuccessMessage(actionType))
+		return
+	}
+	writeJSON(w, http.StatusOK, incidentDetail(row))
+}
+
+func imActionSuccessMessage(actionType string) string {
+	switch actionType {
+	case "ack":
+		return "已认领"
+	case "snooze":
+		return "已延时"
+	case "resolve":
+		return "已关闭"
+	case "unack":
+		return "已取消认领"
+	default:
+		return "操作成功"
+	}
+}
+
 func (s *Server) applyIncidentAction(w http.ResponseWriter, r *http.Request, incidentID, actionType, source string, user sqlc.User, req incidentActionRequest) {
 	id, err := parseUUID(incidentID)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_id")
+		s.writeActionError(w, r, source, http.StatusBadRequest, "invalid_id", "无效的卡片操作")
 		return
 	}
 	if req.Version <= 0 {
-		writeError(w, http.StatusBadRequest, "invalid_version")
+		s.writeActionError(w, r, source, http.StatusBadRequest, "invalid_version", "无效的卡片操作")
 		return
 	}
 
 	tx, err := s.db.Begin(r.Context())
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error")
+		s.writeActionError(w, r, source, http.StatusInternalServerError, "internal_error", "操作失败")
 		return
 	}
 	defer tx.Rollback(r.Context())
@@ -317,18 +352,18 @@ func (s *Server) applyIncidentAction(w http.ResponseWriter, r *http.Request, inc
 	row, err := q.GetIncident(r.Context(), id)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			writeError(w, http.StatusNotFound, "not_found")
+			s.writeActionError(w, r, source, http.StatusNotFound, "not_found", "故障不存在")
 			return
 		}
-		writeError(w, http.StatusInternalServerError, "internal_error")
+		s.writeActionError(w, r, source, http.StatusInternalServerError, "internal_error", "操作失败")
 		return
 	}
 	if int(row.Version) != req.Version {
 		if alreadyInResultingState(actionType, row.Status) {
-			writeJSON(w, http.StatusOK, incidentDetail(row))
+			s.writeActionSuccess(w, r, source, actionType, row)
 			return
 		}
-		writeError(w, http.StatusConflict, "conflict")
+		s.writeActionError(w, r, source, http.StatusConflict, "conflict", "操作冲突")
 		return
 	}
 
@@ -336,7 +371,7 @@ func (s *Server) applyIncidentAction(w http.ResponseWriter, r *http.Request, inc
 	if actionType == "reassign" {
 		resolved, err := s.resolveReassignTarget(r, q, req)
 		if err != nil {
-			writeError(w, http.StatusBadRequest, "invalid_assignee")
+			s.writeActionError(w, r, source, http.StatusBadRequest, "invalid_assignee", "操作失败")
 			return
 		}
 		assigneeID = resolved
@@ -344,7 +379,7 @@ func (s *Server) applyIncidentAction(w http.ResponseWriter, r *http.Request, inc
 
 	events, err := q.ListIncidentEvents(r.Context(), row.ID)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error")
+		s.writeActionError(w, r, source, http.StatusInternalServerError, "internal_error", "操作失败")
 		return
 	}
 	current := incident.Incident{
@@ -360,11 +395,11 @@ func (s *Server) applyIncidentAction(w http.ResponseWriter, r *http.Request, inc
 		AssigneeID:      assigneeID,
 	})
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_transition")
+		s.writeActionError(w, r, source, http.StatusBadRequest, "invalid_transition", "操作失败")
 		return
 	}
 	if next.Version == current.Version {
-		writeJSON(w, http.StatusOK, incidentDetail(row))
+		s.writeActionSuccess(w, r, source, actionType, row)
 		return
 	}
 
@@ -373,10 +408,10 @@ func (s *Server) applyIncidentAction(w http.ResponseWriter, r *http.Request, inc
 	updated, err := q.UpdateIncidentLocked(r.Context(), params)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			writeError(w, http.StatusConflict, "conflict")
+			s.writeActionError(w, r, source, http.StatusConflict, "conflict", "操作冲突")
 			return
 		}
-		writeError(w, http.StatusInternalServerError, "internal_error")
+		s.writeActionError(w, r, source, http.StatusInternalServerError, "internal_error", "操作失败")
 		return
 	}
 
@@ -388,41 +423,41 @@ func (s *Server) applyIncidentAction(w http.ResponseWriter, r *http.Request, inc
 		detail["assignee_id"] = next.AssigneeID
 	}
 	if err := writeIncidentEventFrom(r, q, updated.ID, user.ID, source, actionType, detail); err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error")
+		s.writeActionError(w, r, source, http.StatusInternalServerError, "internal_error", "操作失败")
 		return
 	}
 	if cancelsIncidentJobs(actionType) {
 		if err := q.DeleteUnlockedJobsByIncidentID(r.Context(), formatUUID(updated.ID)); err != nil {
-			writeError(w, http.StatusInternalServerError, "internal_error")
+			s.writeActionError(w, r, source, http.StatusInternalServerError, "internal_error", "操作失败")
 			return
 		}
 	}
 	if actionType == "snooze" {
 		if err := enqueueSnoozeJob(r, q, updated.ID, now.Add(time.Duration(req.DurationMinutes)*time.Minute)); err != nil {
-			writeError(w, http.StatusInternalServerError, "internal_error")
+			s.writeActionError(w, r, source, http.StatusInternalServerError, "internal_error", "操作失败")
 			return
 		}
 	}
 	if err := tx.Commit(r.Context()); err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error")
+		s.writeActionError(w, r, source, http.StatusInternalServerError, "internal_error", "操作失败")
 		return
 	}
 	if actionType == "ack" {
 		if err := s.escalate.OnAck(r.Context(), formatUUID(updated.ID)); err != nil {
-			writeError(w, http.StatusInternalServerError, "internal_error")
+			s.writeActionError(w, r, source, http.StatusInternalServerError, "internal_error", "操作失败")
 			return
 		}
 	}
 	if actionType == "unack" {
 		if err := s.escalate.MaybeStart(r.Context(), formatUUID(updated.ID)); err != nil {
-			writeError(w, http.StatusInternalServerError, "internal_error")
+			s.writeActionError(w, r, source, http.StatusInternalServerError, "internal_error", "操作失败")
 			return
 		}
 	}
 	if s.sender != nil {
 		_ = s.sender.SyncIncident(r.Context(), formatUUID(updated.ID))
 	}
-	writeJSON(w, http.StatusOK, incidentDetail(updated))
+	s.writeActionSuccess(w, r, source, actionType, updated)
 }
 
 func (s *Server) handleCommentIncident(w http.ResponseWriter, r *http.Request) {

@@ -44,15 +44,31 @@ func botPayload(msg notify.Message, followUp bool) map[string]any {
 	if followUp || msg.Kind == "status" {
 		text = fmt.Sprintf("故障状态变更: %s → %s", msg.Title, notify.StatusLabel(msg.Status))
 	}
-	if msg.FeishuOpenID != "" {
-		text = fmt.Sprintf("<at user_id=\"%s\">%s</at> %s", msg.FeishuOpenID, msg.DisplayName, text)
-	} else if msg.DisplayName != "" {
-		text = "@" + msg.DisplayName + " " + text
+	if mention := feishuAtID(msg); mention != "" {
+		name := msg.DisplayName
+		if name == "" {
+			name = mention
+		}
+		text = fmt.Sprintf("<at user_id=\"%s\">%s</at> %s", mention, name, text)
 	}
 	return map[string]any{
 		"msg_type": "text",
 		"content":  map[string]any{"text": text},
 	}
+}
+
+func feishuAtID(msg notify.Message) string {
+	if msg.FeishuOpenID != "" {
+		return msg.FeishuOpenID
+	}
+	if msg.Phone != "" {
+		return msg.Phone
+	}
+	return ""
+}
+
+func CanMention(msg notify.Message) bool {
+	return feishuAtID(msg) != ""
 }
 
 func (b *Bot) post(ctx context.Context, payload map[string]any) error {

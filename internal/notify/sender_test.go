@@ -17,6 +17,7 @@ import (
 	"github.com/jackzhoumg/easy-oncall/internal/auth"
 	"github.com/jackzhoumg/easy-oncall/internal/crypto"
 	"github.com/jackzhoumg/easy-oncall/internal/escalate"
+	"github.com/jackzhoumg/easy-oncall/internal/jobs"
 	"github.com/jackzhoumg/easy-oncall/internal/notify"
 	"github.com/jackzhoumg/easy-oncall/internal/notify/deliver"
 	"github.com/jackzhoumg/easy-oncall/internal/store"
@@ -359,8 +360,8 @@ func TestStatusChangeUpdatesAppCardAndGroupFollowUp(t *testing.T) {
 	if err := h.sender.SyncIncident(context.Background(), id); err != nil {
 		t.Fatal(err)
 	}
-	if h.appHits.Load() != appBefore {
-		t.Fatal("status change without stored response_code must not call wecom update_template_card")
+	if h.appHits.Load() <= appBefore {
+		t.Fatal("status change without stored response_code must still update recipient with a replacement card")
 	}
 	if h.botHits.Load() <= botBefore {
 		t.Fatal("expected group status follow-up")
@@ -420,6 +421,212 @@ func TestStatusChangeUpdatesAppCardWhenResponseCodeStored(t *testing.T) {
 	if gotResponseCode == "msg-app" {
 		t.Fatal("msgid must not be sent as response_code")
 	}
+}
+
+func TestFeishuUnboundUserWithPhoneIsMentioned(t *testing.T) {
+	h := newSendHarness(t)
+	var got string
+	bot := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		got = string(body)
+		h.botHits.Add(1)
+		_, _ = w.Write([]byte(`{"code":0,"msg":"success"}`))
+	}))
+	t.Cleanup(bot.Close)
+	if _, err := h.db.Exec(context.Background(), `update notification_channels set type = 'feishu_bot', secret_ciphertext = $1 where type = 'wecom_bot'`, mustEncrypt(t, map[string]string{"webhook_url": bot.URL})); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.db.Exec(context.Background(), `update users set wecom_userid = null, feishu_open_id = null, phone = '13900000000' where id = $1`, h.userID); err != nil {
+		t.Fatal(err)
+	}
+	id := h.createIncident()
+	if err := h.engine.Start(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.engine.Drain(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(got, "13900000000") || (!strings.Contains(got, "<at ") && !strings.Contains(got, `\u003cat `)) {
+		t.Fatalf("unbound feishu user with phone must be @-mentioned, payload %s", got)
+	}
+}
+
+func TestFeishuUnboundUserWithoutAtIdentityWritesTimeline(t *testing.T) {
+	h := newSendHarness(t)
+	bot := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h.botHits.Add(1)
+		_, _ = io.ReadAll(r.Body)
+		_, _ = w.Write([]byte(`{"code":0,"msg":"success"}`))
+	}))
+	t.Cleanup(bot.Close)
+	if _, err := h.db.Exec(context.Background(), `update notification_channels set type = 'feishu_bot', secret_ciphertext = $1 where type = 'wecom_bot'`, mustEncrypt(t, map[string]string{"webhook_url": bot.URL})); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.db.Exec(context.Background(), `update users set wecom_userid = null, feishu_open_id = null, phone = null, display_name = 'NoAt' where id = $1`, h.userID); err != nil {
+		t.Fatal(err)
+	}
+	id := h.createIncident()
+	if err := h.engine.Start(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.engine.Drain(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := h.db.QueryRow(context.Background(), `
+		select count(*) from incident_events
+		where incident_id = $1 and (action = 'mention_failed' or detail::text like '%could not be @%' or detail::text like '%mention%')
+	`, id).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n == 0 {
+		t.Fatal("unbound feishu user without at-able identity must be recorded on the timeline")
+	}
+}
+
+func TestAutoResolveSyncsAppCardAndGroupFollowUp(t *testing.T) {
+	h := newSendHarness(t)
+	id := h.createIncident()
+	if err := h.engine.Start(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.engine.Drain(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	var fingerprint string
+	if err := h.db.QueryRow(context.Background(), `select fingerprint from incidents where id = $1`, id).Scan(&fingerprint); err != nil {
+		t.Fatal(err)
+	}
+	integrationID := h.insertIntegration()
+	alertID := h.insertAlert(integrationID, fingerprint, "firing")
+	if _, err := h.db.Exec(context.Background(), `insert into incident_alerts (incident_id, alert_id) values ($1, $2)`, id, alertID); err != nil {
+		t.Fatal(err)
+	}
+	resolvedID := h.insertAlert(integrationID, fingerprint, "resolved")
+	botBefore := h.botHits.Load()
+	appBefore := h.appHits.Load()
+	if err := h.queueEnqueueProcess(resolvedID); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.engine.Drain(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	var status string
+	if err := h.db.QueryRow(context.Background(), `select status from incidents where id = $1`, id).Scan(&status); err != nil {
+		t.Fatal(err)
+	}
+	if status != "Resolved" {
+		t.Fatalf("status = %s, want Resolved", status)
+	}
+	if h.botHits.Load() <= botBefore {
+		t.Fatal("auto-resolve must send group status follow-up")
+	}
+	if h.appHits.Load() <= appBefore {
+		t.Fatal("auto-resolve must update sent app cards")
+	}
+}
+
+func TestSilenceSuppressAndLiftSyncCards(t *testing.T) {
+	h := newSendHarness(t)
+	id := h.createIncident()
+	if err := h.engine.Start(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.engine.Drain(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	var fingerprint string
+	if err := h.db.QueryRow(context.Background(), `select fingerprint from incidents where id = $1`, id).Scan(&fingerprint); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.db.Exec(context.Background(), `
+		insert into silences (service_id, matchers, starts_at, ends_at, created_by, comment)
+		select $1, '{"alertname":"HighError"}'::jsonb, now() - interval '1 minute', now() + interval '1 hour', id, 'mute'
+		from users where id = $2
+	`, h.serviceID, h.userID); err != nil {
+		t.Fatal(err)
+	}
+	integrationID := h.insertIntegration()
+	seedID := h.insertAlertLabeled(integrationID, fingerprint, "firing", `{"alertname":"CheckoutDown"}`)
+	if _, err := h.db.Exec(context.Background(), `insert into incident_alerts (incident_id, alert_id) values ($1, $2)`, id, seedID); err != nil {
+		t.Fatal(err)
+	}
+	firingID := h.insertAlertLabeled(integrationID, fingerprint, "firing", `{"alertname":"HighError"}`)
+	botBefore := h.botHits.Load()
+	if err := h.queueEnqueueProcess(firingID); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.engine.Drain(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	var status string
+	if err := h.db.QueryRow(context.Background(), `select status from incidents where id = $1`, id).Scan(&status); err != nil {
+		t.Fatal(err)
+	}
+	if status != "Suppressed" {
+		t.Fatalf("status = %s, want Suppressed", status)
+	}
+	if h.botHits.Load() <= botBefore {
+		t.Fatal("silence suppress must send group status follow-up")
+	}
+
+	if _, err := h.db.Exec(context.Background(), `update silences set ends_at = now() - interval '1 second'`); err != nil {
+		t.Fatal(err)
+	}
+	botBefore = h.botHits.Load()
+	if err := h.engine.HandleJob(context.Background(), jobsJob("lift_silence")); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.db.QueryRow(context.Background(), `select status from incidents where id = $1`, id).Scan(&status); err != nil {
+		t.Fatal(err)
+	}
+	if status != "Triggered" {
+		t.Fatalf("status = %s, want Triggered after lift", status)
+	}
+	if h.botHits.Load() <= botBefore {
+		t.Fatal("silence lift must send group status follow-up")
+	}
+}
+
+func jobsJob(kind string) jobs.Job {
+	return jobs.Job{Kind: kind, Payload: []byte(`{}`)}
+}
+
+func (h *sendHarness) insertIntegration() pgtype.UUID {
+	h.t.Helper()
+	var id pgtype.UUID
+	if err := h.db.QueryRow(context.Background(), `
+		insert into integrations (name, type, key_hash, key_suffix, enabled)
+		values ('hook', 'webhook', 'hash', 'hash', true) returning id
+	`).Scan(&id); err != nil {
+		h.t.Fatal(err)
+	}
+	return id
+}
+
+func (h *sendHarness) insertAlert(integrationID pgtype.UUID, fingerprint, status string) string {
+	return h.insertAlertLabeled(integrationID, fingerprint, status, `{"alertname":"HighError"}`)
+}
+
+func (h *sendHarness) insertAlertLabeled(integrationID pgtype.UUID, fingerprint, status, labels string) string {
+	h.t.Helper()
+	var id pgtype.UUID
+	if err := h.db.QueryRow(context.Background(), `
+		insert into alerts (integration_id, fingerprint, service_id, title, severity, status, labels, annotations, starts_at, last_seen_at)
+		values ($1, $2, $3, 'checkout down', 'P1', $4, $5::jsonb, '{}'::jsonb, now(), now())
+		returning id
+	`, integrationID, fingerprint, h.serviceID, status, labels).Scan(&id); err != nil {
+		h.t.Fatal(err)
+	}
+	return formatTestUUID(id)
+}
+
+func (h *sendHarness) queueEnqueueProcess(alertID string) error {
+	_, err := h.db.Exec(context.Background(), `
+		insert into jobs (kind, payload, run_at, unique_key)
+		values ('process_alert', $1::jsonb, now() - interval '1 second', $2)
+	`, `{"alert_id":"`+alertID+`"}`, "process_alert:"+alertID)
+	return err
 }
 
 func mustEncrypt(t *testing.T, secret map[string]string) []byte {
