@@ -29,6 +29,8 @@ type escalationPolicyRequest struct {
 	AckTimeoutSeconds  int32                   `json:"ack_timeout_seconds"`
 	AckEscalateSeconds int32                   `json:"ack_escalate_seconds"`
 	LoopLastLevel      *bool                   `json:"loop_last_level"`
+	AppChannelID       *string                 `json:"app_channel_id"`
+	GroupChannelID     *string                 `json:"group_channel_id"`
 	Steps              []escalationStepRequest `json:"steps"`
 }
 
@@ -38,6 +40,8 @@ type escalationPolicyResponse struct {
 	AckTimeoutSeconds  int32                    `json:"ack_timeout_seconds"`
 	AckEscalateSeconds int32                    `json:"ack_escalate_seconds"`
 	LoopLastLevel      bool                     `json:"loop_last_level"`
+	AppChannelID       string                   `json:"app_channel_id,omitempty"`
+	GroupChannelID     string                   `json:"group_channel_id,omitempty"`
 	Steps              []escalationStepResponse `json:"steps"`
 }
 
@@ -60,14 +64,21 @@ func (s *Server) policyWithSteps(r *http.Request, policy sqlc.EscalationPolicy) 
 			TargetID:    formatUUID(step.TargetID),
 		})
 	}
-	return escalationPolicyResponse{
+	resp := escalationPolicyResponse{
 		ID:                 formatUUID(policy.ID),
 		Name:               policy.Name,
 		AckTimeoutSeconds:  policy.AckTimeoutSeconds,
 		AckEscalateSeconds: policy.AckEscalateSeconds,
 		LoopLastLevel:      policy.LoopLastLevel,
 		Steps:              out,
-	}, nil
+	}
+	if policy.AppChannelID.Valid {
+		resp.AppChannelID = formatUUID(policy.AppChannelID)
+	}
+	if policy.GroupChannelID.Valid {
+		resp.GroupChannelID = formatUUID(policy.GroupChannelID)
+	}
+	return resp, nil
 }
 
 func (s *Server) validateSteps(r *http.Request, q *sqlc.Queries, steps []escalationStepRequest) error {
@@ -211,6 +222,11 @@ func (s *Server) handleCreateEscalationPolicy(w http.ResponseWriter, r *http.Req
 		writeError(w, http.StatusInternalServerError, "internal_error")
 		return
 	}
+	policy, err = s.applyPolicyChannels(r, q, policy, req)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_channel")
+		return
+	}
 	if err := tx.Commit(r.Context()); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error")
 		return
@@ -338,6 +354,11 @@ func (s *Server) handleUpdateEscalationPolicy(w http.ResponseWriter, r *http.Req
 			return
 		}
 	}
+	policy, err = s.applyPolicyChannels(r, q, policy, req)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_channel")
+		return
+	}
 	if err := tx.Commit(r.Context()); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error")
 		return
@@ -348,6 +369,51 @@ func (s *Server) handleUpdateEscalationPolicy(w http.ResponseWriter, r *http.Req
 		return
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) applyPolicyChannels(r *http.Request, q *sqlc.Queries, policy sqlc.EscalationPolicy, req escalationPolicyRequest) (sqlc.EscalationPolicy, error) {
+	if req.AppChannelID == nil && req.GroupChannelID == nil {
+		return policy, nil
+	}
+	appID := policy.AppChannelID
+	groupID := policy.GroupChannelID
+	if req.AppChannelID != nil {
+		parsed, err := parseOptionalChannelID(*req.AppChannelID)
+		if err != nil {
+			return sqlc.EscalationPolicy{}, err
+		}
+		if parsed.Valid {
+			ch, err := q.GetNotificationChannel(r.Context(), parsed)
+			if err != nil {
+				return sqlc.EscalationPolicy{}, err
+			}
+			if ch.Type != "wecom_app" && ch.Type != "feishu_app" {
+				return sqlc.EscalationPolicy{}, errInvalidSteps
+			}
+		}
+		appID = parsed
+	}
+	if req.GroupChannelID != nil {
+		parsed, err := parseOptionalChannelID(*req.GroupChannelID)
+		if err != nil {
+			return sqlc.EscalationPolicy{}, err
+		}
+		if parsed.Valid {
+			ch, err := q.GetNotificationChannel(r.Context(), parsed)
+			if err != nil {
+				return sqlc.EscalationPolicy{}, err
+			}
+			if ch.Type != "wecom_bot" && ch.Type != "feishu_bot" {
+				return sqlc.EscalationPolicy{}, errInvalidSteps
+			}
+		}
+		groupID = parsed
+	}
+	return q.UpdateEscalationPolicyChannels(r.Context(), sqlc.UpdateEscalationPolicyChannelsParams{
+		ID:             policy.ID,
+		AppChannelID:   appID,
+		GroupChannelID: groupID,
+	})
 }
 
 func (s *Server) handleDeleteEscalationPolicy(w http.ResponseWriter, r *http.Request) {

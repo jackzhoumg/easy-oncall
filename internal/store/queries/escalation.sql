@@ -36,6 +36,14 @@ set name = $2,
 where id = $1
 returning *;
 
+-- name: UpdateEscalationPolicyChannels :one
+update escalation_policies
+set app_channel_id = $2,
+    group_channel_id = $3,
+    updated_at = now()
+where id = $1
+returning *;
+
 -- name: DeleteEscalationPolicy :exec
 delete from escalation_policies where id = $1;
 

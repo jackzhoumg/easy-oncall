@@ -872,8 +872,8 @@ func TestDrainLeavesNotifyJobsForSender(t *testing.T) {
 	if err := h.Drain(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if got := len(h.jobsByKind("notify")); got == 0 {
-		t.Fatal("worker deleted notify jobs; they must remain for Task 10")
+	if got := len(h.jobsByKind("notify")); got != 0 {
+		t.Fatalf("notify jobs remaining = %d, want 0 after sender drain", got)
 	}
 }
 

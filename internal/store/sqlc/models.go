@@ -33,6 +33,8 @@ type EscalationPolicy struct {
 	CreatedAt          pgtype.Timestamptz
 	UpdatedAt          pgtype.Timestamptz
 	Builtin            bool
+	AppChannelID       pgtype.UUID
+	GroupChannelID     pgtype.UUID
 }
 
 type EscalationStep struct {
@@ -120,6 +122,7 @@ type NotificationChannel struct {
 	SecretSuffix     string
 	Enabled          bool
 	CreatedAt        pgtype.Timestamptz
+	UpdatedAt        pgtype.Timestamptz
 }
 
 type NotificationDelivery struct {

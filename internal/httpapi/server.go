@@ -15,6 +15,7 @@ import (
 	"github.com/jackzhoumg/easy-oncall/internal/auth"
 	"github.com/jackzhoumg/easy-oncall/internal/config"
 	"github.com/jackzhoumg/easy-oncall/internal/escalate"
+	"github.com/jackzhoumg/easy-oncall/internal/notify/deliver"
 	"github.com/jackzhoumg/easy-oncall/internal/store"
 	"github.com/jackzhoumg/easy-oncall/internal/store/sqlc"
 )
@@ -30,14 +31,19 @@ type Server struct {
 	db       *store.DB
 	queries  *sqlc.Queries
 	escalate *escalate.Engine
+	sender   *deliver.Sender
 }
 
 func New(cfg config.Config, db *store.DB) *Server {
+	engine := escalate.NewEngine(db)
+	sender := deliver.NewSender(db, []byte(cfg.MasterKey))
+	engine.SetNotifier(sender)
 	return &Server{
 		cfg:      cfg,
 		db:       db,
 		queries:  sqlc.New(db),
-		escalate: escalate.NewEngine(db),
+		escalate: engine,
+		sender:   sender,
 	}
 }
 
@@ -80,6 +86,17 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /api/v1/schedules/{id}/overrides/{override_id}", s.requireAuth(http.HandlerFunc(s.handleGetOverride)))
 	mux.Handle("PUT /api/v1/schedules/{id}/overrides/{override_id}", s.requireAdmin(http.HandlerFunc(s.handleUpdateOverride)))
 	mux.Handle("DELETE /api/v1/schedules/{id}/overrides/{override_id}", s.requireAdmin(http.HandlerFunc(s.handleDeleteOverride)))
+
+	mux.Handle("GET /api/v1/channels", s.requireAuth(http.HandlerFunc(s.handleListChannels)))
+	mux.Handle("POST /api/v1/channels", s.requireAdmin(http.HandlerFunc(s.handleCreateChannel)))
+	mux.Handle("GET /api/v1/channels/{id}", s.requireAuth(http.HandlerFunc(s.handleGetChannel)))
+	mux.Handle("PUT /api/v1/channels/{id}", s.requireAdmin(http.HandlerFunc(s.handleUpdateChannel)))
+	mux.Handle("DELETE /api/v1/channels/{id}", s.requireAdmin(http.HandlerFunc(s.handleDeleteChannel)))
+	mux.Handle("POST /api/v1/channels/{id}/test", s.requireAdmin(http.HandlerFunc(s.handleTestChannel)))
+
+	mux.HandleFunc("POST /api/v1/callbacks/wecom", s.handleWeComCallback)
+	mux.HandleFunc("GET /api/v1/callbacks/wecom", s.handleWeComCallback)
+	mux.HandleFunc("POST /api/v1/callbacks/feishu", s.handleFeishuCallback)
 
 	mux.Handle("GET /api/v1/integrations", s.requireAuth(http.HandlerFunc(s.handleListIntegrations)))
 	mux.Handle("POST /api/v1/integrations", s.requireAdmin(http.HandlerFunc(s.handleCreateIntegration)))
