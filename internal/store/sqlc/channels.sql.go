@@ -84,7 +84,7 @@ func (q *Queries) CreateNotificationChannel(ctx context.Context, arg CreateNotif
 const createNotificationDelivery = `-- name: CreateNotificationDelivery :one
 insert into notification_deliveries (incident_id, channel_id, user_id, external_id, status)
 values ($1, $2, $3, $4, $5)
-returning id, incident_id, channel_id, user_id, external_id, status, created_at
+returning id, incident_id, channel_id, user_id, external_id, status, created_at, response_code
 `
 
 type CreateNotificationDeliveryParams struct {
@@ -112,6 +112,7 @@ func (q *Queries) CreateNotificationDelivery(ctx context.Context, arg CreateNoti
 		&i.ExternalID,
 		&i.Status,
 		&i.CreatedAt,
+		&i.ResponseCode,
 	)
 	return i, err
 }
@@ -264,7 +265,7 @@ func (q *Queries) ListNotificationChannels(ctx context.Context, arg ListNotifica
 }
 
 const listNotificationDeliveriesByIncident = `-- name: ListNotificationDeliveriesByIncident :many
-select id, incident_id, channel_id, user_id, external_id, status, created_at from notification_deliveries
+select id, incident_id, channel_id, user_id, external_id, status, created_at, response_code from notification_deliveries
 where incident_id = $1
 order by created_at, id
 `
@@ -286,6 +287,7 @@ func (q *Queries) ListNotificationDeliveriesByIncident(ctx context.Context, inci
 			&i.ExternalID,
 			&i.Status,
 			&i.CreatedAt,
+			&i.ResponseCode,
 		); err != nil {
 			return nil, err
 		}
@@ -295,6 +297,28 @@ func (q *Queries) ListNotificationDeliveriesByIncident(ctx context.Context, inci
 		return nil, err
 	}
 	return items, nil
+}
+
+const setWeComDeliveryResponseCode = `-- name: SetWeComDeliveryResponseCode :exec
+update notification_deliveries d
+set response_code = $1
+from notification_channels c
+where d.channel_id = c.id
+  and c.type = 'wecom_app'
+  and d.incident_id = $2
+  and d.user_id = $3
+  and d.status = 'sent'
+`
+
+type SetWeComDeliveryResponseCodeParams struct {
+	ResponseCode pgtype.Text
+	IncidentID   pgtype.UUID
+	UserID       pgtype.UUID
+}
+
+func (q *Queries) SetWeComDeliveryResponseCode(ctx context.Context, arg SetWeComDeliveryResponseCodeParams) error {
+	_, err := q.db.Exec(ctx, setWeComDeliveryResponseCode, arg.ResponseCode, arg.IncidentID, arg.UserID)
+	return err
 }
 
 const updateNotificationChannel = `-- name: UpdateNotificationChannel :one

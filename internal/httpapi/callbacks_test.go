@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/jackzhoumg/easy-oncall/internal/notify"
 	"github.com/jackzhoumg/easy-oncall/internal/notify/feishu"
 	"github.com/jackzhoumg/easy-oncall/internal/notify/wecom"
 )
@@ -109,6 +110,87 @@ func TestFeishuCallbackAckWritesTimelineAndIsIdempotent(t *testing.T) {
 	}
 	if n != 1 {
 		t.Fatalf("ack events = %d, want 1", n)
+	}
+}
+
+func TestWeComCallbackPersistsResponseCode(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/cgi-bin/gettoken", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"errcode":0,"access_token":"tok","expires_in":7200}`))
+	})
+	mux.HandleFunc("/cgi-bin/message/update_template_card", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"errcode":0,"errmsg":"ok"}`))
+	})
+	wecomSrv := httptest.NewServer(mux)
+	t.Cleanup(wecomSrv.Close)
+	notify.WeComAPIBase = wecomSrv.URL
+	t.Cleanup(func() { notify.WeComAPIBase = "" })
+
+	srv := newTestServer(t)
+	adminCookie := login(t, srv, "admin", "admin-pass")
+	created := doJSON(t, srv, adminCookie, "POST", "/api/v1/channels", map[string]any{
+		"name": "wecom-app", "type": "wecom_app",
+		"corp_id": "corp", "agent_id": "1000001", "secret": "app-secret-xxxx",
+		"token": "cb-token", "encoding_aes_key": "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG",
+	})
+	if created.Code != http.StatusCreated {
+		t.Fatalf("channel %d %s", created.Code, created.Body.String())
+	}
+	var ch struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(created.Body.Bytes(), &ch)
+	if _, err := srv.DB.Exec(context.Background(), `update users set wecom_userid = 'zhangsan' where username = 'admin'`); err != nil {
+		t.Fatal(err)
+	}
+	svcID := createTestService(t, srv, adminCookie, "cb-resp")
+	inc := createManualIncident(t, srv, adminCookie, svcID, "wecom resp", "P1")
+
+	var userID string
+	if err := srv.DB.QueryRow(context.Background(), `select id from users where username = 'admin'`).Scan(&userID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := srv.DB.Exec(context.Background(), `
+		insert into notification_deliveries (incident_id, channel_id, user_id, external_id, status)
+		values ($1, $2, $3, 'msg-1', 'sent')
+	`, inc.ID, ch.ID, userID); err != nil {
+		t.Fatal(err)
+	}
+
+	plain := `<xml>
+<FromUserName><![CDATA[zhangsan]]></FromUserName>
+<MsgType><![CDATA[event]]></MsgType>
+<Event><![CDATA[template_card_event]]></Event>
+<EventKey><![CDATA[ack]]></EventKey>
+<TaskId><![CDATA[` + inc.ID + `]]></TaskId>
+<ResponseCode><![CDATA[callback-resp-9]]></ResponseCode>
+</xml>`
+	encrypt, err := wecom.EncryptWeCom("abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG", "corp", plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	timestamp, nonce := "1400000000", "nonce1"
+	sig := wecom.SignWeCom("cb-token", timestamp, nonce, encrypt)
+	body := "<xml><Encrypt><![CDATA[" + encrypt + "]]></Encrypt></xml>"
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/callbacks/wecom?msg_signature="+sig+"&timestamp="+timestamp+"&nonce="+nonce, bytes.NewReader([]byte(body)))
+	rec := httptest.NewRecorder()
+	srv.Handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("wecom ack got %d body %s", rec.Code, rec.Body.String())
+	}
+
+	var responseCode, externalID string
+	if err := srv.DB.QueryRow(context.Background(), `
+		select coalesce(response_code, ''), coalesce(external_id, '')
+		from notification_deliveries where incident_id = $1
+	`, inc.ID).Scan(&responseCode, &externalID); err != nil {
+		t.Fatal(err)
+	}
+	if responseCode != "callback-resp-9" {
+		t.Fatalf("stored response_code %q", responseCode)
+	}
+	if externalID != "msg-1" {
+		t.Fatalf("msgid should remain delivery identity, got %q", externalID)
 	}
 }
 

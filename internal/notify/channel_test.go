@@ -188,6 +188,7 @@ func TestFeishuAppSendPrivateCard(t *testing.T) {
 
 func TestWeComAppUpdatePatchesCard(t *testing.T) {
 	var updated bool
+	var gotBody string
 	mux := http.NewServeMux()
 	mux.HandleFunc("/cgi-bin/gettoken", func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{"errcode":0,"access_token":"tok","expires_in":7200}`))
@@ -195,9 +196,45 @@ func TestWeComAppUpdatePatchesCard(t *testing.T) {
 	mux.HandleFunc("/cgi-bin/message/update_template_card", func(w http.ResponseWriter, r *http.Request) {
 		updated = true
 		body, _ := io.ReadAll(r.Body)
+		gotBody = string(body)
 		if !strings.Contains(string(body), "Acknowledged") && !strings.Contains(string(body), "已认领") {
 			t.Errorf("update missing status: %s", body)
 		}
+		_, _ = w.Write([]byte(`{"errcode":0,"errmsg":"ok"}`))
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	ch := wecom.NewApp(wecom.AppConfig{
+		CorpID: "corp", AgentID: "1000001", Secret: "s", APIBase: srv.URL, Client: srv.Client(),
+	})
+	if err := ch.Update(context.Background(), notify.Message{
+		IncidentID: "inc-9", Title: "checkout down", Status: "Acknowledged",
+		WeComUserID: "zhangsan", ExternalID: "msg-1", ResponseCode: "callback-resp-1",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !updated {
+		t.Fatal("expected template card update")
+	}
+	if !strings.Contains(gotBody, `"response_code":"callback-resp-1"`) {
+		t.Fatalf("update must use callback response_code, payload %s", gotBody)
+	}
+	if strings.Contains(gotBody, `"response_code":"msg-1"`) {
+		t.Fatalf("msgid must not be sent as response_code, payload %s", gotBody)
+	}
+}
+
+func TestWeComAppUpdateSkipsWithoutResponseCode(t *testing.T) {
+	var updated bool
+	mux := http.NewServeMux()
+	mux.HandleFunc("/cgi-bin/gettoken", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"errcode":0,"access_token":"tok","expires_in":7200}`))
+	})
+	mux.HandleFunc("/cgi-bin/message/update_template_card", func(w http.ResponseWriter, r *http.Request) {
+		updated = true
+		body, _ := io.ReadAll(r.Body)
+		t.Errorf("must not call update_template_card without response_code: %s", body)
 		_, _ = w.Write([]byte(`{"errcode":0,"errmsg":"ok"}`))
 	})
 	srv := httptest.NewServer(mux)
@@ -212,8 +249,8 @@ func TestWeComAppUpdatePatchesCard(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if !updated {
-		t.Fatal("expected template card update")
+	if updated {
+		t.Fatal("msgid must not be used as response_code")
 	}
 }
 

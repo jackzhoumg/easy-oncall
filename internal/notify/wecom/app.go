@@ -91,6 +91,9 @@ func (a *App) Send(ctx context.Context, msg notify.Message) error {
 }
 
 func (a *App) Update(ctx context.Context, msg notify.Message) error {
+	if msg.ResponseCode == "" {
+		return nil
+	}
 	token, err := a.accessToken(ctx)
 	if err != nil {
 		return err
@@ -99,7 +102,7 @@ func (a *App) Update(ctx context.Context, msg notify.Message) error {
 	payload := map[string]any{
 		"userids":       []string{msg.WeComUserID},
 		"agentid":       agentID,
-		"response_code": msg.ExternalID,
+		"response_code": msg.ResponseCode,
 		"button": map[string]any{
 			"replace_name": notify.StatusLabel(msg.Status),
 		},
@@ -173,10 +176,11 @@ func parseWeComEvent(plain string) (notify.Action, error) {
 		return notify.Action{}, fmt.Errorf("unrecognized wecom callback")
 	}
 	return notify.Action{
-		IncidentID: incidentID,
-		Type:       actionType,
-		IMUserID:   user,
-		Source:     "wecom",
+		IncidentID:   incidentID,
+		Type:         actionType,
+		IMUserID:     user,
+		Source:       "wecom",
+		ResponseCode: extractXML(plain, "ResponseCode"),
 	}, nil
 }
 

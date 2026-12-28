@@ -359,11 +359,66 @@ func TestStatusChangeUpdatesAppCardAndGroupFollowUp(t *testing.T) {
 	if err := h.sender.SyncIncident(context.Background(), id); err != nil {
 		t.Fatal(err)
 	}
-	if h.appHits.Load() <= appBefore {
-		t.Fatal("expected app card update")
+	if h.appHits.Load() != appBefore {
+		t.Fatal("status change without stored response_code must not call wecom update_template_card")
 	}
 	if h.botHits.Load() <= botBefore {
 		t.Fatal("expected group status follow-up")
+	}
+}
+
+func TestStatusChangeUpdatesAppCardWhenResponseCodeStored(t *testing.T) {
+	h := newSendHarness(t)
+	var gotResponseCode string
+	mux := http.NewServeMux()
+	mux.HandleFunc("/cgi-bin/gettoken", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"errcode":0,"access_token":"tok","expires_in":7200}`))
+	})
+	mux.HandleFunc("/cgi-bin/message/send", func(w http.ResponseWriter, r *http.Request) {
+		h.appHits.Add(1)
+		_, _ = w.Write([]byte(`{"errcode":0,"errmsg":"ok","msgid":"msg-app"}`))
+	})
+	mux.HandleFunc("/cgi-bin/message/update_template_card", func(w http.ResponseWriter, r *http.Request) {
+		h.appHits.Add(1)
+		body, _ := io.ReadAll(r.Body)
+		var payload map[string]any
+		_ = json.Unmarshal(body, &payload)
+		gotResponseCode, _ = payload["response_code"].(string)
+		_, _ = w.Write([]byte(`{"errcode":0,"errmsg":"ok"}`))
+	})
+	h.appSrv.Close()
+	h.appSrv = httptest.NewServer(mux)
+	t.Cleanup(h.appSrv.Close)
+	notify.WeComAPIBase = h.appSrv.URL
+
+	id := h.createIncident()
+	if err := h.engine.Start(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.engine.Drain(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.db.Exec(context.Background(), `
+		update notification_deliveries set response_code = 'callback-resp-1'
+		where incident_id = $1
+	`, id); err != nil {
+		t.Fatal(err)
+	}
+	appBefore := h.appHits.Load()
+	if _, err := h.db.Exec(context.Background(), `update incidents set status = 'Acknowledged', version = version + 1 where id = $1`, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.sender.SyncIncident(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	if h.appHits.Load() <= appBefore {
+		t.Fatal("expected app card update when response_code is stored")
+	}
+	if gotResponseCode != "callback-resp-1" {
+		t.Fatalf("update response_code = %q, want callback-resp-1", gotResponseCode)
+	}
+	if gotResponseCode == "msg-app" {
+		t.Fatal("msgid must not be sent as response_code")
 	}
 }
 

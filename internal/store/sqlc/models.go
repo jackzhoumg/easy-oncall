@@ -126,13 +126,14 @@ type NotificationChannel struct {
 }
 
 type NotificationDelivery struct {
-	ID         pgtype.UUID
-	IncidentID pgtype.UUID
-	ChannelID  pgtype.UUID
-	UserID     pgtype.UUID
-	ExternalID pgtype.Text
-	Status     string
-	CreatedAt  pgtype.Timestamptz
+	ID           pgtype.UUID
+	IncidentID   pgtype.UUID
+	ChannelID    pgtype.UUID
+	UserID       pgtype.UUID
+	ExternalID   pgtype.Text
+	Status       string
+	CreatedAt    pgtype.Timestamptz
+	ResponseCode pgtype.Text
 }
 
 type Probe struct {

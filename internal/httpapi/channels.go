@@ -314,7 +314,8 @@ func (s *Server) handleTestChannel(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": "notifier unavailable"})
 		return
 	}
-	if err := s.sender.TestChannel(r.Context(), formatUUID(id)); err != nil {
+	user, _ := currentUser(r)
+	if err := s.sender.TestChannel(r.Context(), formatUUID(id), user); err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}

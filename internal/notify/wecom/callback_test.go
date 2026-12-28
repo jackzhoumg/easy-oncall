@@ -30,6 +30,7 @@ func TestAppParseCallbackMapsAck(t *testing.T) {
 <Event><![CDATA[template_card_event]]></Event>
 <EventKey><![CDATA[ack]]></EventKey>
 <TaskId><![CDATA[inc-1]]></TaskId>
+<ResponseCode><![CDATA[callback-resp-1]]></ResponseCode>
 </xml>`
 	encrypt, err := EncryptWeCom("abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG", "corp", plain)
 	if err != nil {
@@ -45,5 +46,8 @@ func TestAppParseCallbackMapsAck(t *testing.T) {
 	}
 	if action.Type != "ack" || action.IncidentID != "inc-1" || action.IMUserID != "zhangsan" || action.Source != "wecom" {
 		t.Fatalf("action %+v", action)
+	}
+	if action.ResponseCode != "callback-resp-1" {
+		t.Fatalf("response_code %q", action.ResponseCode)
 	}
 }
