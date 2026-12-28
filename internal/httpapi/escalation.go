@@ -97,7 +97,9 @@ func (s *Server) validateSteps(r *http.Request, q *sqlc.Queries, steps []escalat
 				return errInvalidSteps
 			}
 		case "schedule":
-			// Schedules are implemented in a later task; accept a UUID so policies can be stored.
+			if _, err := q.GetSchedule(r.Context(), targetID); err != nil {
+				return errInvalidSteps
+			}
 		}
 	}
 	return nil

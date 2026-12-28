@@ -147,6 +147,7 @@ type Schedule struct {
 	Participants  []pgtype.UUID
 	StartsAt      pgtype.Timestamptz
 	CreatedAt     pgtype.Timestamptz
+	UpdatedAt     pgtype.Timestamptz
 }
 
 type ScheduleOverride struct {
