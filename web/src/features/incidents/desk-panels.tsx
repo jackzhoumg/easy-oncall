@@ -50,21 +50,21 @@ export function DeskPanels({ mine, escalating, open, onOpen, focusedId, onFocusI
   return (
     <div className="space-y-6">
       <Panel
-        title="我的待办"
-        hint="分配给你、尚未关闭的故障。"
-        items={mine}
-        emptyTitle="当前没有待办"
-        emptyNext={emptyCopy.desk}
-        onOpen={onOpen}
-        focusedId={focusedId}
-        onFocusId={onFocusId}
-      />
-      <Panel
         title="即将升级"
         hint="仍未认领的故障，按创建时间从早到晚排列。"
         items={escalating}
         emptyTitle="没有即将升级的故障"
         emptyNext="新的未认领故障会出现在这里。先处理最早的一条，避免继续升级。"
+        onOpen={onOpen}
+        focusedId={focusedId}
+        onFocusId={onFocusId}
+      />
+      <Panel
+        title="我的待办"
+        hint="分配给你、尚未关闭的故障。"
+        items={mine}
+        emptyTitle="当前没有待办"
+        emptyNext={emptyCopy.desk}
         onOpen={onOpen}
         focusedId={focusedId}
         onFocusId={onFocusId}

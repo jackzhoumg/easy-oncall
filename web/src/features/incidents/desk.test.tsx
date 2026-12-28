@@ -69,21 +69,22 @@ test("shows current oncall and desk panels", async () => {
       return jsonResponse(200, { items: [{ id: "sch-1", name: "primary" }], page: 1, page_size: 100, total: 1 });
     }
     if (url.includes("/api/v1/incidents")) {
+      const status = new URL(url, "http://localhost").searchParams.get("status");
+      const incident = {
+        id: "inc-1",
+        title: "HighError",
+        status: "Triggered",
+        severity: "P1",
+        assignee_id: "user-admin",
+        created_at: "2026-12-28T01:00:00Z",
+        version: 1,
+      };
+      const items = !status || status === incident.status ? [incident] : [];
       return jsonResponse(200, {
-        items: [
-          {
-            id: "inc-1",
-            title: "HighError",
-            status: "Triggered",
-            severity: "P1",
-            assignee_id: "user-admin",
-            created_at: "2026-12-28T01:00:00Z",
-            version: 1,
-          },
-        ],
+        items,
         page: 1,
         page_size: 100,
-        total: 1,
+        total: items.length,
       });
     }
     return jsonResponse(404, { error: "not_found" });
@@ -126,21 +127,22 @@ test("drops reassigned incident from previous assignee todo after refresh", asyn
       });
     }
     if (url.includes("/api/v1/incidents")) {
+      const status = new URL(url, "http://localhost").searchParams.get("status");
+      const incident = {
+        id: "inc-1",
+        title: "HighError",
+        status: "Acknowledged",
+        severity: "P1",
+        assignee_id: assignee,
+        version: assignee === "user-admin" ? 1 : 2,
+        created_at: "2026-12-28T01:00:00Z",
+      };
+      const items = !status || status === incident.status ? [incident] : [];
       return jsonResponse(200, {
-        items: [
-          {
-            id: "inc-1",
-            title: "HighError",
-            status: "Acknowledged",
-            severity: "P1",
-            assignee_id: assignee,
-            version: assignee === "user-admin" ? 1 : 2,
-            created_at: "2026-12-28T01:00:00Z",
-          },
-        ],
+        items,
         page: 1,
         page_size: 100,
-        total: 1,
+        total: items.length,
       });
     }
     return jsonResponse(404, { error: "not_found" });
@@ -162,4 +164,252 @@ test("drops reassigned incident from previous assignee todo after refresh", asyn
     const todo = screen.getByRole("heading", { name: "我的待办" }).closest("section");
     expect(todo).toHaveTextContent("当前没有待办");
   });
+});
+
+function parseIncidentsQuery(url: string) {
+  const parsed = new URL(url, "http://localhost");
+  return {
+    status: parsed.searchParams.get("status"),
+    page: Number(parsed.searchParams.get("page") ?? "1"),
+    pageSize: Number(parsed.searchParams.get("page_size") ?? "20"),
+  };
+}
+
+function mockDeskBasics(
+  handler?: (url: string, init?: RequestInit) => Response | Promise<Response | null> | null,
+) {
+  fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = requestUrl(input);
+    const override = handler ? await handler(url, init) : null;
+    if (override) return override;
+    if (url.includes("/api/v1/me")) return jsonResponse(200, adminUser);
+    if (url.includes("/api/v1/users")) {
+      return jsonResponse(200, { items: [adminUser, alice], page: 1, page_size: 100, total: 2 });
+    }
+    if (url.includes("/oncall")) return jsonResponse(200, { user_id: "user-alice" });
+    if (url.includes("/api/v1/schedules")) {
+      return jsonResponse(200, { items: [{ id: "sch-1", name: "primary" }], page: 1, page_size: 100, total: 1 });
+    }
+    return jsonResponse(404, { error: "not_found" });
+  });
+}
+
+test("keeps unacked incidents visible when resolved rows fill the unfiltered window", async () => {
+  mockDeskBasics(async (url) => {
+    if (!url.includes("/api/v1/incidents") || url.includes("/api/v1/incidents/")) return null;
+    const { status, page, pageSize } = parseIncidentsQuery(url);
+    if (!status) {
+      return jsonResponse(200, {
+        items: Array.from({ length: pageSize }, (_, index) => ({
+          id: `resolved-${index}`,
+          title: `Resolved ${index}`,
+          status: "Resolved",
+          severity: "P3",
+          created_at: "2026-12-28T01:00:00Z",
+          version: 1,
+        })),
+        page,
+        page_size: pageSize,
+        total: pageSize + 1,
+      });
+    }
+    if (status === "Triggered") {
+      return jsonResponse(200, {
+        items: [
+          {
+            id: "inc-unacked",
+            title: "UnackedStillOpen",
+            status: "Triggered",
+            severity: "P1",
+            created_at: "2026-12-28T01:00:00Z",
+            version: 1,
+          },
+        ],
+        page,
+        page_size: pageSize,
+        total: 1,
+      });
+    }
+    return jsonResponse(200, { items: [], page, page_size: pageSize, total: 0 });
+  });
+
+  renderDesk();
+  expect((await screen.findAllByText("UnackedStillOpen")).length).toBeGreaterThan(0);
+  expect(screen.queryByText("Resolved 0")).not.toBeInTheDocument();
+});
+
+test("paginates open incidents until total is covered", async () => {
+  mockDeskBasics(async (url) => {
+    if (!url.includes("/api/v1/incidents") || url.includes("/api/v1/incidents/")) return null;
+    const { status, page, pageSize } = parseIncidentsQuery(url);
+    if (status !== "Triggered") {
+      return jsonResponse(200, { items: [], page, page_size: pageSize, total: 0 });
+    }
+    const total = pageSize + 1;
+    if (page === 1) {
+      return jsonResponse(200, {
+        items: Array.from({ length: pageSize }, (_, index) => ({
+          id: `trig-${index}`,
+          title: `Triggered ${index}`,
+          status: "Triggered",
+          severity: "P2",
+          created_at: "2026-12-28T01:00:00Z",
+          version: 1,
+        })),
+        page,
+        page_size: pageSize,
+        total,
+      });
+    }
+    return jsonResponse(200, {
+      items: [
+        {
+          id: "inc-paged",
+          title: "PagedUnacked",
+          status: "Triggered",
+          severity: "P1",
+          created_at: "2026-12-27T01:00:00Z",
+          version: 1,
+        },
+      ],
+      page,
+      page_size: pageSize,
+      total,
+    });
+  });
+
+  renderDesk();
+  expect((await screen.findAllByText("PagedUnacked")).length).toBeGreaterThan(0);
+});
+
+test("shows escalating incidents before a long todo list", async () => {
+  mockDeskBasics(async (url) => {
+    if (!url.includes("/api/v1/incidents") || url.includes("/api/v1/incidents/")) return null;
+    const { status, page, pageSize } = parseIncidentsQuery(url);
+    if (status && status !== "Triggered" && status !== "Acknowledged") {
+      return jsonResponse(200, { items: [], page, page_size: pageSize, total: 0 });
+    }
+    if (status === "Acknowledged" || !status) {
+      return jsonResponse(200, {
+        items: Array.from({ length: 8 }, (_, index) => ({
+          id: `todo-${index}`,
+          title: `Todo ${index}`,
+          status: "Acknowledged",
+          severity: "P2",
+          assignee_id: "user-admin",
+          created_at: "2026-12-28T02:00:00Z",
+          version: 1,
+        })),
+        page,
+        page_size: pageSize,
+        total: 8,
+      });
+    }
+    return jsonResponse(200, {
+      items: [
+        {
+          id: "inc-unacked",
+          title: "NeedAckNow",
+          status: "Triggered",
+          severity: "P1",
+          created_at: "2026-12-28T01:00:00Z",
+          version: 1,
+        },
+      ],
+      page,
+      page_size: pageSize,
+      total: 1,
+    });
+  });
+
+  renderDesk();
+  const escalating = await screen.findByRole("heading", { name: "即将升级" });
+  const todo = screen.getByRole("heading", { name: "我的待办" });
+  expect(escalating.compareDocumentPosition(todo) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(screen.getAllByText("NeedAckNow").length).toBeGreaterThan(0);
+});
+
+test("does not treat in-flight oncall as a missing oncall person", async () => {
+  let resolveOncall: (value: Response) => void = () => {};
+  const oncallPromise = new Promise<Response>((resolve) => {
+    resolveOncall = resolve;
+  });
+  mockDeskBasics(async (url) => {
+    if (url.includes("/oncall")) return oncallPromise;
+    if (url.includes("/api/v1/incidents")) {
+      return jsonResponse(200, { items: [], page: 1, page_size: 20, total: 0 });
+    }
+    return null;
+  });
+
+  renderDesk();
+  expect(await screen.findByText("正在读取值班人")).toBeInTheDocument();
+  expect(screen.queryByText("排班已存在，但此刻算不出值班人。请管理员检查参与人和开始时间，或先处理未认领故障。")).not.toBeInTheDocument();
+
+  resolveOncall(jsonResponse(200, { user_id: "user-alice" }));
+  expect(await screen.findByText("Alice")).toBeInTheDocument();
+});
+
+test("shows oncall load failure separately from an empty oncall result", async () => {
+  mockDeskBasics(async (url) => {
+    if (url.includes("/oncall")) return jsonResponse(500, { error: "internal_error" });
+    if (url.includes("/api/v1/incidents")) {
+      return jsonResponse(200, { items: [], page: 1, page_size: 20, total: 0 });
+    }
+    return null;
+  });
+
+  renderDesk();
+  expect(await screen.findByText("值班人加载失败")).toBeInTheDocument();
+  expect(screen.getByText("检查网络后重试，或先处理下方未认领故障。")).toBeInTheDocument();
+  expect(screen.queryByText("排班已存在，但此刻算不出值班人。请管理员检查参与人和开始时间，或先处理未认领故障。")).not.toBeInTheDocument();
+});
+
+test("shows empty oncall only after the oncall request completes", async () => {
+  mockDeskBasics(async (url) => {
+    if (url.includes("/oncall")) return jsonResponse(200, { user_id: "" });
+    if (url.includes("/api/v1/incidents")) {
+      return jsonResponse(200, { items: [], page: 1, page_size: 20, total: 0 });
+    }
+    return null;
+  });
+
+  renderDesk();
+  expect(
+    await screen.findByText("排班已存在，但此刻算不出值班人。请管理员检查参与人和开始时间，或先处理未认领故障。"),
+  ).toBeInTheDocument();
+});
+
+test("shows desk action failure and retry next step", async () => {
+  mockDeskBasics(async (url, init) => {
+    if (url.includes("/ack") && init?.method === "POST") {
+      return jsonResponse(500, { error: "internal_error" });
+    }
+    if (!url.includes("/api/v1/incidents") || url.includes("/api/v1/incidents/")) return null;
+    const { status, page, pageSize } = parseIncidentsQuery(url);
+    if (status && status !== "Triggered") {
+      return jsonResponse(200, { items: [], page, page_size: pageSize, total: 0 });
+    }
+    return jsonResponse(200, {
+      items: [
+        {
+          id: "inc-1",
+          title: "HighError",
+          status: "Triggered",
+          severity: "P1",
+          created_at: "2026-12-28T01:00:00Z",
+          version: 1,
+        },
+      ],
+      page,
+      page_size: pageSize,
+      total: 1,
+    });
+  });
+
+  renderDesk();
+  expect((await screen.findAllByText("HighError")).length).toBeGreaterThan(0);
+  await userEvent.click(screen.getAllByRole("button", { name: "认领" })[0]);
+  expect(await screen.findByText("处理失败")).toBeInTheDocument();
+  expect(screen.getByText("刷新列表后重试，或打开详情确认当前状态。")).toBeInTheDocument();
 });

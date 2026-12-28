@@ -10,6 +10,9 @@ import type {
 } from "@/features/incidents/types";
 import { incidentVersion } from "@/features/incidents/types";
 
+export const OPEN_INCIDENT_STATUSES = ["Triggered", "Acknowledged", "Snoozed", "Suppressed"] as const;
+const OPEN_INCIDENT_PAGE_SIZE = 100;
+
 export const incidentKeys = {
   all: ["incidents"] as const,
   list: (params: Record<string, string | number | undefined>) => ["incidents", "list", params] as const,
@@ -74,6 +77,37 @@ export function useIncidentsQuery(params: IncidentListParams) {
   return useQuery({
     queryKey: incidentKeys.list(params),
     queryFn: () => apiJson<ListResponse<Incident>>(`/api/v1/incidents?${toSearch(params)}`),
+  });
+}
+
+async function fetchIncidentsByStatus(status: string): Promise<Incident[]> {
+  const items: Incident[] = [];
+  let page = 1;
+  while (true) {
+    const result = await apiJson<ListResponse<Incident>>(
+      `/api/v1/incidents?${toSearch({ page, page_size: OPEN_INCIDENT_PAGE_SIZE, status })}`,
+    );
+    items.push(...result.items.filter((item) => item.status === status));
+    const pageSize = result.page_size || OPEN_INCIDENT_PAGE_SIZE;
+    if (result.items.length === 0 || page * pageSize >= result.total) break;
+    page += 1;
+  }
+  return items;
+}
+
+export async function fetchOpenIncidents(): Promise<Incident[]> {
+  const groups = await Promise.all(OPEN_INCIDENT_STATUSES.map((status) => fetchIncidentsByStatus(status)));
+  const byId = new Map<string, Incident>();
+  for (const item of groups.flat()) {
+    byId.set(item.id, item);
+  }
+  return [...byId.values()];
+}
+
+export function useOpenIncidentsQuery() {
+  return useQuery({
+    queryKey: [...incidentKeys.all, "open"],
+    queryFn: fetchOpenIncidents,
   });
 }
 
