@@ -1,0 +1,1 @@
+https://github.com/tomlen045/ops-skills/blob/main/skills/k8s-security-reviewer.md
