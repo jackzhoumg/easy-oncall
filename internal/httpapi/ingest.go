@@ -72,7 +72,11 @@ func (s *Server) authenticateIntegration(w http.ResponseWriter, r *http.Request)
 	}
 	row, err := s.queries.GetIntegrationByKeyHash(r.Context(), auth.HashToken(key))
 	if err != nil {
-		writeError(w, http.StatusUnauthorized, "unauthorized")
+		if errors.Is(err, pgx.ErrNoRows) {
+			writeError(w, http.StatusUnauthorized, "unauthorized")
+			return sqlc.Integration{}, false
+		}
+		writeError(w, http.StatusInternalServerError, "internal_error")
 		return sqlc.Integration{}, false
 	}
 	return row, true
