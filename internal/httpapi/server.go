@@ -50,6 +50,7 @@ func New(cfg config.Config, db *store.DB) *Server {
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/v1/login", s.handleLogin)
+	mux.Handle("GET /api/v1/me", s.requireAuth(http.HandlerFunc(s.handleMe)))
 
 	mux.Handle("GET /api/v1/users", s.requireAuth(http.HandlerFunc(s.handleListUsers)))
 	mux.Handle("POST /api/v1/users", s.requireAdmin(http.HandlerFunc(s.handleCreateUser)))

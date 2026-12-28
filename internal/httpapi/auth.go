@@ -92,3 +92,17 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		DisplayName: user.DisplayName,
 	})
 }
+
+func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
+	user, ok := currentUser(r)
+	if !ok {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+		return
+	}
+	writeJSON(w, http.StatusOK, userResponse{
+		ID:          formatUUID(user.ID),
+		Username:    user.Username,
+		Role:        user.Role,
+		DisplayName: user.DisplayName,
+	})
+}

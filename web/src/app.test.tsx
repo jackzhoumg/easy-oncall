@@ -38,11 +38,11 @@ function requestUrl(input: RequestInfo | URL) {
   return input.url;
 }
 
-function mockLoggedIn() {
+function mockLoggedIn(user = adminUser) {
   mockFetch((input) => {
     const url = requestUrl(input);
-    if (url.includes("/api/v1/incidents")) {
-      return jsonResponse(200, { items: [], page: 1, page_size: 20, total: 0 });
+    if (url.includes("/api/v1/me")) {
+      return jsonResponse(200, user);
     }
     return jsonResponse(401, { error: "unauthorized" });
   });
@@ -60,13 +60,40 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-test("redirects anonymous user to login", () => {
+test("redirects anonymous user to login", async () => {
   render(
     <MemoryRouter initialEntries={["/"]}>
       <App />
     </MemoryRouter>,
   );
-  expect(screen.getByRole("heading", { name: "登录 Easy Oncall" })).toBeInTheDocument();
+  expect(await screen.findByRole("heading", { name: "登录 Easy Oncall" })).toBeInTheDocument();
+});
+
+test("does not flash login while session probe is in flight", async () => {
+  let resolveMe: (value: Response) => void = () => {};
+  const mePromise = new Promise<Response>((resolve) => {
+    resolveMe = resolve;
+  });
+  mockFetch((input) => {
+    const url = requestUrl(input);
+    if (url.includes("/api/v1/me")) {
+      return mePromise;
+    }
+    return jsonResponse(401, { error: "unauthorized" });
+  });
+
+  render(
+    <MemoryRouter initialEntries={["/"]}>
+      <App />
+    </MemoryRouter>,
+  );
+
+  expect(screen.queryByRole("heading", { name: "登录 Easy Oncall" })).not.toBeInTheDocument();
+  expect(screen.getByText("正在确认登录状态")).toBeInTheDocument();
+
+  resolveMe(jsonResponse(200, adminUser));
+  expect(await screen.findByRole("heading", { name: "值班台" })).toBeInTheDocument();
+  expect(screen.queryByRole("heading", { name: "登录 Easy Oncall" })).not.toBeInTheDocument();
 });
 
 test("logs in and opens the desk", async () => {
@@ -78,10 +105,8 @@ test("logs in and opens the desk", async () => {
       loggedIn = true;
       return jsonResponse(200, adminUser);
     }
-    if (url.includes("/api/v1/incidents")) {
-      return loggedIn
-        ? jsonResponse(200, { items: [], page: 1, page_size: 20, total: 0 })
-        : jsonResponse(401, { error: "unauthorized" });
+    if (url.includes("/api/v1/me")) {
+      return loggedIn ? jsonResponse(200, adminUser) : jsonResponse(401, { error: "unauthorized" });
     }
     return jsonResponse(401, { error: "unauthorized" });
   });
@@ -92,6 +117,7 @@ test("logs in and opens the desk", async () => {
     </MemoryRouter>,
   );
 
+  await screen.findByRole("heading", { name: "登录 Easy Oncall" });
   await user.type(screen.getByLabelText("用户名"), "admin");
   await user.type(screen.getByLabelText("密码"), "admin-pass");
   await user.click(screen.getByRole("button", { name: "登录" }));
@@ -120,6 +146,7 @@ test("shows invalid credentials next step", async () => {
     </MemoryRouter>,
   );
 
+  await screen.findByRole("heading", { name: "登录 Easy Oncall" });
   await user.type(screen.getByLabelText("用户名"), "admin");
   await user.type(screen.getByLabelText("密码"), "wrong");
   await user.click(screen.getByRole("button", { name: "登录" }));
@@ -128,7 +155,6 @@ test("shows invalid credentials next step", async () => {
 });
 
 test("opens command palette with Meta+K", async () => {
-  sessionStorage.setItem("easy-oncall-user", JSON.stringify(adminUser));
   mockLoggedIn();
 
   render(
@@ -142,8 +168,7 @@ test("opens command palette with Meta+K", async () => {
   expect(await screen.findByPlaceholderText("搜索故障或跳转页面")).toBeInTheDocument();
 });
 
-test("placeholder pages explain empty, error, and forbidden next steps", async () => {
-  sessionStorage.setItem("easy-oncall-user", JSON.stringify(adminUser));
+test("placeholder pages show empty next step without claiming load failure", async () => {
   mockLoggedIn();
 
   render(
@@ -153,11 +178,26 @@ test("placeholder pages explain empty, error, and forbidden next steps", async (
   );
 
   expect(await screen.findByText("还没有故障。接入告警后，新故障会出现在这里，回到值班台即可处理。")).toBeInTheDocument();
+  expect(screen.queryByText("故障列表加载失败。检查网络后重试，或回到值班台看待办。")).not.toBeInTheDocument();
+});
+
+test("restores admin role from /me when sessionStorage is empty", async () => {
+  mockLoggedIn(adminUser);
+
+  render(
+    <MemoryRouter initialEntries={["/settings"]}>
+      <App />
+    </MemoryRouter>,
+  );
+
+  expect(await screen.findByRole("heading", { name: "设置" })).toBeInTheDocument();
+  expect(screen.getByText("还没有接入配置。管理员可在这里添加告警接入、通知渠道和用户。")).toBeInTheDocument();
+  expect(screen.queryByText("你没有权限改设置。请联系管理员完成接入、渠道或用户配置。")).not.toBeInTheDocument();
+  expect(screen.queryByText("设置加载失败。检查网络后重试，或请管理员确认配置接口可用。")).not.toBeInTheDocument();
 });
 
 test("member settings actions show a no-permission next step", async () => {
-  sessionStorage.setItem("easy-oncall-user", JSON.stringify(memberUser));
-  mockLoggedIn();
+  mockLoggedIn(memberUser);
 
   render(
     <MemoryRouter initialEntries={["/settings"]}>
@@ -170,7 +210,6 @@ test("member settings actions show a no-permission next step", async () => {
 
 test("theme toggle persists dark mode", async () => {
   const user = userEvent.setup();
-  sessionStorage.setItem("easy-oncall-user", JSON.stringify(adminUser));
   mockLoggedIn();
 
   render(

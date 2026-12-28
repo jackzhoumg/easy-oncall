@@ -25,12 +25,13 @@ export function clearStoredUser() {
   sessionStorage.removeItem(USER_KEY);
 }
 
-export async function probeSession(): Promise<boolean> {
+export async function probeSession(): Promise<SessionUser | null> {
   try {
-    const response = await fetch("/api/v1/incidents", { credentials: "include" });
-    return response.ok;
+    const response = await fetch("/api/v1/me", { credentials: "include" });
+    if (!response.ok) return null;
+    return (await response.json()) as SessionUser;
   } catch {
-    return false;
+    return null;
   }
 }
 

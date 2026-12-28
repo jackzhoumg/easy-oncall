@@ -1,5 +1,5 @@
 import { SeverityBadge, UnackedBadge } from "@/components/severity-badge";
-import { emptyCopy, errorCopy, StatusNotice } from "@/components/status-notice";
+import { emptyCopy, StatusNotice } from "@/components/status-notice";
 
 export function DeskPage() {
   return (
@@ -18,7 +18,6 @@ export function DeskPage() {
         <UnackedBadge />
       </div>
       <StatusNotice title="当前没有待办" nextStep={emptyCopy.desk} />
-      <StatusNotice title="加载失败时" nextStep={errorCopy.desk} />
     </section>
   );
 }
