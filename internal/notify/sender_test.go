@@ -219,6 +219,83 @@ func formatTestUUID(id pgtype.UUID) string {
 	return string(buf)
 }
 
+func TestQueuedNotifyDoesNotSendForSuppressedIncident(t *testing.T) {
+	h := newSendHarness(t)
+	id := h.createIncident()
+	if err := h.engine.Start(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	var pending int
+	if err := h.db.QueryRow(context.Background(), `select count(*) from jobs where kind = 'notify' and payload->>'incident_id' = $1`, id).Scan(&pending); err != nil {
+		t.Fatal(err)
+	}
+	if pending == 0 {
+		t.Fatal("expected a queued notify job before suppression")
+	}
+	if _, err := h.db.Exec(context.Background(), `update incidents set status = 'Suppressed', version = version + 1 where id = $1`, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.engine.Drain(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if h.appHits.Load() != 0 {
+		t.Fatal("queued notify must not send an app message after the incident is Suppressed")
+	}
+	if h.botHits.Load() != 0 {
+		t.Fatal("queued notify must not send a group message after the incident is Suppressed")
+	}
+}
+
+func TestAdminFallbackSendsWhenOnlyBuiltinPolicyHasChannels(t *testing.T) {
+	h := newSendHarness(t)
+	ctx := context.Background()
+	hash, err := auth.HashPassword("pass")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.queries.CreateUser(ctx, sqlc.CreateUserParams{
+		Username: "admin", PasswordHash: hash, DisplayName: "Admin", Role: "admin",
+		WecomUserid: pgtype.Text{String: "adminwx", Valid: true},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var appID, botID pgtype.UUID
+	if err := h.db.QueryRow(ctx, `select app_channel_id, group_channel_id from escalation_policies where id = $1`, h.policyID).Scan(&appID, &botID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.db.Exec(ctx, `update escalation_policies set app_channel_id = null, group_channel_id = null where id = $1`, h.policyID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.db.Exec(ctx, `delete from escalation_steps where policy_id = $1`, h.policyID); err != nil {
+		t.Fatal(err)
+	}
+
+	builtin, err := h.queries.CreateEscalationPolicy(ctx, sqlc.CreateEscalationPolicyParams{
+		Name: "admin-only", AckTimeoutSeconds: 1800, AckEscalateSeconds: 900, LoopLastLevel: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.queries.MarkEscalationPolicyBuiltin(ctx, builtin.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.db.Exec(ctx, `update escalation_policies set app_channel_id = $2, group_channel_id = $3 where id = $1`, builtin.ID, appID, botID); err != nil {
+		t.Fatal(err)
+	}
+
+	id := h.createIncident()
+	if err := h.engine.Start(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.engine.Drain(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if h.appHits.Load() == 0 && h.botHits.Load() == 0 {
+		t.Fatal("admin fallback must send when only the builtin policy has channels")
+	}
+}
+
 func TestNotifyJobSendsAppThenGroup(t *testing.T) {
 	h := newSendHarness(t)
 	id := h.createIncident()

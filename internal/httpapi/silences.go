@@ -97,11 +97,32 @@ func (s *Server) handleCreateSilence(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal_error")
 		return
 	}
+	before := s.suppressedIncidentIDs(r)
 	if err := alert.ApplyActiveSilences(r.Context(), s.db); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error")
 		return
 	}
+	s.syncNewlySuppressedIncidents(r, before)
 	writeJSON(w, http.StatusCreated, silenceDetail(row))
+}
+
+func (s *Server) syncNewlySuppressedIncidents(r *http.Request, before map[string]struct{}) {
+	rows, err := s.queries.ListSuppressedIncidents(r.Context())
+	if err != nil {
+		return
+	}
+	for _, inc := range rows {
+		id := formatUUID(inc.ID)
+		if _, ok := before[id]; ok {
+			continue
+		}
+		if s.escalate != nil {
+			_ = s.escalate.CancelSuppressedNotifyWork(r.Context(), id)
+		}
+		if s.sender != nil {
+			_ = s.sender.SyncIncident(r.Context(), id)
+		}
+	}
 }
 
 func (s *Server) handleGetSilence(w http.ResponseWriter, r *http.Request) {

@@ -274,6 +274,33 @@ func (e *Engine) syncIncident(ctx context.Context, incidentID string) {
 	_ = e.notifier.SyncIncident(ctx, incidentID)
 }
 
+func (e *Engine) CancelSuppressedNotifyWork(ctx context.Context, incidentID string) error {
+	return e.cancelSuppressedNotifyWork(ctx, incidentID)
+}
+
+func (e *Engine) cancelSuppressedNotifyWork(ctx context.Context, incidentID string) error {
+	if incidentID == "" {
+		return nil
+	}
+	inc, err := e.getIncident(ctx, incidentID)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		return err
+	}
+	if inc.Status != "Suppressed" {
+		return nil
+	}
+	_, err = e.db.Exec(ctx, `
+		delete from jobs
+		where payload->>'incident_id' = $1
+		  and locked_at is null
+		  and kind in ('notify', 'escalate')
+	`, incidentID)
+	return err
+}
+
 func (e *Engine) incidentStatusForAlert(ctx context.Context, alertID string) (string, string) {
 	id, err := parseUUID(alertID)
 	if err != nil {
@@ -377,6 +404,9 @@ func (e *Engine) HandleJob(ctx context.Context, job jobs.Job) error {
 			return nil
 		}
 		e.syncIfStatusChanged(ctx, incidentID, prevID, prevStatus)
+		if err := e.cancelSuppressedNotifyWork(ctx, incidentID); err != nil {
+			return err
+		}
 		return e.MaybeStart(ctx, incidentID)
 	case "lift_silence":
 		before := e.suppressedIncidentIDs(ctx)
