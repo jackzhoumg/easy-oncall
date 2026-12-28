@@ -84,3 +84,44 @@ test("clearing an existing user binding does not report success", async () => {
     return init?.method === "PUT";
   })).toBe(false);
 });
+
+test("canceling user-binding edit resets the create form", async () => {
+  const user = userEvent.setup();
+  fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = requestUrl(input);
+    if (url.includes("/api/v1/users") && init?.method === "POST") {
+      return jsonResponse(201, { ...boundUser, id: "user-new", username: "newbie" });
+    }
+    if (url.includes("/api/v1/users")) {
+      return listResponse([boundUser]);
+    }
+    return jsonResponse(401, { error: "unauthorized" });
+  });
+
+  renderUsers();
+  expect(await screen.findByText(/企微 zhangsan/)).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "编辑绑定" }));
+  expect(screen.getByLabelText("显示名")).toHaveValue("Member");
+  expect(screen.getByLabelText("企业微信 userid")).toHaveValue("zhangsan");
+  await user.click(screen.getByRole("button", { name: "取消编辑" }));
+
+  expect(screen.getByLabelText("用户名")).toHaveValue("");
+  expect(screen.getByLabelText("显示名")).toHaveValue("");
+  expect(screen.getByLabelText("企业微信 userid")).toHaveValue("");
+  expect(screen.getByLabelText("飞书 open_id")).toHaveValue("");
+  expect(screen.getByLabelText("手机号")).toHaveValue("");
+  expect(screen.getByRole("button", { name: "创建用户" })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "保存绑定" })).not.toBeInTheDocument();
+
+  await user.type(screen.getByLabelText("密码"), "secret");
+  await user.click(screen.getByRole("button", { name: "创建用户" }));
+
+  expect(
+    fetchMock.mock.calls.some((call) => {
+      const init = call[1] as RequestInit | undefined;
+      if (init?.method !== "POST") return false;
+      const body = typeof init.body === "string" ? JSON.parse(init.body) : null;
+      return body?.username === "member";
+    }),
+  ).toBe(false);
+});
