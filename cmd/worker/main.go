@@ -11,6 +11,7 @@ import (
 	"github.com/jackzhoumg/easy-oncall/internal/config"
 	"github.com/jackzhoumg/easy-oncall/internal/escalate"
 	"github.com/jackzhoumg/easy-oncall/internal/jobs"
+	"github.com/jackzhoumg/easy-oncall/internal/notify/deliver"
 	"github.com/jackzhoumg/easy-oncall/internal/store"
 )
 
@@ -33,6 +34,7 @@ func main() {
 		log.Fatal(err)
 	}
 	engine := escalate.NewEngine(db)
+	engine.SetNotifier(deliver.NewSender(db, []byte(cfg.MasterKey)))
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

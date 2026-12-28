@@ -1,0 +1,234 @@
+package httpapi
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+func TestMemberCannotCreateChannel(t *testing.T) {
+	srv := newTestServer(t)
+	memberCookie := login(t, srv, "member", "member-pass")
+	res := doJSON(t, srv, memberCookie, "POST", "/api/v1/channels", map[string]any{
+		"name": "bot", "type": "wecom_bot", "webhook_url": "https://example.invalid/hook",
+	})
+	if res.Code != http.StatusForbidden {
+		t.Fatalf("got %d body %s", res.Code, res.Body.String())
+	}
+}
+
+func TestAdminChannelCRUDHidesPlaintextSecret(t *testing.T) {
+	srv := newTestServer(t)
+	adminCookie := login(t, srv, "admin", "admin-pass")
+	created := doJSON(t, srv, adminCookie, "POST", "/api/v1/channels", map[string]any{
+		"name":        "ops-wecom-bot",
+		"type":        "wecom_bot",
+		"webhook_url": "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=secret-token",
+	})
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create got %d body %s", created.Code, created.Body.String())
+	}
+	var ch map[string]any
+	if err := json.Unmarshal(created.Body.Bytes(), &ch); err != nil {
+		t.Fatal(err)
+	}
+	if ch["id"] == "" || ch["secret_suffix"] != "oken" {
+		t.Fatalf("unexpected create body %+v", ch)
+	}
+	raw := created.Body.String()
+	if strings.Contains(raw, "secret-token") || strings.Contains(raw, "webhook_url") {
+		t.Fatalf("plaintext secret leaked: %s", raw)
+	}
+
+	id := ch["id"].(string)
+	got := doJSON(t, srv, adminCookie, "GET", "/api/v1/channels/"+id, nil)
+	if got.Code != http.StatusOK {
+		t.Fatalf("get got %d body %s", got.Code, got.Body.String())
+	}
+	if strings.Contains(got.Body.String(), "secret-token") {
+		t.Fatal("get leaked plaintext secret")
+	}
+
+	listed := doJSON(t, srv, adminCookie, "GET", "/api/v1/channels", nil)
+	if listed.Code != http.StatusOK {
+		t.Fatalf("list got %d", listed.Code)
+	}
+	var page struct {
+		Items    []map[string]any `json:"items"`
+		Page     int              `json:"page"`
+		PageSize int              `json:"page_size"`
+		Total    int64            `json:"total"`
+	}
+	if err := json.Unmarshal(listed.Body.Bytes(), &page); err != nil {
+		t.Fatal(err)
+	}
+	if page.Total != 1 || page.Page != 1 || page.PageSize != 20 || len(page.Items) != 1 {
+		t.Fatalf("unexpected list %+v", page)
+	}
+
+	updated := doJSON(t, srv, adminCookie, "PUT", "/api/v1/channels/"+id, map[string]any{
+		"name": "ops-wecom-bot-2",
+	})
+	if updated.Code != http.StatusOK {
+		t.Fatalf("update got %d body %s", updated.Code, updated.Body.String())
+	}
+
+	var stored []byte
+	if err := srv.DB.QueryRow(context.Background(), `select secret_ciphertext from notification_channels where id = $1`, id).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(stored), "secret-token") {
+		t.Fatal("db stored plaintext secret")
+	}
+
+	del := doJSON(t, srv, adminCookie, "DELETE", "/api/v1/channels/"+id, nil)
+	if del.Code != http.StatusNoContent {
+		t.Fatalf("delete got %d body %s", del.Code, del.Body.String())
+	}
+}
+
+func TestListChannelsOrdersByUpdatedAtDesc(t *testing.T) {
+	srv := newTestServer(t)
+	adminCookie := login(t, srv, "admin", "admin-pass")
+	first := doJSON(t, srv, adminCookie, "POST", "/api/v1/channels", map[string]any{
+		"name": "a", "type": "wecom_bot", "webhook_url": "https://example.invalid/a-token",
+	})
+	second := doJSON(t, srv, adminCookie, "POST", "/api/v1/channels", map[string]any{
+		"name": "b", "type": "feishu_bot", "webhook_url": "https://example.invalid/b-token",
+	})
+	if first.Code != http.StatusCreated || second.Code != http.StatusCreated {
+		t.Fatalf("create %d %d", first.Code, second.Code)
+	}
+	var a, b struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(first.Body.Bytes(), &a)
+	_ = json.Unmarshal(second.Body.Bytes(), &b)
+	if _, err := srv.DB.Exec(context.Background(), `update notification_channels set updated_at = now() - interval '1 minute' where id = $1`, b.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := srv.DB.Exec(context.Background(), `update notification_channels set name = name, updated_at = now() where id = $1`, a.ID); err != nil {
+		t.Fatal(err)
+	}
+	listed := doJSON(t, srv, adminCookie, "GET", "/api/v1/channels", nil)
+	var page struct {
+		Items []map[string]any `json:"items"`
+	}
+	if err := json.Unmarshal(listed.Body.Bytes(), &page); err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Items) < 2 || page.Items[0]["id"] != a.ID {
+		t.Fatalf("channels not ordered by updated_at desc: %+v", page.Items)
+	}
+}
+
+func TestChannelTestReturnsExplicitSuccessOrFailure(t *testing.T) {
+	okHook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.ReadAll(r.Body)
+		_, _ = w.Write([]byte(`{"errcode":0,"errmsg":"ok"}`))
+	}))
+	t.Cleanup(okHook.Close)
+	failHook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"errcode":93000,"errmsg":"invalid webhook"}`))
+	}))
+	t.Cleanup(failHook.Close)
+
+	srv := newTestServer(t)
+	adminCookie := login(t, srv, "admin", "admin-pass")
+
+	okCreated := doJSON(t, srv, adminCookie, "POST", "/api/v1/channels", map[string]any{
+		"name": "ok-bot", "type": "wecom_bot", "webhook_url": okHook.URL,
+	})
+	var okCh struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(okCreated.Body.Bytes(), &okCh)
+	okRes := doJSON(t, srv, adminCookie, "POST", "/api/v1/channels/"+okCh.ID+"/test", map[string]any{})
+	if okRes.Code != http.StatusOK {
+		t.Fatalf("test success status %d body %s", okRes.Code, okRes.Body.String())
+	}
+	var okBody struct {
+		OK    bool   `json:"ok"`
+		Error string `json:"error"`
+	}
+	if err := json.Unmarshal(okRes.Body.Bytes(), &okBody); err != nil {
+		t.Fatal(err)
+	}
+	if !okBody.OK {
+		t.Fatalf("expected explicit success, got %+v body %s", okBody, okRes.Body.String())
+	}
+
+	failCreated := doJSON(t, srv, adminCookie, "POST", "/api/v1/channels", map[string]any{
+		"name": "fail-bot", "type": "wecom_bot", "webhook_url": failHook.URL,
+	})
+	var failCh struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(failCreated.Body.Bytes(), &failCh)
+	failRes := doJSON(t, srv, adminCookie, "POST", "/api/v1/channels/"+failCh.ID+"/test", map[string]any{})
+	if failRes.Code != http.StatusOK && failRes.Code != http.StatusBadGateway {
+		t.Fatalf("test failure status %d body %s", failRes.Code, failRes.Body.String())
+	}
+	var failBody struct {
+		OK    bool   `json:"ok"`
+		Error string `json:"error"`
+	}
+	if err := json.Unmarshal(failRes.Body.Bytes(), &failBody); err != nil {
+		t.Fatal(err)
+	}
+	if failBody.OK || failBody.Error == "" {
+		t.Fatalf("expected explicit failure, got %+v body %s", failBody, failRes.Body.String())
+	}
+}
+
+func TestEscalationPolicyStoresAppAndGroupChannels(t *testing.T) {
+	srv := newTestServer(t)
+	adminCookie := login(t, srv, "admin", "admin-pass")
+	app := doJSON(t, srv, adminCookie, "POST", "/api/v1/channels", map[string]any{
+		"name": "wecom-app", "type": "wecom_app",
+		"corp_id": "corp", "agent_id": "1000001", "secret": "app-secret-xxxx",
+		"token": "cb-token", "encoding_aes_key": "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG",
+	})
+	bot := doJSON(t, srv, adminCookie, "POST", "/api/v1/channels", map[string]any{
+		"name": "wecom-bot", "type": "wecom_bot", "webhook_url": "https://example.invalid/hook-token",
+	})
+	if app.Code != http.StatusCreated || bot.Code != http.StatusCreated {
+		t.Fatalf("channels %d %s / %d %s", app.Code, app.Body.String(), bot.Code, bot.Body.String())
+	}
+	var appCh, botCh struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(app.Body.Bytes(), &appCh)
+	_ = json.Unmarshal(bot.Body.Bytes(), &botCh)
+
+	userRes := doJSON(t, srv, adminCookie, "POST", "/api/v1/users", map[string]any{
+		"username": "alice", "password": "alice-pass", "display_name": "Alice", "role": "member",
+	})
+	var user struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(userRes.Body.Bytes(), &user)
+
+	created := doJSON(t, srv, adminCookie, "POST", "/api/v1/escalation-policies", map[string]any{
+		"name":             "with-channels",
+		"app_channel_id":   appCh.ID,
+		"group_channel_id": botCh.ID,
+		"steps": []map[string]any{
+			{"step_order": 1, "wait_seconds": 300, "target_type": "user", "target_id": user.ID},
+		},
+	})
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create policy got %d body %s", created.Code, created.Body.String())
+	}
+	var policy map[string]any
+	if err := json.Unmarshal(created.Body.Bytes(), &policy); err != nil {
+		t.Fatal(err)
+	}
+	if policy["app_channel_id"] != appCh.ID || policy["group_channel_id"] != botCh.ID {
+		t.Fatalf("policy channels %+v", policy)
+	}
+}

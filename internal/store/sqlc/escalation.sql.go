@@ -52,7 +52,7 @@ func (q *Queries) CountServicesByPolicy(ctx context.Context, escalationPolicyID 
 const createEscalationPolicy = `-- name: CreateEscalationPolicy :one
 insert into escalation_policies (name, ack_timeout_seconds, ack_escalate_seconds, loop_last_level)
 values ($1, $2, $3, $4)
-returning id, name, ack_timeout_seconds, ack_escalate_seconds, loop_last_level, created_at, updated_at, builtin
+returning id, name, ack_timeout_seconds, ack_escalate_seconds, loop_last_level, created_at, updated_at, builtin, app_channel_id, group_channel_id
 `
 
 type CreateEscalationPolicyParams struct {
@@ -79,6 +79,8 @@ func (q *Queries) CreateEscalationPolicy(ctx context.Context, arg CreateEscalati
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.Builtin,
+		&i.AppChannelID,
+		&i.GroupChannelID,
 	)
 	return i, err
 }
@@ -136,7 +138,7 @@ func (q *Queries) DeleteEscalationSteps(ctx context.Context, policyID pgtype.UUI
 }
 
 const getBuiltinEscalationPolicy = `-- name: GetBuiltinEscalationPolicy :one
-select id, name, ack_timeout_seconds, ack_escalate_seconds, loop_last_level, created_at, updated_at, builtin from escalation_policies where builtin = true
+select id, name, ack_timeout_seconds, ack_escalate_seconds, loop_last_level, created_at, updated_at, builtin, app_channel_id, group_channel_id from escalation_policies where builtin = true
 `
 
 func (q *Queries) GetBuiltinEscalationPolicy(ctx context.Context) (EscalationPolicy, error) {
@@ -151,12 +153,14 @@ func (q *Queries) GetBuiltinEscalationPolicy(ctx context.Context) (EscalationPol
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.Builtin,
+		&i.AppChannelID,
+		&i.GroupChannelID,
 	)
 	return i, err
 }
 
 const getEscalationPolicy = `-- name: GetEscalationPolicy :one
-select id, name, ack_timeout_seconds, ack_escalate_seconds, loop_last_level, created_at, updated_at, builtin from escalation_policies where id = $1
+select id, name, ack_timeout_seconds, ack_escalate_seconds, loop_last_level, created_at, updated_at, builtin, app_channel_id, group_channel_id from escalation_policies where id = $1
 `
 
 func (q *Queries) GetEscalationPolicy(ctx context.Context, id pgtype.UUID) (EscalationPolicy, error) {
@@ -171,12 +175,14 @@ func (q *Queries) GetEscalationPolicy(ctx context.Context, id pgtype.UUID) (Esca
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.Builtin,
+		&i.AppChannelID,
+		&i.GroupChannelID,
 	)
 	return i, err
 }
 
 const getEscalationPolicyByName = `-- name: GetEscalationPolicyByName :one
-select id, name, ack_timeout_seconds, ack_escalate_seconds, loop_last_level, created_at, updated_at, builtin from escalation_policies where name = $1
+select id, name, ack_timeout_seconds, ack_escalate_seconds, loop_last_level, created_at, updated_at, builtin, app_channel_id, group_channel_id from escalation_policies where name = $1
 `
 
 func (q *Queries) GetEscalationPolicyByName(ctx context.Context, name string) (EscalationPolicy, error) {
@@ -191,12 +197,14 @@ func (q *Queries) GetEscalationPolicyByName(ctx context.Context, name string) (E
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.Builtin,
+		&i.AppChannelID,
+		&i.GroupChannelID,
 	)
 	return i, err
 }
 
 const listEscalationPolicies = `-- name: ListEscalationPolicies :many
-select id, name, ack_timeout_seconds, ack_escalate_seconds, loop_last_level, created_at, updated_at, builtin from escalation_policies order by updated_at desc, id desc
+select id, name, ack_timeout_seconds, ack_escalate_seconds, loop_last_level, created_at, updated_at, builtin, app_channel_id, group_channel_id from escalation_policies order by updated_at desc, id desc
 limit $1 offset $2
 `
 
@@ -223,6 +231,8 @@ func (q *Queries) ListEscalationPolicies(ctx context.Context, arg ListEscalation
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.Builtin,
+			&i.AppChannelID,
+			&i.GroupChannelID,
 		); err != nil {
 			return nil, err
 		}
@@ -270,7 +280,7 @@ update escalation_policies
 set builtin = true,
     updated_at = now()
 where id = $1
-returning id, name, ack_timeout_seconds, ack_escalate_seconds, loop_last_level, created_at, updated_at, builtin
+returning id, name, ack_timeout_seconds, ack_escalate_seconds, loop_last_level, created_at, updated_at, builtin, app_channel_id, group_channel_id
 `
 
 func (q *Queries) MarkEscalationPolicyBuiltin(ctx context.Context, id pgtype.UUID) (EscalationPolicy, error) {
@@ -285,6 +295,8 @@ func (q *Queries) MarkEscalationPolicyBuiltin(ctx context.Context, id pgtype.UUI
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.Builtin,
+		&i.AppChannelID,
+		&i.GroupChannelID,
 	)
 	return i, err
 }
@@ -297,7 +309,7 @@ set name = $2,
     loop_last_level = $5,
     updated_at = now()
 where id = $1
-returning id, name, ack_timeout_seconds, ack_escalate_seconds, loop_last_level, created_at, updated_at, builtin
+returning id, name, ack_timeout_seconds, ack_escalate_seconds, loop_last_level, created_at, updated_at, builtin, app_channel_id, group_channel_id
 `
 
 type UpdateEscalationPolicyParams struct {
@@ -326,6 +338,41 @@ func (q *Queries) UpdateEscalationPolicy(ctx context.Context, arg UpdateEscalati
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.Builtin,
+		&i.AppChannelID,
+		&i.GroupChannelID,
+	)
+	return i, err
+}
+
+const updateEscalationPolicyChannels = `-- name: UpdateEscalationPolicyChannels :one
+update escalation_policies
+set app_channel_id = $2,
+    group_channel_id = $3,
+    updated_at = now()
+where id = $1
+returning id, name, ack_timeout_seconds, ack_escalate_seconds, loop_last_level, created_at, updated_at, builtin, app_channel_id, group_channel_id
+`
+
+type UpdateEscalationPolicyChannelsParams struct {
+	ID             pgtype.UUID
+	AppChannelID   pgtype.UUID
+	GroupChannelID pgtype.UUID
+}
+
+func (q *Queries) UpdateEscalationPolicyChannels(ctx context.Context, arg UpdateEscalationPolicyChannelsParams) (EscalationPolicy, error) {
+	row := q.db.QueryRow(ctx, updateEscalationPolicyChannels, arg.ID, arg.AppChannelID, arg.GroupChannelID)
+	var i EscalationPolicy
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.AckTimeoutSeconds,
+		&i.AckEscalateSeconds,
+		&i.LoopLastLevel,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.Builtin,
+		&i.AppChannelID,
+		&i.GroupChannelID,
 	)
 	return i, err
 }

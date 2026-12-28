@@ -292,6 +292,15 @@ func (s *Server) handleIncidentAction(w http.ResponseWriter, r *http.Request, ac
 		writeError(w, http.StatusBadRequest, "invalid_json")
 		return
 	}
+	s.applyIncidentAction(w, r, formatUUID(id), actionType, "ui", user, req)
+}
+
+func (s *Server) applyIncidentAction(w http.ResponseWriter, r *http.Request, incidentID, actionType, source string, user sqlc.User, req incidentActionRequest) {
+	id, err := parseUUID(incidentID)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_id")
+		return
+	}
 	if req.Version <= 0 {
 		writeError(w, http.StatusBadRequest, "invalid_version")
 		return
@@ -378,7 +387,7 @@ func (s *Server) handleIncidentAction(w http.ResponseWriter, r *http.Request, ac
 	if actionType == "reassign" {
 		detail["assignee_id"] = next.AssigneeID
 	}
-	if err := writeIncidentEvent(r, q, updated.ID, user.ID, actionType, detail); err != nil {
+	if err := writeIncidentEventFrom(r, q, updated.ID, user.ID, source, actionType, detail); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error")
 		return
 	}
@@ -409,6 +418,9 @@ func (s *Server) handleIncidentAction(w http.ResponseWriter, r *http.Request, ac
 			writeError(w, http.StatusInternalServerError, "internal_error")
 			return
 		}
+	}
+	if s.sender != nil {
+		_ = s.sender.SyncIncident(r.Context(), formatUUID(updated.ID))
 	}
 	writeJSON(w, http.StatusOK, incidentDetail(updated))
 }
@@ -591,10 +603,14 @@ func lockedUpdateFrom(row sqlc.Incident, next incident.Incident, now time.Time) 
 }
 
 func writeIncidentEvent(r *http.Request, q *sqlc.Queries, incidentID, actorID pgtype.UUID, action string, detail map[string]any) error {
+	return writeIncidentEventFrom(r, q, incidentID, actorID, "ui", action, detail)
+}
+
+func writeIncidentEventFrom(r *http.Request, q *sqlc.Queries, incidentID, actorID pgtype.UUID, source, action string, detail map[string]any) error {
 	_, err := q.CreateIncidentEvent(r.Context(), sqlc.CreateIncidentEventParams{
 		IncidentID: incidentID,
 		ActorID:    actorID,
-		Source:     "ui",
+		Source:     source,
 		Action:     action,
 		Detail:     mustJSON(detail),
 	})

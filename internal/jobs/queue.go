@@ -51,7 +51,7 @@ func (q *Queue) ClaimDue(ctx context.Context, limit int) ([]Job, error) {
 		set locked_at = now(), attempts = attempts + 1
 		where id in (
 		  select id from jobs
-		  where locked_at is null and run_at <= now() and kind <> 'notify'
+		  where locked_at is null and run_at <= now()
 		  order by run_at
 		  for update skip locked
 		  limit $1

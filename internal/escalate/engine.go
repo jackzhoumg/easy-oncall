@@ -25,13 +25,22 @@ const (
 
 var defaultEngine *Engine
 
-var errLeaveNotifyJob = errors.New("leave notify job")
+type Notifier interface {
+	HandleNotify(ctx context.Context, payload json.RawMessage, attempts int) error
+	RetryDelay(attempts int) time.Duration
+	SyncIncident(ctx context.Context, incidentID string) error
+}
 
 type Engine struct {
-	db      *store.DB
-	queries *sqlc.Queries
-	queue   *jobs.Queue
-	now     func() time.Time
+	db       *store.DB
+	queries  *sqlc.Queries
+	queue    *jobs.Queue
+	now      func() time.Time
+	notifier Notifier
+}
+
+func (e *Engine) SetNotifier(n Notifier) {
+	e.notifier = n
 }
 
 type jobPayload struct {
@@ -241,17 +250,13 @@ func (e *Engine) DrainOnce(ctx context.Context, limit int) (int, error) {
 	}
 	for i, job := range claimed {
 		if err := e.HandleJob(ctx, job); err != nil {
-			if errors.Is(err, errLeaveNotifyJob) {
-				_ = e.queue.Unlock(ctx, job.ID)
-				continue
+			delay := retryDelay
+			if job.Kind == "notify" && e.notifier != nil {
+				delay = e.notifier.RetryDelay(job.Attempts)
 			}
-			if err := e.queue.Fail(ctx, job.ID, err.Error(), e.now().Add(retryDelay)); err != nil {
+			if err := e.queue.Fail(ctx, job.ID, err.Error(), e.now().Add(delay)); err != nil {
 				_ = e.queue.Unlock(ctx, job.ID)
 			}
-			continue
-		}
-		if job.Kind == "notify" {
-			_ = e.queue.Unlock(ctx, job.ID)
 			continue
 		}
 		if err := e.queue.Complete(ctx, job.ID); err != nil {
@@ -260,6 +265,13 @@ func (e *Engine) DrainOnce(ctx context.Context, limit int) (int, error) {
 		}
 	}
 	return len(claimed), nil
+}
+
+func (e *Engine) syncIncident(ctx context.Context, incidentID string) {
+	if e.notifier == nil || incidentID == "" {
+		return
+	}
+	_ = e.notifier.SyncIncident(ctx, incidentID)
 }
 
 func (e *Engine) unlockClaimed(ctx context.Context, claimed []jobs.Job) {
@@ -299,13 +311,20 @@ func (e *Engine) HandleJob(ctx context.Context, job jobs.Job) error {
 	case "escalate":
 		return e.handleEscalate(ctx, payload)
 	case "snooze":
-		return e.handleSnooze(ctx, job, payload)
+		if err := e.handleSnooze(ctx, job, payload); err != nil {
+			return err
+		}
+		e.syncIncident(ctx, payload.IncidentID)
+		return nil
 	case "ack_timeout":
 		return e.handleAckTimeout(ctx, payload)
 	case "ack_escalate":
 		return e.handleAckEscalate(ctx, payload)
 	case "notify":
-		return errLeaveNotifyJob
+		if e.notifier == nil {
+			return nil
+		}
+		return e.notifier.HandleNotify(ctx, job.Payload, job.Attempts)
 	default:
 		return fmt.Errorf("unknown job kind %s", job.Kind)
 	}
