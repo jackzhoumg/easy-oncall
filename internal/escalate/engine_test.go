@@ -295,6 +295,38 @@ func (h *engineHarness) notifiedUsers(id string) []string {
 	return users
 }
 
+func (h *engineHarness) notifiedByReason(id, reason string) []map[string]any {
+	h.t.Helper()
+	var out []map[string]any
+	for _, detail := range h.events(id, "notified") {
+		if got, _ := detail["reason"].(string); got == reason {
+			out = append(out, detail)
+		}
+	}
+	return out
+}
+
+func (h *engineHarness) upsertJob(kind, uniqueKey string, payload map[string]any, runAt time.Time) {
+	h.t.Helper()
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	if _, err := h.db.Exec(context.Background(), `
+		insert into jobs (kind, payload, run_at, unique_key)
+		values ($1, $2, $3, $4)
+		on conflict (unique_key) do update
+		set kind = excluded.kind,
+		    payload = excluded.payload,
+		    run_at = excluded.run_at,
+		    locked_at = null,
+		    attempts = 0,
+		    last_error = null
+	`, kind, raw, runAt.UTC(), uniqueKey); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
 func TestNotifyStepRecordsTimelineWithoutCredentials(t *testing.T) {
 	h := newEngine(t)
 	id := h.createIncident("Triggered")
@@ -1220,5 +1252,143 @@ func TestAckTimeoutRecoveryRunsImmediatelyWhenPastDue(t *testing.T) {
 	}
 	if timeoutJobs[0].RunAt.After(h.now.Add(2 * time.Second)) {
 		t.Fatalf("ack_timeout run_at = %s, want immediate (<= now %s)", timeoutJobs[0].RunAt, h.now)
+	}
+}
+
+func TestSnoozeExpiryRetryAfterSuccessDoesNotRenotify(t *testing.T) {
+	h := newEngine(t)
+	id := h.createIncident("Triggered")
+	if err := h.Start(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.db.Exec(context.Background(), `
+		update incidents
+		set status = 'Snoozed', assignee_id = $2, snoozed_until = $3, version = version + 1
+		where id = $1`, id, h.userA, h.now.Add(-time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.queue.Enqueue(context.Background(), "snooze", "snooze:"+id, map[string]any{"incident_id": id}, h.now.Add(-time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	claimed, err := h.queue.ClaimDue(context.Background(), 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var snoozeJob jobs.Job
+	for _, job := range claimed {
+		if job.Kind == "snooze" {
+			snoozeJob = job
+		}
+	}
+	if snoozeJob.Kind != "snooze" {
+		t.Fatalf("claimed = %+v, want snooze job", claimed)
+	}
+	if err := h.HandleJob(context.Background(), snoozeJob); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(h.notifiedByReason(id, "snooze_expired")); got != 1 {
+		t.Fatalf("snooze_expired notified events = %d, want 1 after first run", got)
+	}
+	if got := len(h.events(id, "escalation_started")); got != 2 {
+		t.Fatalf("escalation_started events = %d, want 2 after snooze expiry MaybeStart", got)
+	}
+
+	if err := h.HandleJob(context.Background(), snoozeJob); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(h.notifiedByReason(id, "snooze_expired")); got != 1 {
+		t.Fatalf("snooze_expired notified events = %d, want 1 after at-least-once retry", got)
+	}
+	if got := len(h.events(id, "escalation_started")); got != 2 {
+		t.Fatalf("escalation_started events = %d, want 2 after retry", got)
+	}
+
+	if _, err := h.db.Exec(context.Background(), `
+		update incidents
+		set status = 'Snoozed', assignee_id = $2, snoozed_until = $3, version = version + 1
+		where id = $1`, id, h.userA, h.now.Add(-time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.queries.CreateIncidentEvent(context.Background(), sqlc.CreateIncidentEventParams{
+		IncidentID: h.incident(id).ID,
+		Source:     "ui",
+		Action:     "snooze",
+		Detail:     []byte(`{}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.queue.Enqueue(context.Background(), "snooze", "snooze:"+id+":again", map[string]any{"incident_id": id}, h.now.Add(-time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Drain(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(h.notifiedByReason(id, "snooze_expired")); got != 2 {
+		t.Fatalf("snooze_expired notified events = %d, want 2 after genuine re-snooze expiry", got)
+	}
+}
+
+func TestSnoozeRescheduleSurvivesCompleteAfterExpiry(t *testing.T) {
+	h := newEngine(t)
+	id := h.createIncident("Triggered")
+	if err := h.Start(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.db.Exec(context.Background(), `
+		update incidents
+		set status = 'Snoozed', assignee_id = $2, snoozed_until = $3, version = version + 1
+		where id = $1`, id, h.userA, h.now.Add(-time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	h.upsertJob("snooze", "snooze:"+id, map[string]any{"incident_id": id}, h.now.Add(-time.Second))
+	claimed, err := h.queue.ClaimDue(context.Background(), 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var snoozeJob jobs.Job
+	for _, job := range claimed {
+		if job.Kind == "snooze" {
+			snoozeJob = job
+		}
+	}
+	if snoozeJob.Kind != "snooze" {
+		t.Fatalf("claimed = %+v, want snooze job", claimed)
+	}
+	if err := h.HandleJob(context.Background(), snoozeJob); err != nil {
+		t.Fatal(err)
+	}
+	if h.incident(id).Status != "Triggered" {
+		t.Fatalf("status = %s, want Triggered after snooze expiry", h.incident(id).Status)
+	}
+
+	rescheduleAt := h.now.Add(15 * time.Minute)
+	if _, err := h.db.Exec(context.Background(), `
+		update incidents
+		set status = 'Snoozed', assignee_id = $2, snoozed_until = $3, version = version + 1
+		where id = $1`, id, h.userA, rescheduleAt); err != nil {
+		t.Fatal(err)
+	}
+	h.upsertJob("snooze", "snooze:"+id, map[string]any{"incident_id": id}, rescheduleAt)
+	if err := h.queue.Complete(context.Background(), snoozeJob.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	var remaining int
+	if err := h.db.QueryRow(context.Background(), `
+		select count(*) from jobs where unique_key = $1
+	`, "snooze:"+id).Scan(&remaining); err != nil {
+		t.Fatal(err)
+	}
+	if remaining != 1 {
+		t.Fatalf("snooze jobs = %d, want 1 after Complete of rescheduled job", remaining)
+	}
+	var runAt time.Time
+	if err := h.db.QueryRow(context.Background(), `
+		select run_at from jobs where unique_key = $1
+	`, "snooze:"+id).Scan(&runAt); err != nil {
+		t.Fatal(err)
+	}
+	if runAt.UTC().Sub(rescheduleAt).Abs() > time.Second {
+		t.Fatalf("rescheduled run_at = %s, want %s", runAt.UTC(), rescheduleAt)
 	}
 }
