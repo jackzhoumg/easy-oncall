@@ -45,6 +45,10 @@ func LiftExpiredSuppressions(ctx context.Context, db *store.DB) error {
 	return NewProcessor(db).LiftExpiredSuppressions(ctx)
 }
 
+func ApplyActiveSilences(ctx context.Context, db *store.DB) error {
+	return NewProcessor(db).ApplyActiveSilences(ctx)
+}
+
 func (p *Processor) Process(ctx context.Context, alertID string) (string, error) {
 	id, err := parseUUID(alertID)
 	if err != nil {
@@ -307,7 +311,7 @@ func (p *Processor) suppress(ctx context.Context, q *sqlc.Queries, alert sqlc.Al
 		}); err != nil {
 			return pgtype.UUID{}, err
 		}
-		if _, err := q.SuppressIncident(ctx, sqlc.SuppressIncidentParams{
+		if _, err := q.TouchIncidentOccurrence(ctx, sqlc.TouchIncidentOccurrenceParams{
 			ID:        inc.ID,
 			Title:     alert.Title,
 			Severity:  alert.Severity,
@@ -315,7 +319,13 @@ func (p *Processor) suppress(ctx context.Context, q *sqlc.Queries, alert sqlc.Al
 		}); err != nil {
 			return pgtype.UUID{}, err
 		}
-		return inc.ID, p.writeEvent(ctx, q, inc.ID, "suppressed", alert.ID)
+		if err := p.writeEvent(ctx, q, inc.ID, "silence_hit", alert.ID); err != nil {
+			return pgtype.UUID{}, err
+		}
+		if err := p.maybeSuppressIncident(ctx, q, inc, alert, now); err != nil {
+			return pgtype.UUID{}, err
+		}
+		return inc.ID, nil
 	}
 	return p.createIncident(ctx, q, alert, alertName, "Suppressed", alert.Fingerprint, alert.Title, now, "suppressed")
 }
@@ -336,18 +346,138 @@ func (p *Processor) attach(ctx context.Context, q *sqlc.Queries, inc sqlc.Incide
 		return pgtype.UUID{}, err
 	}
 	if inc.Status == "Suppressed" {
-		if _, err := q.LiftSuppressedIncident(ctx, sqlc.LiftSuppressedIncidentParams{
-			ID:        inc.ID,
-			UpdatedAt: pgtype.Timestamptz{Time: now, Valid: true},
-		}); err != nil {
-			if !errors.Is(err, pgx.ErrNoRows) {
+		silenced, err := p.anyFiringAlertSilenced(ctx, q, inc.ID, now)
+		if err != nil {
+			return pgtype.UUID{}, err
+		}
+		if !silenced {
+			if _, err := q.LiftSuppressedIncident(ctx, sqlc.LiftSuppressedIncidentParams{
+				ID:        inc.ID,
+				UpdatedAt: pgtype.Timestamptz{Time: now, Valid: true},
+			}); err != nil {
+				if !errors.Is(err, pgx.ErrNoRows) {
+					return pgtype.UUID{}, err
+				}
+			} else if err := p.writeEvent(ctx, q, inc.ID, "unsuppressed", alert.ID); err != nil {
 				return pgtype.UUID{}, err
 			}
-		} else if err := p.writeEvent(ctx, q, inc.ID, "unsuppressed", alert.ID); err != nil {
-			return pgtype.UUID{}, err
 		}
 	}
 	return inc.ID, p.writeEvent(ctx, q, inc.ID, action, alert.ID)
+}
+
+func (p *Processor) maybeSuppressIncident(ctx context.Context, q *sqlc.Queries, inc sqlc.Incident, alert sqlc.Alert, now time.Time) error {
+	if inc.Status != "Triggered" {
+		return nil
+	}
+	allSilenced, err := p.allFiringAlertsSilenced(ctx, q, inc.ID, now)
+	if err != nil {
+		return err
+	}
+	if !allSilenced {
+		return nil
+	}
+	if _, err := q.SuppressIncident(ctx, sqlc.SuppressIncidentParams{
+		ID:        inc.ID,
+		Title:     alert.Title,
+		Severity:  alert.Severity,
+		UpdatedAt: pgtype.Timestamptz{Time: now, Valid: true},
+	}); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		return err
+	}
+	return p.writeEvent(ctx, q, inc.ID, "suppressed", alert.ID)
+}
+
+func (p *Processor) allFiringAlertsSilenced(ctx context.Context, q *sqlc.Queries, incidentID pgtype.UUID, now time.Time) (bool, error) {
+	alerts, err := q.ListAlertsByIncident(ctx, incidentID)
+	if err != nil {
+		return false, err
+	}
+	sawFiring := false
+	for _, item := range alerts {
+		if item.Status != "firing" {
+			continue
+		}
+		sawFiring = true
+		silenced, err := p.matchesSilence(ctx, q, item, decodeLabels(item.Labels), now)
+		if err != nil {
+			return false, err
+		}
+		if !silenced {
+			return false, nil
+		}
+	}
+	return sawFiring, nil
+}
+
+func (p *Processor) anyFiringAlertSilenced(ctx context.Context, q *sqlc.Queries, incidentID pgtype.UUID, now time.Time) (bool, error) {
+	alerts, err := q.ListAlertsByIncident(ctx, incidentID)
+	if err != nil {
+		return false, err
+	}
+	for _, item := range alerts {
+		if item.Status != "firing" {
+			continue
+		}
+		silenced, err := p.matchesSilence(ctx, q, item, decodeLabels(item.Labels), now)
+		if err != nil {
+			return false, err
+		}
+		if silenced {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (p *Processor) ApplyActiveSilences(ctx context.Context) error {
+	now := p.now()
+	tx, err := p.db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	q := p.queries.WithTx(tx)
+
+	incidents, err := q.ListOpenIncidents(ctx)
+	if err != nil {
+		return err
+	}
+	for _, inc := range incidents {
+		alerts, err := q.ListAlertsByIncident(ctx, inc.ID)
+		if err != nil {
+			return err
+		}
+		var hit sqlc.Alert
+		matched := false
+		for _, item := range alerts {
+			if item.Status != "firing" {
+				continue
+			}
+			silenced, err := p.matchesSilence(ctx, q, item, decodeLabels(item.Labels), now)
+			if err != nil {
+				return err
+			}
+			if silenced {
+				hit = item
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			continue
+		}
+		if err := p.writeEvent(ctx, q, inc.ID, "silence_hit", hit.ID); err != nil {
+			return err
+		}
+		if err := p.maybeSuppressIncident(ctx, q, inc, hit, now); err != nil {
+			return err
+		}
+	}
+	return tx.Commit(ctx)
 }
 
 func (p *Processor) joinStorm(ctx context.Context, q *sqlc.Queries, alert sqlc.Alert, alertName string, now time.Time) (pgtype.UUID, error) {

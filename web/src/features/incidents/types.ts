@@ -16,6 +16,9 @@ export type Incident = {
   version?: number;
   created_at?: string;
   updated_at?: string;
+  monitor_recovered?: boolean;
+  unclaimed?: boolean;
+  no_notify_target?: boolean;
 };
 
 export type IncidentEvent = {
@@ -83,6 +86,18 @@ export function incidentVersion(incident: Pick<Incident, "version">) {
 
 export function canAck(status: string) {
   return status === "Triggered";
+}
+
+export function canUnack(status: string) {
+  return status === "Acknowledged";
+}
+
+export function incidentAttentionLabels(incident: Pick<Incident, "status" | "monitor_recovered" | "unclaimed" | "no_notify_target">) {
+  const labels: string[] = [];
+  if (incident.status === "Triggered" && incident.unclaimed) labels.push("无人认领");
+  if (incident.no_notify_target) labels.push("无人可通知");
+  if (incident.monitor_recovered && incident.status !== "Resolved") labels.push("监控已恢复");
+  return labels;
 }
 
 export function canSnooze(status: string) {

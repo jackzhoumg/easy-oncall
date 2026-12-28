@@ -66,6 +66,35 @@ test("resolves incident from the row without opening drawer", async () => {
   expect(screen.queryByRole("dialog", { name: "故障详情" })).not.toBeInTheDocument();
 });
 
+test("unacks an acknowledged incident from the row", async () => {
+  renderWithQuery(
+    <IncidentList items={[{ id: "inc-1", title: "HighError", status: "Acknowledged", severity: "P1", version: 2 }]} />,
+  );
+  await userEvent.click(screen.getByRole("button", { name: "取消认领" }));
+  expect(fetchMock).toHaveBeenCalledWith("/api/v1/incidents/inc-1/unack", expect.anything());
+});
+
+test("shows unclaimed, no-notify, and monitor recovered labels", () => {
+  renderWithQuery(
+    <IncidentList
+      items={[
+        {
+          id: "inc-1",
+          title: "HighError",
+          status: "Triggered",
+          severity: "P1",
+          unclaimed: true,
+          no_notify_target: true,
+          monitor_recovered: true,
+        },
+      ]}
+    />,
+  );
+  expect(screen.getByText("无人认领")).toBeInTheDocument();
+  expect(screen.getByText("无人可通知")).toBeInTheDocument();
+  expect(screen.getByText("监控已恢复")).toBeInTheDocument();
+});
+
 test("shows occurrence count for aggregated incidents", () => {
   renderWithQuery(
     <IncidentList

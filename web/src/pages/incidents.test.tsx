@@ -240,7 +240,7 @@ test("explains service list failure and retry on the incidents page", async () =
   expect(screen.getByRole("button", { name: "认领" })).toBeInTheDocument();
 
   await userEvent.click(screen.getByRole("button", { name: "重试" }));
-  expect(await screen.findByRole("option", { name: "checkout" })).toBeInTheDocument();
+  expect((await screen.findAllByRole("option", { name: "checkout" })).length).toBeGreaterThan(0);
   expect(screen.queryByText("服务列表加载失败")).not.toBeInTheDocument();
 });
 
@@ -556,4 +556,114 @@ test("keeps A on the open off-list drawer incident after the list changes", asyn
   });
   expect(fetchMock).not.toHaveBeenCalledWith("/api/v1/incidents/inc-visible-p2/ack", expect.anything());
   expect(fetchMock).not.toHaveBeenCalledWith("/api/v1/incidents/inc-visible-p1/ack", expect.anything());
+});
+
+test("creates a manual incident from the incidents page", async () => {
+  const user = userEvent.setup();
+  fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = requestUrl(input);
+    if (url.includes("/api/v1/users") || url.includes("/api/v1/schedules")) {
+      return jsonResponse(200, { items: [], page: 1, page_size: 100, total: 0 });
+    }
+    if (url.includes("/api/v1/services")) {
+      return jsonResponse(200, {
+        items: [{ id: "svc-1", name: "checkout" }],
+        page: 1,
+        page_size: 100,
+        total: 1,
+      });
+    }
+    if (url === "/api/v1/incidents" && init?.method === "POST") {
+      return jsonResponse(201, listIncident("inc-new", "manual outage"));
+    }
+    if (url.includes("/api/v1/incidents")) {
+      return jsonResponse(200, { items: [], page: 1, page_size: 20, total: 0 });
+    }
+    return jsonResponse(404, { error: "not_found" });
+  });
+
+  renderIncidents();
+  await user.type(await screen.findByLabelText("手工创建故障"), "manual outage");
+  await user.selectOptions(screen.getByLabelText("创建服务"), "svc-1");
+  await user.click(screen.getByRole("button", { name: "创建故障" }));
+  await waitFor(() => {
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/v1/incidents",
+      expect.objectContaining({ method: "POST" }),
+    );
+  });
+  const createCall = fetchMock.mock.calls.find(
+    ([input, init]) => requestUrl(input) === "/api/v1/incidents" && init?.method === "POST",
+  );
+  const payload = JSON.parse(String(createCall?.[1]?.body ?? "{}")) as { idempotency_key?: string };
+  expect(payload.idempotency_key).toBeTruthy();
+});
+
+test("refreshes the incident list so a new incident appears without a manual reload", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  let showNew = false;
+  fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+    const url = requestUrl(input);
+    if (url.includes("/api/v1/users") || url.includes("/api/v1/schedules")) {
+      return jsonResponse(200, { items: [], page: 1, page_size: 100, total: 0 });
+    }
+    if (url.includes("/api/v1/services")) {
+      return jsonResponse(200, { items: [], page: 1, page_size: 100, total: 0 });
+    }
+    if (url.includes("/api/v1/incidents")) {
+      const items = showNew ? [listIncident("inc-new", "FreshListAlert")] : [];
+      return jsonResponse(200, { items, page: 1, page_size: 20, total: items.length });
+    }
+    return jsonResponse(404, { error: "not_found" });
+  });
+
+  renderIncidents();
+  expect(await screen.findByText("空列表")).toBeInTheDocument();
+  showNew = true;
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(await screen.findByText("FreshListAlert")).toBeInTheDocument();
+  vi.useRealTimers();
+});
+
+test("reassigns an incident to a schedule from the drawer", async () => {
+  const user = userEvent.setup();
+  fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = requestUrl(input);
+    if (url.includes("/api/v1/users")) {
+      return jsonResponse(200, { items: [{ id: "user-alice", display_name: "Alice", username: "alice", role: "member" }], page: 1, page_size: 100, total: 1 });
+    }
+    if (url.includes("/api/v1/schedules")) {
+      return jsonResponse(200, { items: [{ id: "sch-1", name: "primary" }], page: 1, page_size: 100, total: 1 });
+    }
+    if (url.includes("/api/v1/services")) {
+      return jsonResponse(200, { items: [], page: 1, page_size: 100, total: 0 });
+    }
+    if (url.includes("/reassign") && init?.method === "POST") {
+      return jsonResponse(200, listIncident("inc-1", "HighError", { status: "Acknowledged", version: 2 }));
+    }
+    if (url.includes("/api/v1/incidents/inc-1")) {
+      return jsonResponse(200, {
+        ...listIncident("inc-1", "HighError", { status: "Acknowledged" }),
+        events: [],
+        alerts: [],
+      });
+    }
+    if (url.includes("/api/v1/incidents")) {
+      return jsonResponse(200, {
+        items: [listIncident("inc-1", "HighError", { status: "Acknowledged" })],
+        page: 1,
+        page_size: 20,
+        total: 1,
+      });
+    }
+    return jsonResponse(404, { error: "not_found" });
+  });
+
+  renderIncidents("/incidents?incident=inc-1");
+  const drawer = await screen.findByRole("dialog", { name: "故障详情" });
+  await user.selectOptions(await within(drawer).findByLabelText("转交给排班"), "sch-1");
+  await user.click(within(drawer).getByRole("button", { name: "转交给排班" }));
+  await waitFor(() => {
+    expect(fetchMock).toHaveBeenCalledWith("/api/v1/incidents/inc-1/reassign", expect.anything());
+  });
 });

@@ -34,6 +34,8 @@ type incidentResponse struct {
 	Version          int32  `json:"version"`
 	CreatedAt        string `json:"created_at"`
 	UpdatedAt        string `json:"updated_at"`
+	Unclaimed        bool   `json:"unclaimed"`
+	NoNotifyTarget   bool   `json:"no_notify_target"`
 }
 
 type incidentEventResponse struct {
@@ -60,9 +62,10 @@ type incidentDetailResponse struct {
 }
 
 type createIncidentRequest struct {
-	ServiceID string `json:"service_id"`
-	Title     string `json:"title"`
-	Severity  string `json:"severity"`
+	ServiceID      string `json:"service_id"`
+	Title          string `json:"title"`
+	Severity       string `json:"severity"`
+	IdempotencyKey string `json:"idempotency_key"`
 }
 
 type incidentActionRequest struct {
@@ -139,7 +142,9 @@ func (s *Server) handleListIncidents(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]incidentResponse, 0, len(rows))
 	for _, row := range rows {
-		out = append(out, incidentDetail(row))
+		item := incidentDetail(row)
+		s.attachIncidentFlags(r, row, &item)
+		out = append(out, item)
 	}
 	writeList(w, out, page, total)
 }
@@ -169,11 +174,35 @@ func (s *Server) handleGetIncident(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal_error")
 		return
 	}
+	detail := incidentDetail(row)
+	s.attachIncidentFlagsFromEvents(row, events, &detail)
 	writeJSON(w, http.StatusOK, incidentDetailResponse{
-		incidentResponse: incidentDetail(row),
+		incidentResponse: detail,
 		Events:           incidentEventsDetail(events),
 		Alerts:           incidentAlertsDetail(alerts),
 	})
+}
+
+func (s *Server) attachIncidentFlags(r *http.Request, row sqlc.Incident, resp *incidentResponse) {
+	events, err := s.queries.ListIncidentEvents(r.Context(), row.ID)
+	if err != nil {
+		return
+	}
+	s.attachIncidentFlagsFromEvents(row, events, resp)
+}
+
+func (s *Server) attachIncidentFlagsFromEvents(row sqlc.Incident, events []sqlc.IncidentEvent, resp *incidentResponse) {
+	if row.Status != "Triggered" {
+		return
+	}
+	for _, event := range events {
+		if event.Action == "escalation_exhausted" {
+			resp.Unclaimed = true
+		}
+		if event.Action == "no_notify_target" {
+			resp.NoNotifyTarget = true
+		}
+	}
 }
 
 func (s *Server) handleCreateIncident(w http.ResponseWriter, r *http.Request) {
@@ -210,10 +239,30 @@ func (s *Server) handleCreateIncident(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	idempotencyKey := strings.TrimSpace(req.IdempotencyKey)
+	if idempotencyKey == "" {
+		idempotencyKey = strings.TrimSpace(r.Header.Get("Idempotency-Key"))
+	}
+	if idempotencyKey != "" {
+		existing, err := s.queries.GetIncidentByFingerprint(r.Context(), "manual-idem-"+idempotencyKey)
+		if err == nil {
+			_ = s.escalate.MaybeStart(r.Context(), formatUUID(existing.ID))
+			writeJSON(w, http.StatusOK, incidentDetail(existing))
+			return
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			writeError(w, http.StatusInternalServerError, "internal_error")
+			return
+		}
+	}
+
 	fingerprint, err := manualFingerprint()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error")
 		return
+	}
+	if idempotencyKey != "" {
+		fingerprint = "manual-idem-" + idempotencyKey
 	}
 	now := time.Now().UTC()
 	ts := pgtype.Timestamptz{Time: now, Valid: true}
@@ -225,6 +274,23 @@ func (s *Server) handleCreateIncident(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback(r.Context())
 	q := s.queries.WithTx(tx)
+
+	if idempotencyKey != "" {
+		existing, err := q.GetIncidentByFingerprint(r.Context(), fingerprint)
+		if err == nil {
+			if err := tx.Commit(r.Context()); err != nil {
+				writeError(w, http.StatusInternalServerError, "internal_error")
+				return
+			}
+			_ = s.escalate.MaybeStart(r.Context(), formatUUID(existing.ID))
+			writeJSON(w, http.StatusOK, incidentDetail(existing))
+			return
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			writeError(w, http.StatusInternalServerError, "internal_error")
+			return
+		}
+	}
 
 	row, err := q.CreateIncident(r.Context(), sqlc.CreateIncidentParams{
 		ServiceID:       serviceID,
@@ -253,10 +319,7 @@ func (s *Server) handleCreateIncident(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal_error")
 		return
 	}
-	if err := s.escalate.MaybeStart(r.Context(), formatUUID(row.ID)); err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error")
-		return
-	}
+	_ = s.escalate.MaybeStart(r.Context(), formatUUID(row.ID))
 	writeJSON(w, http.StatusCreated, incidentDetail(row))
 }
 

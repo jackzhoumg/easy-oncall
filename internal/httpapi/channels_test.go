@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackzhoumg/easy-oncall/internal/crypto"
 	"github.com/jackzhoumg/easy-oncall/internal/notify"
 )
 
@@ -401,8 +402,8 @@ func TestFeishuAppUpdateRequiresVerificationToken(t *testing.T) {
 	updated := doJSON(t, srv, adminCookie, "PUT", "/api/v1/channels/"+ch.ID, map[string]any{
 		"app_id": "cli_xxx", "app_secret": "rotated-secret-xxxx",
 	})
-	if updated.Code != http.StatusBadRequest {
-		t.Fatalf("feishu_app update without verification_token got %d body %s", updated.Code, updated.Body.String())
+	if updated.Code != http.StatusOK {
+		t.Fatalf("feishu_app partial update should keep existing verification_token, got %d body %s", updated.Code, updated.Body.String())
 	}
 }
 
@@ -451,5 +452,68 @@ func TestEscalationPolicyStoresAppAndGroupChannels(t *testing.T) {
 	}
 	if policy["app_channel_id"] != appCh.ID || policy["group_channel_id"] != botCh.ID {
 		t.Fatalf("policy channels %+v", policy)
+	}
+}
+
+func TestWeComAppCreateRequiresTokenAndEncodingAESKey(t *testing.T) {
+	srv := newTestServer(t)
+	adminCookie := login(t, srv, "admin", "admin-pass")
+	created := doJSON(t, srv, adminCookie, "POST", "/api/v1/channels", map[string]any{
+		"name": "wecom-app", "type": "wecom_app",
+		"corp_id": "corp", "agent_id": "1000001", "secret": "app-secret-xxxx",
+	})
+	if created.Code != http.StatusBadRequest {
+		t.Fatalf("wecom_app create without token/encoding_aes_key got %d body %s", created.Code, created.Body.String())
+	}
+}
+
+func TestChannelSecretUpdateMergesCallbackKeys(t *testing.T) {
+	srv := newTestServer(t)
+	adminCookie := login(t, srv, "admin", "admin-pass")
+	created := doJSON(t, srv, adminCookie, "POST", "/api/v1/channels", map[string]any{
+		"name": "wecom-app", "type": "wecom_app",
+		"corp_id": "corp", "agent_id": "1000001", "secret": "app-secret-xxxx",
+		"token": "cb-token", "encoding_aes_key": "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG",
+	})
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create got %d body %s", created.Code, created.Body.String())
+	}
+	var ch struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(created.Body.Bytes(), &ch); err != nil {
+		t.Fatal(err)
+	}
+
+	updated := doJSON(t, srv, adminCookie, "PUT", "/api/v1/channels/"+ch.ID, map[string]any{
+		"secret": "rotated-secret-xxxx",
+	})
+	if updated.Code != http.StatusOK {
+		t.Fatalf("partial update got %d body %s", updated.Code, updated.Body.String())
+	}
+
+	var stored []byte
+	if err := srv.DB.QueryRow(context.Background(), `select secret_ciphertext from notification_channels where id = $1`, ch.ID).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	plain, err := crypto.Decrypt([]byte("0123456789abcdef0123456789abcdef"), stored)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var secret map[string]string
+	if err := json.Unmarshal([]byte(plain), &secret); err != nil {
+		t.Fatal(err)
+	}
+	if secret["secret"] != "rotated-secret-xxxx" {
+		t.Fatalf("secret = %q, want rotated", secret["secret"])
+	}
+	if secret["token"] != "cb-token" {
+		t.Fatalf("token dropped on partial update: %+v", secret)
+	}
+	if secret["encoding_aes_key"] != "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG" {
+		t.Fatalf("encoding_aes_key dropped on partial update: %+v", secret)
+	}
+	if secret["corp_id"] != "corp" || secret["agent_id"] != "1000001" {
+		t.Fatalf("corp/agent dropped on partial update: %+v", secret)
 	}
 }

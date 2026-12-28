@@ -228,6 +228,38 @@ func (q *Queries) GetIncident(ctx context.Context, id pgtype.UUID) (Incident, er
 	return i, err
 }
 
+const getIncidentByFingerprint = `-- name: GetIncidentByFingerprint :one
+select id, service_id, fingerprint, alert_name, title, severity, status, assignee_id, acknowledged_at, resolved_at, snoozed_until, monitor_recovered, resolve_reason, occurrence_count, version, created_at, updated_at from incidents
+where fingerprint = $1
+order by created_at desc, id desc
+limit 1
+`
+
+func (q *Queries) GetIncidentByFingerprint(ctx context.Context, fingerprint string) (Incident, error) {
+	row := q.db.QueryRow(ctx, getIncidentByFingerprint, fingerprint)
+	var i Incident
+	err := row.Scan(
+		&i.ID,
+		&i.ServiceID,
+		&i.Fingerprint,
+		&i.AlertName,
+		&i.Title,
+		&i.Severity,
+		&i.Status,
+		&i.AssigneeID,
+		&i.AcknowledgedAt,
+		&i.ResolvedAt,
+		&i.SnoozedUntil,
+		&i.MonitorRecovered,
+		&i.ResolveReason,
+		&i.OccurrenceCount,
+		&i.Version,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const getIncidentIDByAlertID = `-- name: GetIncidentIDByAlertID :one
 select incident_id from incident_alerts where alert_id = $1
 `
@@ -617,6 +649,50 @@ func (q *Queries) ListIncidents(ctx context.Context, arg ListIncidentsParams) ([
 	return items, nil
 }
 
+const listOpenIncidents = `-- name: ListOpenIncidents :many
+select id, service_id, fingerprint, alert_name, title, severity, status, assignee_id, acknowledged_at, resolved_at, snoozed_until, monitor_recovered, resolve_reason, occurrence_count, version, created_at, updated_at from incidents
+where status <> 'Resolved'
+order by created_at, id
+`
+
+func (q *Queries) ListOpenIncidents(ctx context.Context) ([]Incident, error) {
+	rows, err := q.db.Query(ctx, listOpenIncidents)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Incident
+	for rows.Next() {
+		var i Incident
+		if err := rows.Scan(
+			&i.ID,
+			&i.ServiceID,
+			&i.Fingerprint,
+			&i.AlertName,
+			&i.Title,
+			&i.Severity,
+			&i.Status,
+			&i.AssigneeID,
+			&i.AcknowledgedAt,
+			&i.ResolvedAt,
+			&i.SnoozedUntil,
+			&i.MonitorRecovered,
+			&i.ResolveReason,
+			&i.OccurrenceCount,
+			&i.Version,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listSuppressedIncidents = `-- name: ListSuppressedIncidents :many
 select id, service_id, fingerprint, alert_name, title, severity, status, assignee_id, acknowledged_at, resolved_at, snoozed_until, monitor_recovered, resolve_reason, occurrence_count, version, created_at, updated_at from incidents
 where status = 'Suppressed'
@@ -722,6 +798,9 @@ func (q *Queries) MarkIncidentMonitorRecovered(ctx context.Context, arg MarkInci
 const reopenIncident = `-- name: ReopenIncident :one
 update incidents
 set status = 'Triggered',
+    assignee_id = null,
+    acknowledged_at = null,
+    snoozed_until = null,
     resolved_at = null,
     resolve_reason = null,
     monitor_recovered = false,
@@ -774,12 +853,12 @@ func (q *Queries) ReopenIncident(ctx context.Context, arg ReopenIncidentParams) 
 const suppressIncident = `-- name: SuppressIncident :one
 update incidents
 set status = 'Suppressed',
-    occurrence_count = occurrence_count + 1,
     title = $2,
     severity = $3,
     updated_at = $4,
     version = version + 1
 where id = $1
+  and status = 'Triggered'
 returning id, service_id, fingerprint, alert_name, title, severity, status, assignee_id, acknowledged_at, resolved_at, snoozed_until, monitor_recovered, resolve_reason, occurrence_count, version, created_at, updated_at
 `
 

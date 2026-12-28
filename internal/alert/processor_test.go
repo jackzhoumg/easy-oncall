@@ -608,8 +608,99 @@ func TestSilenceAttachesToOpenIncidentContainingSecondaryFingerprint(t *testing.
 	if p.incidentCount() != 1 {
 		t.Fatalf("incident count = %d, want 1", p.incidentCount())
 	}
+	if p.incident(id).Status != "Triggered" {
+		t.Fatalf("status = %s, want Triggered while sibling alert is still firing and unsilenced", p.incident(id).Status)
+	}
+}
+
+func TestSilenceDoesNotSuppressAcknowledgedOrSnoozed(t *testing.T) {
+	p := newProcessor(t)
+	ackID := p.process(p.insertAlert("checkout", "fp-ack", "HighError", "firing"))
+	if _, err := p.db.Exec(context.Background(), `update incidents set status = 'Acknowledged' where id = $1`, ackID); err != nil {
+		t.Fatal(err)
+	}
+	p.insertSilence("checkout", map[string]string{"fingerprint": "fp-ack"}, p.now.Add(-time.Minute), p.now.Add(time.Hour))
+	id := p.process(p.insertAlert("checkout", "fp-ack", "HighError", "firing"))
+	if id != ackID {
+		t.Fatalf("silence hit must attach to acknowledged incident, got %s want %s", id, ackID)
+	}
+	if p.incident(ackID).Status != "Acknowledged" {
+		t.Fatalf("acknowledged status = %s, want Acknowledged", p.incident(ackID).Status)
+	}
+
+	snoozeID := p.process(p.insertAlert("payments", "fp-snooze", "DiskFull", "firing"))
+	if _, err := p.db.Exec(context.Background(), `update incidents set status = 'Snoozed' where id = $1`, snoozeID); err != nil {
+		t.Fatal(err)
+	}
+	p.insertSilence("payments", map[string]string{"fingerprint": "fp-snooze"}, p.now.Add(-time.Minute), p.now.Add(time.Hour))
+	id = p.process(p.insertAlert("payments", "fp-snooze", "DiskFull", "firing"))
+	if id != snoozeID {
+		t.Fatalf("silence hit must attach to snoozed incident, got %s want %s", id, snoozeID)
+	}
+	if p.incident(snoozeID).Status != "Snoozed" {
+		t.Fatalf("snoozed status = %s, want Snoozed", p.incident(snoozeID).Status)
+	}
+}
+
+func TestPartialSilenceDoesNotSuppressIncidentWithUnsilencedFiringAlerts(t *testing.T) {
+	p := newProcessor(t)
+	id := p.process(p.insertAlert("checkout", "fp-a", "HighError", "firing"))
+	p.process(p.insertAlert("checkout", "fp-b", "HighError", "firing"))
+	p.insertSilence("checkout", map[string]string{"fingerprint": "fp-b"}, p.now.Add(-time.Minute), p.now.Add(time.Hour))
+
+	id2 := p.process(p.insertAlert("checkout", "fp-b", "HighError", "firing"))
+	if id2 != id {
+		t.Fatalf("partial silence must attach to open incident, got %s want %s", id2, id)
+	}
+	if p.incident(id).Status != "Triggered" {
+		t.Fatalf("status = %s, want Triggered while fp-a is still firing and unsilenced", p.incident(id).Status)
+	}
+}
+
+func TestAttachDoesNotLiftSuppressionWhileOtherFiringAlertsRemainSilenced(t *testing.T) {
+	p := newProcessor(t)
+	p.insertSilence("checkout", map[string]string{"fingerprint": "fp-a"}, p.now.Add(-time.Hour), p.now.Add(time.Hour))
+	id := p.process(p.insertAlert("checkout", "fp-a", "HighError", "firing"))
 	if p.incident(id).Status != "Suppressed" {
 		t.Fatalf("status = %s, want Suppressed", p.incident(id).Status)
+	}
+
+	id2 := p.process(p.insertAlert("checkout", "fp-b", "HighError", "firing"))
+	if id2 != id {
+		t.Fatalf("unsilenced sibling must attach to suppressed incident, got %s want %s", id2, id)
+	}
+	if p.incident(id).Status != "Suppressed" {
+		t.Fatalf("status = %s, want Suppressed while fp-a is still firing and silenced", p.incident(id).Status)
+	}
+}
+
+func TestReopenClearsAssignee(t *testing.T) {
+	p := newProcessor(t)
+	id := p.process(p.insertAlert("checkout", "fp-1", "HighError", "firing"))
+	if _, err := p.db.Exec(context.Background(), `
+		update incidents
+		set status = 'Resolved',
+		    assignee_id = $2,
+		    acknowledged_at = now(),
+		    resolved_at = now(),
+		    resolve_reason = 'manual'
+		where id = $1`, id, p.adminID); err != nil {
+		t.Fatal(err)
+	}
+	p.now = p.now.Add(time.Hour)
+	id2 := p.process(p.insertAlert("checkout", "fp-1", "HighError", "firing"))
+	if id2 != id {
+		t.Fatalf("expected reopen %s, got %s", id, id2)
+	}
+	inc := p.incident(id)
+	if inc.Status != "Triggered" {
+		t.Fatalf("status = %s, want Triggered", inc.Status)
+	}
+	if inc.AssigneeID.Valid {
+		t.Fatalf("reopen must clear assignee_id, got %v", inc.AssigneeID)
+	}
+	if inc.AcknowledgedAt.Valid {
+		t.Fatalf("reopen must clear acknowledged_at, got %v", inc.AcknowledgedAt)
 	}
 }
 

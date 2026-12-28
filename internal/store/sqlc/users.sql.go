@@ -190,6 +190,30 @@ func (q *Queries) GetUserByUsername(ctx context.Context, username string) (User,
 	return i, err
 }
 
+const listAdminIDs = `-- name: ListAdminIDs :many
+select id from users where role = 'admin' order by created_at, id
+`
+
+func (q *Queries) ListAdminIDs(ctx context.Context) ([]pgtype.UUID, error) {
+	rows, err := q.db.Query(ctx, listAdminIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []pgtype.UUID
+	for rows.Next() {
+		var id pgtype.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listUsers = `-- name: ListUsers :many
 select id, username, password_hash, display_name, role, wecom_userid, feishu_open_id, phone, created_at, updated_at from users order by updated_at desc, id desc
 limit $1 offset $2

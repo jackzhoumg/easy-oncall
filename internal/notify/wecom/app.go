@@ -69,9 +69,9 @@ func (a *App) Send(ctx context.Context, msg notify.Message) error {
 			},
 			"task_id": wecomTaskID(msg),
 			"button_list": []map[string]any{
-				{"text": "认领", "style": 1, "key": "ack|" + msg.IncidentID},
-				{"text": "延时", "style": 2, "key": "snooze|" + msg.IncidentID},
-				{"text": "关闭", "style": 3, "key": "resolve|" + msg.IncidentID},
+				{"text": "认领", "style": 1, "key": wecomActionKey("ack", msg)},
+				{"text": "延时", "style": 2, "key": wecomActionKey("snooze", msg)},
+				{"text": "关闭", "style": 3, "key": wecomActionKey("resolve", msg)},
 			},
 		},
 	}
@@ -170,9 +170,12 @@ func parseWeComEvent(plain string) (notify.Action, error) {
 	user := extractXML(plain, "FromUserName")
 	key := extractXML(plain, "EventKey")
 	taskID := extractXML(plain, "TaskId")
-	actionType, incidentID := splitEventKey(key)
+	actionType, incidentID, version := splitEventKey(key)
 	if incidentID == "" {
 		incidentID = incidentFromTaskID(taskID, user)
+	}
+	if version <= 0 {
+		version = versionFromTaskID(taskID)
 	}
 	if actionType == "" {
 		actionType = key
@@ -184,17 +187,35 @@ func parseWeComEvent(plain string) (notify.Action, error) {
 		IncidentID:   incidentID,
 		Type:         actionType,
 		IMUserID:     user,
+		Version:      version,
 		Source:       "wecom",
 		ResponseCode: extractXML(plain, "ResponseCode"),
 	}, nil
 }
 
-func splitEventKey(key string) (string, string) {
-	parts := strings.SplitN(key, "|", 2)
-	if len(parts) == 2 {
-		return parts[0], parts[1]
+func splitEventKey(key string) (string, string, int) {
+	parts := strings.Split(key, "|")
+	if len(parts) >= 3 {
+		version, _ := strconv.Atoi(parts[2])
+		return parts[0], parts[1], version
 	}
-	return key, ""
+	if len(parts) == 2 {
+		return parts[0], parts[1], 0
+	}
+	return key, "", 0
+}
+
+func wecomActionKey(action string, msg notify.Message) string {
+	return action + "|" + msg.IncidentID + "|" + strconv.Itoa(msg.Version)
+}
+
+func versionFromTaskID(taskID string) int {
+	if i := strings.LastIndex(taskID, "_v"); i > 0 {
+		if n, err := strconv.Atoi(taskID[i+2:]); err == nil {
+			return n
+		}
+	}
+	return 0
 }
 
 func wecomTaskID(msg notify.Message) string {
@@ -202,7 +223,7 @@ func wecomTaskID(msg notify.Message) string {
 	if msg.WeComUserID != "" {
 		id += "_" + msg.WeComUserID
 	}
-	if msg.Kind == "status" && msg.Version > 0 {
+	if msg.Version > 0 {
 		id += "_v" + strconv.Itoa(msg.Version)
 	}
 	return id

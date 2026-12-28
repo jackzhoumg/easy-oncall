@@ -352,6 +352,16 @@ func TestWeComBotUpdateSendsStatusFollowUp(t *testing.T) {
 	}
 }
 
+func TestHTTPClientUsesExplicitTimeout(t *testing.T) {
+	client := notify.HTTPClient(nil)
+	if client == http.DefaultClient {
+		t.Fatal("notify HTTP client must not use DefaultClient")
+	}
+	if client.Timeout != notify.DefaultHTTPTimeout {
+		t.Fatalf("timeout = %s, want %s", client.Timeout, notify.DefaultHTTPTimeout)
+	}
+}
+
 func TestChannelSendFailureReturnsError(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{"errcode":40001,"errmsg":"invalid"}`))

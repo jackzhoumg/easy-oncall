@@ -283,6 +283,24 @@ func (s *Server) handleDeleteUser(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "conflict")
 		return
 	}
+	schedules, err := q.CountSchedulesByParticipant(r.Context(), id)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error")
+		return
+	}
+	if schedules > 0 {
+		writeError(w, http.StatusConflict, "conflict")
+		return
+	}
+	overrides, err := q.CountScheduleOverridesByUser(r.Context(), id)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error")
+		return
+	}
+	if overrides > 0 {
+		writeError(w, http.StatusConflict, "conflict")
+		return
+	}
 	if err := q.DeleteUserSessions(r.Context(), id); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error")
 		return

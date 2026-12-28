@@ -28,8 +28,8 @@ func TestAppParseCallbackMapsAck(t *testing.T) {
 <FromUserName><![CDATA[zhangsan]]></FromUserName>
 <MsgType><![CDATA[event]]></MsgType>
 <Event><![CDATA[template_card_event]]></Event>
-<EventKey><![CDATA[ack]]></EventKey>
-<TaskId><![CDATA[inc-1]]></TaskId>
+<EventKey><![CDATA[ack|inc-1|3]]></EventKey>
+<TaskId><![CDATA[inc-1_v3]]></TaskId>
 <ResponseCode><![CDATA[callback-resp-1]]></ResponseCode>
 </xml>`
 	encrypt, err := EncryptWeCom("abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG", "corp", plain)
@@ -44,7 +44,7 @@ func TestAppParseCallbackMapsAck(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if action.Type != "ack" || action.IncidentID != "inc-1" || action.IMUserID != "zhangsan" || action.Source != "wecom" {
+	if action.Type != "ack" || action.IncidentID != "inc-1" || action.IMUserID != "zhangsan" || action.Source != "wecom" || action.Version != 3 {
 		t.Fatalf("action %+v", action)
 	}
 	if action.ResponseCode != "callback-resp-1" {
@@ -61,8 +61,8 @@ func TestAppParseCallbackResolvesIncidentFromEventKeyWithUserTaskID(t *testing.T
 <FromUserName><![CDATA[zhangsan]]></FromUserName>
 <MsgType><![CDATA[event]]></MsgType>
 <Event><![CDATA[template_card_event]]></Event>
-<EventKey><![CDATA[ack|inc-1]]></EventKey>
-<TaskId><![CDATA[inc-1_zhangsan]]></TaskId>
+<EventKey><![CDATA[ack|inc-1|4]]></EventKey>
+<TaskId><![CDATA[inc-1_zhangsan_v4]]></TaskId>
 <ResponseCode><![CDATA[callback-resp-2]]></ResponseCode>
 </xml>`
 	encrypt, err := EncryptWeCom("abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG", "corp", plain)
@@ -77,7 +77,7 @@ func TestAppParseCallbackResolvesIncidentFromEventKeyWithUserTaskID(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	if action.Type != "ack" || action.IncidentID != "inc-1" || action.IMUserID != "zhangsan" {
+	if action.Type != "ack" || action.IncidentID != "inc-1" || action.IMUserID != "zhangsan" || action.Version != 4 {
 		t.Fatalf("action %+v", action)
 	}
 }
@@ -91,8 +91,8 @@ func TestAppParseCallbackResolvesIncidentFromCompositeTaskID(t *testing.T) {
 <FromUserName><![CDATA[lisi]]></FromUserName>
 <MsgType><![CDATA[event]]></MsgType>
 <Event><![CDATA[template_card_event]]></Event>
-<EventKey><![CDATA[resolve]]></EventKey>
-<TaskId><![CDATA[inc-9_lisi]]></TaskId>
+<EventKey><![CDATA[resolve|inc-9|2]]></EventKey>
+<TaskId><![CDATA[inc-9_lisi_v2]]></TaskId>
 </xml>`
 	encrypt, err := EncryptWeCom("abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG", "corp", plain)
 	if err != nil {
@@ -106,7 +106,7 @@ func TestAppParseCallbackResolvesIncidentFromCompositeTaskID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if action.Type != "resolve" || action.IncidentID != "inc-9" {
+	if action.Type != "resolve" || action.IncidentID != "inc-9" || action.Version != 2 {
 		t.Fatalf("composite task_id must still resolve incident, action %+v", action)
 	}
 }

@@ -39,7 +39,7 @@ func NewSender(db *store.DB, key []byte) *Sender {
 		db:          db,
 		queries:     sqlc.New(db),
 		key:         key,
-		client:      http.DefaultClient,
+		client:      notify.HTTPClient(nil),
 		RetryDelays: []time.Duration{time.Second, 2 * time.Second, 4 * time.Second},
 	}
 }

@@ -57,6 +57,15 @@ Compose 启动后，按下列步骤验收：
 8. 故障列表可在行内认领，详情以右侧抽屉打开。
 9. 桌面和手机宽度下都能完成认领和关闭。
 
+接入与回调：
+
+- 在设置 → 接入创建 Alertmanager 接入点。一次性密钥只在创建成功后的提示里显示一次，列表之后只显示末尾 4 位。
+- Alertmanager 把 webhook 配成 `POST /api/v1/integrations/{key}/alertmanager`。只能配 URL 时，把密钥放在 path 里；也可以用 `Authorization: Bearer {key}`。
+- 通用 JSON 接入：`POST /api/v1/integrations/{key}/webhook`。
+- 企微应用回调：`POST /api/v1/callbacks/wecom?platform_token={platform_token}`。
+- 飞书应用回调：`POST /api/v1/callbacks/feishu?platform_token={platform_token}`。
+- `platform_token` 由 `EASYONCALL_MASTER_KEY` 派生，回调 URL 必须带上该查询参数。创建 `wecom_app` 时必须填写 Token 和 EncodingAESKey，否则卡片回调无法验签和解密。
+
 健康检查：
 
 ```bash

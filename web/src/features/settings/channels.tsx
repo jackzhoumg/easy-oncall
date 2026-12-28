@@ -68,6 +68,11 @@ export function ChannelsPanel() {
       <div>
         <h2 className="text-base font-semibold">通知渠道</h2>
         <p className="mt-1 text-sm text-muted-foreground">测试通知会给出明确成功或失败。密钥只显示末尾 4 位。</p>
+        <p className="mt-1 text-sm text-muted-foreground">
+          企微回调 URL：<span className="font-data">/api/v1/callbacks/wecom?platform_token=平台回调令牌</span>
+          。飞书回调 URL：<span className="font-data">/api/v1/callbacks/feishu?platform_token=平台回调令牌</span>
+          。`platform_token` 必须带上，由主密钥派生，不能省略。
+        </p>
       </div>
 
       {channelsQuery.isLoading ? <p className="text-sm text-muted-foreground">正在加载通知渠道</p> : null}
@@ -209,7 +214,12 @@ function Field({ label, value, onChange }: { label: string; value: string; onCha
   return (
     <div className="space-y-1">
       <Label htmlFor={id}>{label}</Label>
-      <Input id={id} value={value} onChange={(event) => onChange(event.target.value)} required={label !== "Encrypt Key" && label !== "Token"} />
+      <Input
+        id={id}
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+        required={label !== "Encrypt Key" && label !== "签名密钥（可选）"}
+      />
     </div>
   );
 }

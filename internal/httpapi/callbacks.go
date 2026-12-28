@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/http"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackzhoumg/easy-oncall/internal/crypto"
 	"github.com/jackzhoumg/easy-oncall/internal/notify"
 	"github.com/jackzhoumg/easy-oncall/internal/notify/wecom"
@@ -41,9 +40,13 @@ func (s *Server) handleIMCallback(w http.ResponseWriter, r *http.Request, channe
 		writeError(w, http.StatusInternalServerError, "internal_error")
 		return
 	}
-	body, err := io.ReadAll(r.Body)
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxRequestBodyBytes+1))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_callback")
+		return
+	}
+	if len(body) > maxRequestBodyBytes {
+		writeError(w, http.StatusRequestEntityTooLarge, "payload_too_large")
 		return
 	}
 	rows, err := s.queries.ListEnabledNotificationChannelsByType(r.Context(), channelType)
@@ -119,21 +122,8 @@ func (s *Server) handleIMCallback(w http.ResponseWriter, r *http.Request, channe
 
 	version := action.Version
 	if version <= 0 {
-		id, parseErr := parseUUID(action.IncidentID)
-		if parseErr != nil {
-			s.writeIMCallbackResult(w, r, source, false, "无效的卡片操作")
-			return
-		}
-		inc, getErr := s.queries.GetIncident(r.Context(), id)
-		if getErr != nil {
-			if errors.Is(getErr, pgx.ErrNoRows) {
-				s.writeIMCallbackResult(w, r, source, false, "故障不存在")
-				return
-			}
-			s.writeIMCallbackResult(w, r, source, false, "操作失败")
-			return
-		}
-		version = int(inc.Version)
+		s.writeIMCallbackResult(w, r, source, false, "无效的卡片操作")
+		return
 	}
 	duration := action.DurationMinutes
 	if action.Type == "snooze" && duration <= 0 {

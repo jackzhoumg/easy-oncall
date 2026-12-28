@@ -659,7 +659,18 @@ func (e *Engine) scheduleAfterStep(ctx context.Context, inc sqlc.Incident, polic
 	wait := waitForStep(steps, step)
 	nextStep, nextLoop, ok := nextEscalation(steps, policy, step, loop)
 	if !ok {
-		return nil
+		already, err := e.hasEvent(ctx, inc.ID, "escalation_exhausted")
+		if err != nil {
+			return err
+		}
+		if already {
+			return nil
+		}
+		return e.writeEvent(ctx, inc.ID, "escalation_exhausted", map[string]any{
+			"step":  step,
+			"loop":  loop,
+			"cycle": cycle,
+		})
 	}
 	incidentID := formatUUID(inc.ID)
 	return e.queue.Enqueue(ctx, "escalate", fmt.Sprintf("escalate:%s:c%d:l%d:s%d", incidentID, cycle, nextLoop, nextStep), map[string]any{
@@ -692,6 +703,28 @@ func (e *Engine) notifyStep(ctx context.Context, inc sqlc.Incident, policy sqlc.
 func (e *Engine) notifyUsers(ctx context.Context, inc sqlc.Incident, users []string, step, loop, cycle int, reason string) error {
 	unique := dedup(users)
 	incidentID := formatUUID(inc.ID)
+	if len(unique) == 0 {
+		alreadyMissing, err := e.hasEvent(ctx, inc.ID, "no_notify_target")
+		if err != nil {
+			return err
+		}
+		if !alreadyMissing {
+			if err := e.writeEvent(ctx, inc.ID, "no_notify_target", map[string]any{
+				"step":   step,
+				"loop":   loop,
+				"cycle":  cycle,
+				"reason": reason,
+			}); err != nil {
+				return err
+			}
+		}
+		admins, err := e.adminNotifyUsers(ctx, inc)
+		if err != nil {
+			return err
+		}
+		unique = admins
+		reason = "no_notify_target"
+	}
 	for _, userID := range unique {
 		key := fmt.Sprintf("notify:%s:c%d:l%d:s%d:%s:%s", incidentID, cycle, loop, step, reason, userID)
 		if err := e.queue.Enqueue(ctx, "notify", key, map[string]any{
@@ -719,6 +752,38 @@ func (e *Engine) notifyUsers(ctx context.Context, inc sqlc.Incident, users []str
 		"reason":   reason,
 		"user_ids": unique,
 	})
+}
+
+func (e *Engine) adminNotifyUsers(ctx context.Context, inc sqlc.Incident) ([]string, error) {
+	svc, err := e.queries.GetService(ctx, inc.ServiceID)
+	if err != nil {
+		return nil, err
+	}
+	policy, err := e.queries.GetEscalationPolicy(ctx, svc.EscalationPolicyID)
+	if err != nil {
+		return nil, err
+	}
+	if !policy.AppChannelID.Valid && !policy.GroupChannelID.Valid {
+		builtin, berr := e.queries.GetBuiltinEscalationPolicy(ctx)
+		if berr != nil {
+			if errors.Is(berr, pgx.ErrNoRows) {
+				return nil, nil
+			}
+			return nil, berr
+		}
+		if !builtin.AppChannelID.Valid && !builtin.GroupChannelID.Valid {
+			return nil, nil
+		}
+	}
+	ids, err := e.queries.ListAdminIDs(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(ids))
+	for _, id := range ids {
+		out = append(out, formatUUID(id))
+	}
+	return out, nil
 }
 
 func (e *Engine) resolveStepUsers(ctx context.Context, steps []sqlc.EscalationStep, step int) ([]string, error) {
