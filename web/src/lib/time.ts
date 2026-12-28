@@ -38,6 +38,33 @@ export function nextShanghaiDays(count: number, from = new Date()) {
   return Array.from({ length: count }, (_, index) => addShanghaiDays(start, index));
 }
 
+export function shanghaiMonthDays(from = new Date()) {
+  const [year, month] = shanghaiDate(from).split("-");
+  const prefix = `${year}-${month}`;
+  const days: string[] = [];
+  let cursor = `${prefix}-01`;
+  while (cursor.startsWith(prefix)) {
+    days.push(cursor);
+    cursor = addShanghaiDays(cursor, 1);
+  }
+  return days;
+}
+
+export function shanghaiMonthLabel(from = new Date()) {
+  const [year, month] = shanghaiDate(from).split("-");
+  return `${year}年${Number(month)}月`;
+}
+
+export function shanghaiMondayIndex(day: string) {
+  const weekday = new Intl.DateTimeFormat("en-US", {
+    timeZone: "Asia/Shanghai",
+    weekday: "short",
+  }).format(shanghaiDayStart(day));
+  const order = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+  const index = order.indexOf(weekday);
+  return index >= 0 ? index : 0;
+}
+
 export function toShanghaiInput(iso?: string | null) {
   if (!iso) return "";
   const date = new Date(iso);

@@ -13,13 +13,22 @@ import {
   useScheduleMutations,
   useScheduleOnCallQuery,
   useScheduleUsersQuery,
+  useTeamMutations,
   useTeamsQuery,
 } from "@/features/schedules/queries";
+import { MonthTimeline } from "@/features/schedules/month-timeline";
 import { buildTimelineSlots } from "@/features/schedules/rotation";
-import type { EscalationPolicy, EscalationStep, ScheduleDetail, ScheduleOverride } from "@/features/schedules/types";
+import type { EscalationPolicy, EscalationStep, ScheduleDetail, ScheduleOverride, TeamItem } from "@/features/schedules/types";
 import { WeekTimeline, type TimelineSlot } from "@/features/schedules/week-timeline";
 import { ApiError } from "@/lib/api";
-import { formatShanghai, fromShanghaiInput, nextShanghaiDays, toShanghaiInput } from "@/lib/time";
+import {
+  formatShanghai,
+  fromShanghaiInput,
+  nextShanghaiDays,
+  shanghaiMonthDays,
+  shanghaiMonthLabel,
+  toShanghaiInput,
+} from "@/lib/time";
 
 const selectClass = "h-8 rounded-lg border border-input bg-background px-2 text-sm";
 
@@ -43,6 +52,31 @@ function emptyStep(): EscalationStep {
   return { step_order: 1, wait_seconds: 300, target_type: "schedule", target_id: "" };
 }
 
+function overrideEnded(override: ScheduleOverride, now = Date.now()) {
+  return new Date(override.ends_at).getTime() <= now;
+}
+
+function slotOverlapsOverride(slot: TimelineSlot, override: ScheduleOverride) {
+  const slotStart = new Date(slot.start).getTime();
+  const slotEnd = new Date(slot.end).getTime();
+  const start = new Date(override.starts_at).getTime();
+  const end = new Date(override.ends_at).getTime();
+  return start < slotEnd && end > slotStart;
+}
+
+function findOverrideForSlot(overrides: ScheduleOverride[], slot: TimelineSlot) {
+  if (!slot.override) return undefined;
+  return overrides.find((item) => slotOverlapsOverride(slot, item));
+}
+
+function markEndedSlots(slots: TimelineSlot[], overrides: ScheduleOverride[]) {
+  return slots.map((slot) => {
+    const match = findOverrideForSlot(overrides, slot);
+    if (!match) return slot;
+    return { ...slot, ended: overrideEnded(match) };
+  });
+}
+
 export function SchedulesPage() {
   const meQuery = useMeQuery();
   const usersQuery = useScheduleUsersQuery();
@@ -52,8 +86,12 @@ export function SchedulesPage() {
   const channelsQuery = useChannelOptionsQuery();
   const mutations = useScheduleMutations();
   const policyMutations = usePolicyMutations();
+  const teamMutations = useTeamMutations();
   const isAdmin = meQuery.data?.role === "admin";
-  const days = useMemo(() => nextShanghaiDays(14), []);
+  const [view, setView] = useState<"week" | "month">("week");
+  const weekDays = useMemo(() => nextShanghaiDays(14), []);
+  const monthDays = useMemo(() => shanghaiMonthDays(), []);
+  const days = view === "month" ? monthDays : weekDays;
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const schedules = schedulesQuery.data?.items ?? [];
   const activeId = selectedId && schedules.some((item) => item.id === selectedId) ? selectedId : (schedules[0]?.id ?? null);
@@ -71,7 +109,8 @@ export function SchedulesPage() {
 
   const slots = useMemo(() => {
     if (!selected) return [];
-    return buildTimelineSlots(selected, overridesQuery.data ?? [], days, (userId) => usersById.get(userId) ?? userId);
+    const built = buildTimelineSlots(selected, overridesQuery.data ?? [], days, (userId) => usersById.get(userId) ?? userId);
+    return markEndedSlots(built, overridesQuery.data ?? []);
   }, [days, overridesQuery.data, selected, usersById]);
 
   const [scheduleForm, setScheduleForm] = useState({
@@ -98,6 +137,8 @@ export function SchedulesPage() {
     group_channel_id: "",
     steps: [emptyStep()] as EscalationStep[],
   });
+  const [overrideNotice, setOverrideNotice] = useState<string | null>(null);
+  const [teamForm, setTeamForm] = useState({ id: "", name: "", member_ids: [] as string[] });
 
   function fillScheduleForm(schedule: ScheduleDetail) {
     setScheduleForm({
@@ -141,13 +182,22 @@ export function SchedulesPage() {
 
   function openOverride(slot: TimelineSlot) {
     if (!isAdmin) return;
-    const match = (overridesQuery.data ?? []).find(
-      (item) => item.starts_at === slot.start || (new Date(item.starts_at).toISOString() === slot.start && slot.override),
-    );
+    const match = findOverrideForSlot(overridesQuery.data ?? [], slot);
+    if (match && overrideEnded(match)) {
+      setOverrideDraft(null);
+      setOverrideNotice("历史覆盖只读。已结束的覆盖不能修改，如需调整请新建一条覆盖。");
+      return;
+    }
+    if (slot.ended) {
+      setOverrideDraft(null);
+      setOverrideNotice("历史覆盖只读。已结束的覆盖不能修改，如需调整请新建一条覆盖。");
+      return;
+    }
+    setOverrideNotice(null);
     setOverrideDraft({
       user_id: match?.user_id ?? usersQuery.data?.items[0]?.id ?? "",
-      starts_at: toShanghaiInput(slot.start),
-      ends_at: toShanghaiInput(slot.end),
+      starts_at: toShanghaiInput(match?.starts_at ?? slot.start),
+      ends_at: toShanghaiInput(match?.ends_at ?? slot.end),
       override: match,
     });
   }
@@ -155,21 +205,53 @@ export function SchedulesPage() {
   async function submitOverride(event: FormEvent) {
     event.preventDefault();
     if (!selected || !overrideDraft) return;
+    if (overrideDraft.override && overrideEnded(overrideDraft.override)) {
+      setOverrideDraft(null);
+      setOverrideNotice("历史覆盖只读。已结束的覆盖不能修改，如需调整请新建一条覆盖。");
+      return;
+    }
     const body = {
       user_id: overrideDraft.user_id,
       starts_at: fromShanghaiInput(overrideDraft.starts_at),
       ends_at: fromShanghaiInput(overrideDraft.ends_at),
     };
-    if (overrideDraft.override) {
-      await mutations.updateOverride.mutateAsync({
-        scheduleId: selected.id,
-        overrideId: overrideDraft.override.id,
-        body,
-      });
-    } else {
-      await mutations.createOverride.mutateAsync({ scheduleId: selected.id, body });
+    try {
+      if (overrideDraft.override) {
+        await mutations.updateOverride.mutateAsync({
+          scheduleId: selected.id,
+          overrideId: overrideDraft.override.id,
+          body,
+        });
+      } else {
+        await mutations.createOverride.mutateAsync({ scheduleId: selected.id, body });
+      }
+      setOverrideDraft(null);
+      setOverrideNotice(null);
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 409) {
+        setOverrideDraft(null);
+        setOverrideNotice("历史覆盖只读。已结束的覆盖不能修改，如需调整请新建一条覆盖。");
+      }
     }
-    setOverrideDraft(null);
+  }
+
+  function fillTeam(team: TeamItem) {
+    setTeamForm({ id: team.id, name: team.name, member_ids: team.member_ids ?? [] });
+  }
+
+  function resetTeamForm() {
+    setTeamForm({ id: "", name: "", member_ids: [] });
+  }
+
+  async function submitTeam(event: FormEvent) {
+    event.preventDefault();
+    const body = { name: teamForm.name.trim(), member_ids: teamForm.member_ids };
+    if (teamForm.id) {
+      await teamMutations.updateTeam.mutateAsync({ id: teamForm.id, body });
+    } else {
+      await teamMutations.createTeam.mutateAsync(body);
+    }
+    resetTeamForm();
   }
 
   function fillPolicy(policy: EscalationPolicy) {
@@ -224,12 +306,15 @@ export function SchedulesPage() {
     mutations.createSchedule.isError ||
     mutations.updateSchedule.isError ||
     mutations.deleteSchedule.isError ||
-    mutations.createOverride.isError ||
-    mutations.updateOverride.isError ||
-    mutations.deleteOverride.isError ||
     policyMutations.createPolicy.isError ||
     policyMutations.updatePolicy.isError ||
-    policyMutations.deletePolicy.isError;
+    policyMutations.deletePolicy.isError ||
+    teamMutations.createTeam.isError ||
+    teamMutations.updateTeam.isError ||
+    teamMutations.deleteTeam.isError;
+  const overrideSaveFailed =
+    (mutations.createOverride.isError || mutations.updateOverride.isError || mutations.deleteOverride.isError) &&
+    !overrideNotice;
 
   return (
     <section className="space-y-5">
@@ -237,7 +322,7 @@ export function SchedulesPage() {
         <div>
           <h1 className="text-2xl font-semibold">排班</h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            周时间轴覆盖未来 14 天。点击某一段即可做临时覆盖。编辑以桌面为主。
+            周视图覆盖未来 14 天，也可切换月视图。点击某一段即可做临时覆盖。编辑以桌面为主。
           </p>
         </div>
         <p className="font-data text-sm text-muted-foreground">Asia/Shanghai</p>
@@ -261,6 +346,12 @@ export function SchedulesPage() {
             重试
           </Button>
         </div>
+      ) : null}
+
+      {overrideNotice ? <StatusNotice title="历史覆盖只读" nextStep={overrideNotice} /> : null}
+
+      {overrideSaveFailed ? (
+        <StatusNotice title="覆盖保存失败" nextStep="检查替班人和时间窗口后重试。已结束的覆盖只读，请新建一条覆盖。" />
       ) : null}
 
       {actionFailed ? (
@@ -307,10 +398,26 @@ export function SchedulesPage() {
             </p>
           </div>
 
+          <div className="flex flex-wrap gap-2">
+            <Button type="button" variant={view === "week" ? "default" : "outline"} onClick={() => setView("week")}>
+              周视图
+            </Button>
+            <Button type="button" variant={view === "month" ? "default" : "outline"} onClick={() => setView("month")}>
+              月视图
+            </Button>
+          </div>
+
           {overridesQuery.isError ? (
             <StatusNotice title="覆盖列表加载失败" nextStep="检查网络后重试，时间轴仍可按轮转规则查看。" />
+          ) : view === "month" ? (
+            <MonthTimeline
+              monthLabel={shanghaiMonthLabel()}
+              days={monthDays}
+              slots={slots}
+              onSelect={isAdmin ? openOverride : undefined}
+            />
           ) : (
-            <WeekTimeline days={days} slots={slots} onSelect={isAdmin ? openOverride : undefined} />
+            <WeekTimeline days={weekDays} slots={slots} onSelect={isAdmin ? openOverride : undefined} />
           )}
 
           {!isAdmin ? (
@@ -324,7 +431,7 @@ export function SchedulesPage() {
             ) : (
               <ul className="divide-y divide-border border border-border bg-card">
                 {(overridesQuery.data ?? []).map((item) => {
-                  const ended = new Date(item.ends_at).getTime() <= Date.now();
+                  const ended = overrideEnded(item);
                   return (
                     <li key={item.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-sm">
                       <div>
@@ -514,6 +621,91 @@ export function SchedulesPage() {
       ) : null}
 
       <section className="space-y-3">
+        <h2 className="text-base font-semibold">团队</h2>
+        {teamsQuery.isLoading ? <p className="text-sm text-muted-foreground">正在加载团队</p> : null}
+        {teamsQuery.isError ? (
+          <StatusNotice title="团队加载失败" nextStep="检查网络后重试，或请管理员确认团队接口可用。" />
+        ) : null}
+        {(teamsQuery.data?.items ?? []).length === 0 && !teamsQuery.isLoading && !teamsQuery.isError ? (
+          <StatusNotice title="还没有团队" nextStep={emptyCopy.teams} />
+        ) : (
+          <ul className="divide-y divide-border border border-border bg-card">
+            {(teamsQuery.data?.items ?? []).map((team) => (
+              <li key={team.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-sm">
+                <div>
+                  <p className="font-medium">{team.name}</p>
+                  <p className="font-data text-xs text-muted-foreground">
+                    {(team.member_ids ?? []).length} 人
+                    {(team.member_ids ?? []).length > 0
+                      ? ` · ${(team.member_ids ?? []).map((id) => usersById.get(id) ?? id).join("、")}`
+                      : ""}
+                  </p>
+                </div>
+                {isAdmin ? (
+                  <div className="flex gap-2">
+                    <Button type="button" variant="outline" onClick={() => fillTeam(team)}>
+                      编辑
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="destructive"
+                      onClick={() => void teamMutations.deleteTeam.mutateAsync(team.id)}
+                    >
+                      删除
+                    </Button>
+                  </div>
+                ) : null}
+              </li>
+            ))}
+          </ul>
+        )}
+        {isAdmin ? (
+          <form className="space-y-3 border border-border bg-card p-4" onSubmit={(event) => void submitTeam(event)}>
+            <h3 className="text-sm font-semibold">{teamForm.id ? "编辑团队" : "创建团队"}</h3>
+            <div className="space-y-1">
+              <Label htmlFor="team-name">团队名称</Label>
+              <Input
+                id="team-name"
+                value={teamForm.name}
+                onChange={(event) => setTeamForm({ ...teamForm, name: event.target.value })}
+                required
+              />
+            </div>
+            <fieldset className="space-y-2">
+              <legend className="text-sm font-medium">成员</legend>
+              <div className="flex flex-wrap gap-3">
+                {(usersQuery.data?.items ?? []).map((user) => (
+                  <label key={user.id} className="flex items-center gap-2 text-sm">
+                    <input
+                      type="checkbox"
+                      checked={teamForm.member_ids.includes(user.id)}
+                      onChange={(event) => {
+                        const next = event.target.checked
+                          ? [...teamForm.member_ids, user.id]
+                          : teamForm.member_ids.filter((id) => id !== user.id);
+                        setTeamForm({ ...teamForm, member_ids: next });
+                      }}
+                    />
+                    {user.display_name}
+                  </label>
+                ))}
+              </div>
+            </fieldset>
+            <div className="flex gap-2">
+              <Button type="submit">{teamForm.id ? "保存团队" : "创建团队"}</Button>
+              {teamForm.id ? (
+                <Button type="button" variant="outline" onClick={resetTeamForm}>
+                  取消编辑
+                </Button>
+              ) : null}
+            </div>
+          </form>
+        ) : (
+          <StatusNotice title="只读团队" nextStep="团队由管理员维护。需要调整成员时，请联系管理员。" />
+        )}
+      </section>
+
+      <section className="space-y-3">
         <h2 className="text-base font-semibold">升级策略</h2>
         {policiesQuery.isError ? (
           <StatusNotice title="升级策略加载失败" nextStep="检查网络后重试，或请管理员确认策略接口可用。" />
@@ -679,6 +871,9 @@ export function SchedulesPage() {
                           ))
                         : null}
                     </select>
+                    {step.target_type === "team" && (teamsQuery.data?.items ?? []).length === 0 ? (
+                      <p className="text-xs text-muted-foreground">{emptyCopy.teams}</p>
+                    ) : null}
                   </label>
                   <label className="space-y-1 text-sm">
                     等待秒
