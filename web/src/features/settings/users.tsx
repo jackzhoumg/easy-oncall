@@ -7,12 +7,8 @@ import { useSettingsMutations, useUserDetailsQuery, type UserDetail } from "@/fe
 
 const selectClass = "h-8 w-full rounded-lg border border-input bg-background px-2 text-sm";
 
-export function UsersPanel() {
-  const usersQuery = useUserDetailsQuery();
-  const mutations = useSettingsMutations();
-  const [editing, setEditing] = useState<UserDetail | null>(null);
-  const [unbindBlocked, setUnbindBlocked] = useState(false);
-  const [form, setForm] = useState({
+function defaultUserForm() {
+  return {
     username: "",
     password: "",
     display_name: "",
@@ -20,7 +16,21 @@ export function UsersPanel() {
     wecom_userid: "",
     feishu_open_id: "",
     phone: "",
-  });
+  };
+}
+
+export function UsersPanel() {
+  const usersQuery = useUserDetailsQuery();
+  const mutations = useSettingsMutations();
+  const [editing, setEditing] = useState<UserDetail | null>(null);
+  const [unbindBlocked, setUnbindBlocked] = useState(false);
+  const [form, setForm] = useState(defaultUserForm);
+
+  function resetForm() {
+    setEditing(null);
+    setUnbindBlocked(false);
+    setForm(defaultUserForm());
+  }
 
   function fill(user: UserDetail) {
     setEditing(user);
@@ -74,16 +84,7 @@ export function UsersPanel() {
         phone: form.phone,
       });
     }
-    setEditing(null);
-    setForm({
-      username: "",
-      password: "",
-      display_name: "",
-      role: "member",
-      wecom_userid: "",
-      feishu_open_id: "",
-      phone: "",
-    });
+    resetForm();
   }
 
   const items = usersQuery.data?.items ?? [];
@@ -184,8 +185,7 @@ export function UsersPanel() {
               type="button"
               variant="outline"
               onClick={() => {
-                setEditing(null);
-                setUnbindBlocked(false);
+                resetForm();
               }}
             >
               取消编辑
