@@ -97,50 +97,138 @@ func (s *Server) BootstrapAdmin(ctx context.Context) error {
 	return err
 }
 
-func (s *Server) BootstrapDefaults(ctx context.Context) error {
+func (s *Server) currentNotifyAdmin(ctx context.Context) (sqlc.User, error) {
 	admin, err := s.queries.GetUserByUsername(ctx, "admin")
+	if err == nil && admin.Role == "admin" {
+		return admin, nil
+	}
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return sqlc.User{}, err
+	}
+	admin, err = s.queries.GetFirstAdmin(ctx)
 	if err != nil {
-		return fmt.Errorf("bootstrap defaults requires admin user: %w", err)
+		return sqlc.User{}, fmt.Errorf("notify-admin-only requires an admin user: %w", err)
+	}
+	return admin, nil
+}
+
+func (s *Server) restoreAdminOnlyPolicyName(ctx context.Context, q *sqlc.Queries, policy sqlc.EscalationPolicy) (sqlc.EscalationPolicy, error) {
+	if policy.Name == adminOnlyPolicyName {
+		return policy, nil
+	}
+	updated, err := q.UpdateEscalationPolicy(ctx, sqlc.UpdateEscalationPolicyParams{
+		ID:                 policy.ID,
+		Name:               adminOnlyPolicyName,
+		AckTimeoutSeconds:  policy.AckTimeoutSeconds,
+		AckEscalateSeconds: policy.AckEscalateSeconds,
+		LoopLastLevel:      policy.LoopLastLevel,
+	})
+	if err != nil {
+		if isUniqueViolation(err) {
+			return policy, nil
+		}
+		return sqlc.EscalationPolicy{}, err
+	}
+	return updated, nil
+}
+
+func (s *Server) markBuiltinPolicy(ctx context.Context, q *sqlc.Queries, policy sqlc.EscalationPolicy) (sqlc.EscalationPolicy, error) {
+	if policy.Builtin {
+		return s.restoreAdminOnlyPolicyName(ctx, q, policy)
+	}
+	marked, err := q.MarkEscalationPolicyBuiltin(ctx, policy.ID)
+	if err != nil {
+		return sqlc.EscalationPolicy{}, err
+	}
+	return s.restoreAdminOnlyPolicyName(ctx, q, marked)
+}
+
+func (s *Server) loadBuiltinAdminOnlyPolicy(ctx context.Context, q *sqlc.Queries) (sqlc.EscalationPolicy, error) {
+	policy, err := q.GetBuiltinEscalationPolicy(ctx)
+	if err == nil {
+		return s.restoreAdminOnlyPolicyName(ctx, q, policy)
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return sqlc.EscalationPolicy{}, err
 	}
 
-	policy, err := s.queries.GetEscalationPolicyByName(ctx, adminOnlyPolicyName)
-	if err != nil {
-		if !errors.Is(err, pgx.ErrNoRows) {
-			return err
-		}
-		policy, err = s.queries.CreateEscalationPolicy(ctx, sqlc.CreateEscalationPolicyParams{
-			Name:               adminOnlyPolicyName,
-			AckTimeoutSeconds:  1800,
-			AckEscalateSeconds: 900,
-			LoopLastLevel:      true,
-		})
+	named, namedErr := q.GetEscalationPolicyByName(ctx, adminOnlyPolicyName)
+	if namedErr == nil {
+		return s.markBuiltinPolicy(ctx, q, named)
+	}
+	if !errors.Is(namedErr, pgx.ErrNoRows) {
+		return sqlc.EscalationPolicy{}, namedErr
+	}
+
+	unrouted, unroutedErr := q.GetServiceByName(ctx, unroutedServiceName)
+	if unroutedErr == nil {
+		bound, err := q.GetEscalationPolicy(ctx, unrouted.EscalationPolicyID)
 		if err != nil {
-			return err
+			return sqlc.EscalationPolicy{}, err
 		}
+		return s.markBuiltinPolicy(ctx, q, bound)
+	}
+	if !errors.Is(unroutedErr, pgx.ErrNoRows) {
+		return sqlc.EscalationPolicy{}, unroutedErr
 	}
 
-	steps, err := s.queries.ListEscalationSteps(ctx, policy.ID)
+	created, err := q.CreateEscalationPolicy(ctx, sqlc.CreateEscalationPolicyParams{
+		Name:               adminOnlyPolicyName,
+		AckTimeoutSeconds:  1800,
+		AckEscalateSeconds: 900,
+		LoopLastLevel:      true,
+	})
+	if err != nil {
+		return sqlc.EscalationPolicy{}, err
+	}
+	return s.markBuiltinPolicy(ctx, q, created)
+}
+
+func (s *Server) ensureAdminOnlyPolicy(ctx context.Context, q *sqlc.Queries, policyID pgtype.UUID, admin sqlc.User) error {
+	steps, err := q.ListEscalationSteps(ctx, policyID)
 	if err != nil {
 		return err
 	}
-	if len(steps) == 0 {
-		if _, err := s.queries.CreateEscalationStep(ctx, sqlc.CreateEscalationStepParams{
-			PolicyID:    policy.ID,
-			StepOrder:   1,
-			WaitSeconds: 300,
-			TargetType:  "user",
-			TargetID:    admin.ID,
-		}); err != nil {
-			return err
-		}
-	} else if steps[0].TargetType != "user" || steps[0].TargetID != admin.ID {
-		if err := s.queries.UpdateEscalationStepTarget(ctx, sqlc.UpdateEscalationStepTargetParams{
-			ID:         steps[0].ID,
-			TargetType: "user",
-			TargetID:   admin.ID,
-		}); err != nil {
-			return err
-		}
+	if len(steps) == 1 && steps[0].StepOrder == 1 && steps[0].TargetType == "user" && steps[0].TargetID == admin.ID {
+		return nil
+	}
+	if err := q.DeleteEscalationSteps(ctx, policyID); err != nil {
+		return err
+	}
+	_, err = q.CreateEscalationStep(ctx, sqlc.CreateEscalationStepParams{
+		PolicyID:    policyID,
+		StepOrder:   1,
+		WaitSeconds: 300,
+		TargetType:  "user",
+		TargetID:    admin.ID,
+	})
+	return err
+}
+
+func (s *Server) repairBuiltinPolicyReferences(ctx context.Context) error {
+	admin, err := s.currentNotifyAdmin(ctx)
+	if err != nil {
+		return err
+	}
+	policy, err := s.loadBuiltinAdminOnlyPolicy(ctx, s.queries)
+	if err != nil {
+		return err
+	}
+	return s.ensureAdminOnlyPolicy(ctx, s.queries, policy.ID, admin)
+}
+
+func (s *Server) BootstrapDefaults(ctx context.Context) error {
+	admin, err := s.currentNotifyAdmin(ctx)
+	if err != nil {
+		return err
+	}
+
+	policy, err := s.loadBuiltinAdminOnlyPolicy(ctx, s.queries)
+	if err != nil {
+		return err
+	}
+	if err := s.ensureAdminOnlyPolicy(ctx, s.queries, policy.ID, admin); err != nil {
+		return err
 	}
 
 	unrouted, err := s.queries.GetServiceByName(ctx, unroutedServiceName)

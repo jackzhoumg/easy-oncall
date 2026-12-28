@@ -9,6 +9,16 @@ select * from escalation_policies where id = $1;
 -- name: GetEscalationPolicyByName :one
 select * from escalation_policies where name = $1;
 
+-- name: GetBuiltinEscalationPolicy :one
+select * from escalation_policies where builtin = true;
+
+-- name: MarkEscalationPolicyBuiltin :one
+update escalation_policies
+set builtin = true,
+    updated_at = now()
+where id = $1
+returning *;
+
 -- name: ListEscalationPolicies :many
 select * from escalation_policies order by updated_at desc, id desc
 limit $1 offset $2;

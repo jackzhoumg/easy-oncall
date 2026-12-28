@@ -102,6 +102,28 @@ func (q *Queries) DeleteUserTeamMemberships(ctx context.Context, userID pgtype.U
 	return err
 }
 
+const getFirstAdmin = `-- name: GetFirstAdmin :one
+select id, username, password_hash, display_name, role, wecom_userid, feishu_open_id, phone, created_at, updated_at from users where role = 'admin' order by created_at, id limit 1
+`
+
+func (q *Queries) GetFirstAdmin(ctx context.Context) (User, error) {
+	row := q.db.QueryRow(ctx, getFirstAdmin)
+	var i User
+	err := row.Scan(
+		&i.ID,
+		&i.Username,
+		&i.PasswordHash,
+		&i.DisplayName,
+		&i.Role,
+		&i.WecomUserid,
+		&i.FeishuOpenID,
+		&i.Phone,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const getUserByID = `-- name: GetUserByID :one
 select id, username, password_hash, display_name, role, wecom_userid, feishu_open_id, phone, created_at, updated_at from users where id = $1
 `
