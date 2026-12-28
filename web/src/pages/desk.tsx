@@ -206,7 +206,7 @@ export function DeskPage() {
         />
       ) : null}
 
-      <IncidentDrawer incidentId={openId} onClose={() => setOpenId(null)} />
+      <IncidentDrawer incidentId={openId} onClose={() => setOpenId(null)} actionFailed={actionFailed} />
     </section>
   );
 }

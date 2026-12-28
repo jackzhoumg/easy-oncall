@@ -21,6 +21,7 @@ const snoozeDurations = [15, 30, 60] as const;
 type IncidentDrawerProps = {
   incidentId: string | null;
   onClose: () => void;
+  actionFailed?: boolean;
 };
 
 function commentBody(event: IncidentEvent) {
@@ -39,13 +40,14 @@ function drawerError(error: unknown) {
   return { title: "详情加载失败", nextStep: "检查网络后重试，或关闭抽屉回到列表继续处理。" };
 }
 
-export function IncidentDrawer({ incidentId, onClose }: IncidentDrawerProps) {
+export function IncidentDrawer({ incidentId, onClose, actionFailed: parentActionFailed = false }: IncidentDrawerProps) {
   const detailQuery = useIncidentDetailQuery(incidentId);
   const usersQuery = useUsersQuery();
   const mutations = useIncidentMutations();
   const [comment, setComment] = useState("");
   const [assigneeId, setAssigneeId] = useState("");
   const actionFailed =
+    parentActionFailed ||
     mutations.ack.isError ||
     mutations.resolve.isError ||
     mutations.snooze.isError ||

@@ -243,3 +243,142 @@ test("explains service list failure and retry on the incidents page", async () =
   expect(await screen.findByRole("option", { name: "checkout" })).toBeInTheDocument();
   expect(screen.queryByText("服务列表加载失败")).not.toBeInTheDocument();
 });
+
+function mockIncidentsPage(handler?: (url: string, init?: RequestInit) => Response | Promise<Response | null> | null) {
+  fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = requestUrl(input);
+    const override = handler ? await handler(url, init) : null;
+    if (override) return override;
+    if (url.includes("/api/v1/users")) {
+      return jsonResponse(200, { items: [], page: 1, page_size: 100, total: 0 });
+    }
+    if (url.includes("/api/v1/services")) {
+      return jsonResponse(200, { items: [], page: 1, page_size: 100, total: 0 });
+    }
+    return jsonResponse(404, { error: "not_found" });
+  });
+}
+
+test("shows drawer-open hotkey ack failure inside the drawer", async () => {
+  const user = userEvent.setup();
+  mockIncidentsPage(async (url, init) => {
+    if (url.includes("/ack") && init?.method === "POST") {
+      return jsonResponse(500, { error: "internal_error" });
+    }
+    if (url.includes("/api/v1/incidents/inc-1") && !url.includes("/ack")) {
+      return jsonResponse(200, {
+        ...listIncident("inc-1", "HighError"),
+        events: [],
+        alerts: [],
+      });
+    }
+    if (url.includes("/api/v1/incidents")) {
+      return jsonResponse(200, {
+        items: [listIncident("inc-1", "HighError")],
+        page: 1,
+        page_size: 20,
+        total: 1,
+      });
+    }
+    return null;
+  });
+
+  renderIncidents();
+  expect(await screen.findByText("HighError")).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "HighError" }));
+  const drawer = await screen.findByRole("dialog", { name: "故障详情" });
+  expect(await within(drawer).findByText("HighError")).toBeInTheDocument();
+
+  await user.keyboard("a");
+  expect(await within(drawer).findByText("处理失败")).toBeInTheDocument();
+  expect(within(drawer).getByText("刷新列表后重试，或打开详情确认当前状态。")).toBeInTheDocument();
+});
+
+test("clears incidents-page action failure when closing the drawer", async () => {
+  const user = userEvent.setup();
+  mockIncidentsPage(async (url, init) => {
+    if (url.includes("/ack") && init?.method === "POST") {
+      return jsonResponse(500, { error: "internal_error" });
+    }
+    if (url.includes("/api/v1/incidents/inc-1") && !url.includes("/ack")) {
+      return jsonResponse(200, {
+        ...listIncident("inc-1", "HighError"),
+        events: [],
+        alerts: [],
+      });
+    }
+    if (url.includes("/api/v1/incidents")) {
+      return jsonResponse(200, {
+        items: [listIncident("inc-1", "HighError")],
+        page: 1,
+        page_size: 20,
+        total: 1,
+      });
+    }
+    return null;
+  });
+
+  renderIncidents();
+  expect(await screen.findByText("HighError")).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "HighError" }));
+  const drawer = await screen.findByRole("dialog", { name: "故障详情" });
+  expect(await within(drawer).findByText("HighError")).toBeInTheDocument();
+
+  await user.keyboard("a");
+  expect(await within(drawer).findByText("处理失败")).toBeInTheDocument();
+
+  await user.click(within(drawer).getByRole("button", { name: "关闭详情" }));
+  expect(screen.queryByRole("dialog", { name: "故障详情" })).not.toBeInTheDocument();
+  await waitFor(() => {
+    expect(screen.queryByText("处理失败")).not.toBeInTheDocument();
+  });
+});
+
+test("clears incidents-page action failure when opening another incident", async () => {
+  const user = userEvent.setup();
+  mockIncidentsPage(async (url, init) => {
+    if (url.includes("/ack") && init?.method === "POST") {
+      return jsonResponse(500, { error: "internal_error" });
+    }
+    if (url.includes("/api/v1/incidents/inc-1") && !url.includes("/ack")) {
+      return jsonResponse(200, {
+        ...listIncident("inc-1", "HighError"),
+        events: [],
+        alerts: [],
+      });
+    }
+    if (url.includes("/api/v1/incidents/inc-2") && !url.includes("/ack")) {
+      return jsonResponse(200, {
+        ...listIncident("inc-2", "DiskFull", { severity: "P2" }),
+        events: [],
+        alerts: [],
+      });
+    }
+    if (url.includes("/api/v1/incidents")) {
+      return jsonResponse(200, {
+        items: [listIncident("inc-1", "HighError"), listIncident("inc-2", "DiskFull", { severity: "P2" })],
+        page: 1,
+        page_size: 20,
+        total: 2,
+      });
+    }
+    return null;
+  });
+
+  renderIncidents();
+  expect(await screen.findByText("HighError")).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "HighError" }));
+  const firstDrawer = await screen.findByRole("dialog", { name: "故障详情" });
+  expect(await within(firstDrawer).findByText("HighError")).toBeInTheDocument();
+
+  await user.keyboard("a");
+  expect(await within(firstDrawer).findByText("处理失败")).toBeInTheDocument();
+
+  await user.click(within(firstDrawer).getByRole("button", { name: "关闭详情" }));
+  await user.click(screen.getByRole("button", { name: "DiskFull" }));
+  const secondDrawer = await screen.findByRole("dialog", { name: "故障详情" });
+  expect(await within(secondDrawer).findByText("DiskFull")).toBeInTheDocument();
+  await waitFor(() => {
+    expect(screen.queryByText("处理失败")).not.toBeInTheDocument();
+  });
+});
