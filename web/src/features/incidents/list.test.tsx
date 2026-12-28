@@ -1,0 +1,114 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { MemoryRouter } from "react-router";
+import { afterEach, beforeEach, vi } from "vitest";
+import { IncidentList } from "./list";
+
+const fetchMock = vi.fn();
+
+function jsonResponse(status: number, body: unknown) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+function renderWithQuery(ui: React.ReactElement) {
+  const client = new QueryClient({
+    defaultOptions: {
+      queries: { retry: false },
+      mutations: { retry: false },
+    },
+  });
+  return render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter>{ui}</MemoryRouter>
+    </QueryClientProvider>,
+  );
+}
+
+beforeEach(() => {
+  fetchMock.mockReset();
+  fetchMock.mockImplementation(async () => jsonResponse(200, { id: "inc-1", status: "Acknowledged", version: 2 }));
+  vi.stubGlobal("fetch", fetchMock);
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+test("acks incident from the row without opening drawer", async () => {
+  renderWithQuery(<IncidentList items={[{ id: "inc-1", title: "HighError", status: "Triggered", severity: "P1" }]} />);
+  await userEvent.click(screen.getByRole("button", { name: "认领" }));
+  expect(fetchMock).toHaveBeenCalledWith("/api/v1/incidents/inc-1/ack", expect.anything());
+});
+
+test("shows snooze only for acknowledged incidents", () => {
+  renderWithQuery(
+    <IncidentList
+      items={[
+        { id: "inc-1", title: "HighError", status: "Triggered", severity: "P1" },
+        { id: "inc-2", title: "DiskFull", status: "Acknowledged", severity: "P2" },
+      ]}
+    />,
+  );
+  expect(screen.getAllByRole("button", { name: "延时" })).toHaveLength(1);
+});
+
+test("resolves incident from the row without opening drawer", async () => {
+  renderWithQuery(
+    <IncidentList items={[{ id: "inc-1", title: "HighError", status: "Triggered", severity: "P1", version: 3 }]} />,
+  );
+  await userEvent.click(screen.getByRole("button", { name: "关闭" }));
+  expect(fetchMock).toHaveBeenCalledWith("/api/v1/incidents/inc-1/resolve", expect.anything());
+  expect(screen.queryByRole("dialog", { name: "故障详情" })).not.toBeInTheDocument();
+});
+
+test("shows occurrence count for aggregated incidents", () => {
+  renderWithQuery(
+    <IncidentList
+      items={[{ id: "inc-1", title: "HighError", status: "Triggered", severity: "P1", occurrence_count: 4 }]}
+    />,
+  );
+  expect(screen.getByText("重复 4")).toBeInTheDocument();
+});
+
+test("opens the detail drawer from a row", async () => {
+  fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    if (url.includes("/api/v1/incidents/inc-1") && !url.includes("/ack") && !url.includes("/resolve")) {
+      return jsonResponse(200, {
+        id: "inc-1",
+        title: "HighError",
+        status: "Triggered",
+        severity: "P1",
+        version: 1,
+        events: [{ id: "evt-1", action: "create", source: "ui", created_at: "2026-12-28T01:00:00Z", detail: {} }],
+        alerts: [{ id: "al-1", title: "HighError", severity: "P1", status: "firing", fingerprint: "fp-1" }],
+      });
+    }
+    return jsonResponse(200, { items: [], page: 1, page_size: 20, total: 0 });
+  });
+
+  renderWithQuery(
+    <IncidentList items={[{ id: "inc-1", title: "HighError", status: "Triggered", severity: "P1", version: 1 }]} />,
+  );
+  await userEvent.click(screen.getByRole("button", { name: "HighError" }));
+  expect(await screen.findByRole("dialog", { name: "故障详情" })).toBeInTheDocument();
+  expect(await screen.findByText("时间线")).toBeInTheDocument();
+  expect(screen.getByText("关联 Alert")).toBeInTheDocument();
+});
+
+test("acks the focused incident with keyboard A", async () => {
+  const user = userEvent.setup();
+  renderWithQuery(
+    <IncidentList items={[{ id: "inc-1", title: "HighError", status: "Triggered", severity: "P1", version: 1 }]} />,
+  );
+  screen.getByRole("row", { name: /HighError/ }).focus();
+  await user.keyboard("a");
+  await waitFor(() => {
+    expect(fetchMock).toHaveBeenCalledWith("/api/v1/incidents/inc-1/ack", expect.anything());
+  });
+});
