@@ -8,7 +8,7 @@ select * from silences where id = $1;
 
 -- name: ListSilences :many
 select * from silences
-order by created_at desc, id desc
+order by updated_at desc, id desc
 limit $1 offset $2;
 
 -- name: CountSilences :one
@@ -20,7 +20,8 @@ set service_id = $2,
     matchers = $3,
     starts_at = $4,
     ends_at = $5,
-    comment = $6
+    comment = $6,
+    updated_at = now()
 where id = $1
 returning *;
 

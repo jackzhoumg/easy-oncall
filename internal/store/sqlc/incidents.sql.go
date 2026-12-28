@@ -375,12 +375,15 @@ func (q *Queries) GetOpenStormIncident(ctx context.Context, serviceID pgtype.UUI
 }
 
 const getRecentlyResolvedIncidentByFingerprint = `-- name: GetRecentlyResolvedIncidentByFingerprint :one
-select id, service_id, fingerprint, alert_name, title, severity, status, assignee_id, acknowledged_at, resolved_at, snoozed_until, monitor_recovered, resolve_reason, occurrence_count, version, created_at, updated_at from incidents
-where service_id = $1
-  and fingerprint = $2
-  and status = 'Resolved'
-  and resolved_at >= $3
-order by resolved_at desc, id desc
+select i.id, i.service_id, i.fingerprint, i.alert_name, i.title, i.severity, i.status, i.assignee_id, i.acknowledged_at, i.resolved_at, i.snoozed_until, i.monitor_recovered, i.resolve_reason, i.occurrence_count, i.version, i.created_at, i.updated_at
+from incidents i
+join incident_alerts ia on ia.incident_id = i.id
+join alerts a on a.id = ia.alert_id
+where i.service_id = $1
+  and a.fingerprint = $2
+  and i.status = 'Resolved'
+  and i.resolved_at >= $3
+order by i.resolved_at desc, i.id desc
 limit 1
 `
 
@@ -392,6 +395,46 @@ type GetRecentlyResolvedIncidentByFingerprintParams struct {
 
 func (q *Queries) GetRecentlyResolvedIncidentByFingerprint(ctx context.Context, arg GetRecentlyResolvedIncidentByFingerprintParams) (Incident, error) {
 	row := q.db.QueryRow(ctx, getRecentlyResolvedIncidentByFingerprint, arg.ServiceID, arg.Fingerprint, arg.ResolvedAt)
+	var i Incident
+	err := row.Scan(
+		&i.ID,
+		&i.ServiceID,
+		&i.Fingerprint,
+		&i.AlertName,
+		&i.Title,
+		&i.Severity,
+		&i.Status,
+		&i.AssigneeID,
+		&i.AcknowledgedAt,
+		&i.ResolvedAt,
+		&i.SnoozedUntil,
+		&i.MonitorRecovered,
+		&i.ResolveReason,
+		&i.OccurrenceCount,
+		&i.Version,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const liftSuppressedIncident = `-- name: LiftSuppressedIncident :one
+update incidents
+set status = 'Triggered',
+    updated_at = $2,
+    version = version + 1
+where id = $1
+  and status = 'Suppressed'
+returning id, service_id, fingerprint, alert_name, title, severity, status, assignee_id, acknowledged_at, resolved_at, snoozed_until, monitor_recovered, resolve_reason, occurrence_count, version, created_at, updated_at
+`
+
+type LiftSuppressedIncidentParams struct {
+	ID        pgtype.UUID
+	UpdatedAt pgtype.Timestamptz
+}
+
+func (q *Queries) LiftSuppressedIncident(ctx context.Context, arg LiftSuppressedIncidentParams) (Incident, error) {
+	row := q.db.QueryRow(ctx, liftSuppressedIncident, arg.ID, arg.UpdatedAt)
 	var i Incident
 	err := row.Scan(
 		&i.ID,

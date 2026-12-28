@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"sync"
 	"testing"
 	"time"
 
@@ -480,5 +481,98 @@ func TestProcessIsIdempotent(t *testing.T) {
 	}
 	if p.incidentCount() != 1 {
 		t.Fatalf("incident count = %d, want 1", p.incidentCount())
+	}
+}
+
+func TestExpiredSilenceLiftsExistingSuppressedIncident(t *testing.T) {
+	p := newProcessor(t)
+	p.insertSilence("checkout", map[string]string{"alertname": "HighError"}, p.now.Add(-time.Hour), p.now.Add(time.Hour))
+	id := p.process(p.insertAlert("checkout", "fp-1", "HighError", "firing"))
+	if p.incident(id).Status != "Suppressed" {
+		t.Fatalf("status = %s, want Suppressed", p.incident(id).Status)
+	}
+
+	p.now = p.now.Add(2 * time.Hour)
+	id2 := p.process(p.insertAlert("checkout", "fp-1", "HighError", "firing"))
+	if id2 != id {
+		t.Fatalf("expected existing incident %s, got %s", id, id2)
+	}
+	inc := p.incident(id)
+	if inc.Status != "Triggered" {
+		t.Fatalf("status = %s, want Triggered after silence expired", inc.Status)
+	}
+}
+
+func TestConcurrentProcessSameAlertDoesNotDoubleCount(t *testing.T) {
+	p := newProcessor(t)
+	alertID := p.insertAlert("checkout", "fp-1", "HighError", "firing")
+
+	const n = 8
+	ids := make([]string, n)
+	errs := make([]error, n)
+	var wg sync.WaitGroup
+	wg.Add(n)
+	for i := 0; i < n; i++ {
+		go func(i int) {
+			defer wg.Done()
+			ids[i], errs[i] = p.Process(context.Background(), alertID)
+		}(i)
+	}
+	wg.Wait()
+
+	var incidentID string
+	for i := 0; i < n; i++ {
+		if errs[i] != nil {
+			t.Fatalf("process %d: %v", i, errs[i])
+		}
+		if incidentID == "" {
+			incidentID = ids[i]
+		} else if ids[i] != incidentID {
+			t.Fatalf("incident %s != %s", ids[i], incidentID)
+		}
+	}
+	if p.incidentCount() != 1 {
+		t.Fatalf("incident count = %d, want 1", p.incidentCount())
+	}
+	inc := p.incident(incidentID)
+	if inc.OccurrenceCount != 1 {
+		t.Fatalf("occurrence_count = %d, want 1", inc.OccurrenceCount)
+	}
+}
+
+func TestReopenAggregatedSecondaryFingerprintWithinTwentyFourHours(t *testing.T) {
+	p := newProcessor(t)
+	id := p.process(p.insertAlert("checkout", "fp-a", "HighError", "firing"))
+	idAgg := p.process(p.insertAlert("checkout", "fp-b", "HighError", "firing"))
+	if idAgg != id {
+		t.Fatalf("expected aggregation %s, got %s", id, idAgg)
+	}
+	p.process(p.insertAlert("checkout", "fp-a", "HighError", "resolved"))
+	p.process(p.insertAlert("checkout", "fp-b", "HighError", "resolved"))
+	if p.incident(id).Status != "Resolved" {
+		t.Fatalf("status = %s, want Resolved", p.incident(id).Status)
+	}
+
+	p.now = p.now.Add(23 * time.Hour)
+	id2 := p.process(p.insertAlert("checkout", "fp-b", "HighError", "firing"))
+	if id2 != id {
+		t.Fatalf("expected reopen of aggregated fingerprint incident %s, got %s", id, id2)
+	}
+	if p.incident(id).Status != "Triggered" {
+		t.Fatalf("status = %s, want Triggered", p.incident(id).Status)
+	}
+}
+
+func TestReopenAggregatedSecondaryFingerprintAfterTwentyFourHoursCreatesNew(t *testing.T) {
+	p := newProcessor(t)
+	id := p.process(p.insertAlert("checkout", "fp-a", "HighError", "firing"))
+	p.process(p.insertAlert("checkout", "fp-b", "HighError", "firing"))
+	p.process(p.insertAlert("checkout", "fp-a", "HighError", "resolved"))
+	p.process(p.insertAlert("checkout", "fp-b", "HighError", "resolved"))
+
+	p.now = p.now.Add(24*time.Hour + time.Second)
+	id2 := p.process(p.insertAlert("checkout", "fp-b", "HighError", "firing"))
+	if id2 == id {
+		t.Fatal("expected new incident after 24h for aggregated secondary fingerprint")
 	}
 }

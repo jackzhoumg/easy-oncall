@@ -25,7 +25,7 @@ func (q *Queries) CountSilences(ctx context.Context) (int64, error) {
 const createSilence = `-- name: CreateSilence :one
 insert into silences (service_id, matchers, starts_at, ends_at, created_by, comment)
 values ($1, $2, $3, $4, $5, $6)
-returning id, service_id, matchers, starts_at, ends_at, created_by, comment, created_at
+returning id, service_id, matchers, starts_at, ends_at, created_by, comment, created_at, updated_at
 `
 
 type CreateSilenceParams struct {
@@ -56,6 +56,7 @@ func (q *Queries) CreateSilence(ctx context.Context, arg CreateSilenceParams) (S
 		&i.CreatedBy,
 		&i.Comment,
 		&i.CreatedAt,
+		&i.UpdatedAt,
 	)
 	return i, err
 }
@@ -70,7 +71,7 @@ func (q *Queries) DeleteSilence(ctx context.Context, id pgtype.UUID) error {
 }
 
 const getSilence = `-- name: GetSilence :one
-select id, service_id, matchers, starts_at, ends_at, created_by, comment, created_at from silences where id = $1
+select id, service_id, matchers, starts_at, ends_at, created_by, comment, created_at, updated_at from silences where id = $1
 `
 
 func (q *Queries) GetSilence(ctx context.Context, id pgtype.UUID) (Silence, error) {
@@ -85,12 +86,13 @@ func (q *Queries) GetSilence(ctx context.Context, id pgtype.UUID) (Silence, erro
 		&i.CreatedBy,
 		&i.Comment,
 		&i.CreatedAt,
+		&i.UpdatedAt,
 	)
 	return i, err
 }
 
 const listActiveSilences = `-- name: ListActiveSilences :many
-select id, service_id, matchers, starts_at, ends_at, created_by, comment, created_at from silences
+select id, service_id, matchers, starts_at, ends_at, created_by, comment, created_at, updated_at from silences
 where starts_at <= $1
   and ends_at >= $1
 order by created_at desc, id desc
@@ -114,6 +116,7 @@ func (q *Queries) ListActiveSilences(ctx context.Context, startsAt pgtype.Timest
 			&i.CreatedBy,
 			&i.Comment,
 			&i.CreatedAt,
+			&i.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -126,8 +129,8 @@ func (q *Queries) ListActiveSilences(ctx context.Context, startsAt pgtype.Timest
 }
 
 const listSilences = `-- name: ListSilences :many
-select id, service_id, matchers, starts_at, ends_at, created_by, comment, created_at from silences
-order by created_at desc, id desc
+select id, service_id, matchers, starts_at, ends_at, created_by, comment, created_at, updated_at from silences
+order by updated_at desc, id desc
 limit $1 offset $2
 `
 
@@ -154,6 +157,7 @@ func (q *Queries) ListSilences(ctx context.Context, arg ListSilencesParams) ([]S
 			&i.CreatedBy,
 			&i.Comment,
 			&i.CreatedAt,
+			&i.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -171,9 +175,10 @@ set service_id = $2,
     matchers = $3,
     starts_at = $4,
     ends_at = $5,
-    comment = $6
+    comment = $6,
+    updated_at = now()
 where id = $1
-returning id, service_id, matchers, starts_at, ends_at, created_by, comment, created_at
+returning id, service_id, matchers, starts_at, ends_at, created_by, comment, created_at, updated_at
 `
 
 type UpdateSilenceParams struct {
@@ -204,6 +209,7 @@ func (q *Queries) UpdateSilence(ctx context.Context, arg UpdateSilenceParams) (S
 		&i.CreatedBy,
 		&i.Comment,
 		&i.CreatedAt,
+		&i.UpdatedAt,
 	)
 	return i, err
 }
