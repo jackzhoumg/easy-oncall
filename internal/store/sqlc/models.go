@@ -31,6 +31,7 @@ type EscalationPolicy struct {
 	AckEscalateSeconds int32
 	LoopLastLevel      bool
 	CreatedAt          pgtype.Timestamptz
+	UpdatedAt          pgtype.Timestamptz
 }
 
 type EscalationStep struct {
@@ -163,6 +164,7 @@ type Service struct {
 	AggregateWindowSeconds int32
 	IgnoreLabels           []string
 	CreatedAt              pgtype.Timestamptz
+	UpdatedAt              pgtype.Timestamptz
 }
 
 type Session struct {
@@ -188,6 +190,7 @@ type Team struct {
 	ID        pgtype.UUID
 	Name      string
 	CreatedAt pgtype.Timestamptz
+	UpdatedAt pgtype.Timestamptz
 }
 
 type TeamMember struct {
@@ -205,4 +208,5 @@ type User struct {
 	FeishuOpenID pgtype.Text
 	Phone        pgtype.Text
 	CreatedAt    pgtype.Timestamptz
+	UpdatedAt    pgtype.Timestamptz
 }

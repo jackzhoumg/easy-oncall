@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/jackzhoumg/easy-oncall/internal/config"
 )
 
 func TestMemberCannotCreateService(t *testing.T) {
@@ -451,6 +452,18 @@ func TestAdminCRUDReadUpdateDelete(t *testing.T) {
 	if list.Code != http.StatusOK {
 		t.Fatalf("list users got %d", list.Code)
 	}
+	var listed struct {
+		Items    []map[string]any `json:"items"`
+		Page     int              `json:"page"`
+		PageSize int              `json:"page_size"`
+		Total    int              `json:"total"`
+	}
+	if err := json.Unmarshal(list.Body.Bytes(), &listed); err != nil {
+		t.Fatalf("list users must be paginated object: %v body %s", err, list.Body.String())
+	}
+	if listed.Page != 1 || listed.PageSize != 20 || listed.Total < 1 || len(listed.Items) < 1 {
+		t.Fatalf("unexpected list payload %+v", listed)
+	}
 
 	created := doJSON(t, srv, adminCookie, "POST", "/api/v1/users", map[string]any{
 		"username":     "bob",
@@ -503,4 +516,442 @@ func lookupUserID(t *testing.T, srv *testServer, username string) string {
 		t.Fatal(err)
 	}
 	return formatUUID(id)
+}
+
+type paginatedList struct {
+	Items    []map[string]any `json:"items"`
+	Page     int              `json:"page"`
+	PageSize int              `json:"page_size"`
+	Total    int              `json:"total"`
+}
+
+func decodePaginatedList(t *testing.T, res jsonResult) paginatedList {
+	t.Helper()
+	if res.Code != http.StatusOK {
+		t.Fatalf("list got %d body %s", res.Code, res.Body.String())
+	}
+	var listed paginatedList
+	if err := json.Unmarshal(res.Body.Bytes(), &listed); err != nil {
+		t.Fatalf("list must be paginated object: %v body %s", err, res.Body.String())
+	}
+	return listed
+}
+
+func TestConfigListsPaginateAndDefaultUpdatedAtDesc(t *testing.T) {
+	srv := newTestServer(t)
+	adminCookie := login(t, srv, "admin", "admin-pass")
+	ctx := context.Background()
+
+	for _, path := range []string{"/api/v1/users", "/api/v1/teams", "/api/v1/services", "/api/v1/escalation-policies"} {
+		listed := decodePaginatedList(t, doJSON(t, srv, adminCookie, "GET", path, nil))
+		if listed.Page != 1 || listed.PageSize != 20 {
+			t.Fatalf("%s default page=%d page_size=%d", path, listed.Page, listed.PageSize)
+		}
+		if listed.Items == nil {
+			t.Fatalf("%s items must be an array, got %+v", path, listed)
+		}
+	}
+
+	first := doJSON(t, srv, adminCookie, "POST", "/api/v1/users", map[string]any{
+		"username": "older", "password": "older-pass", "display_name": "Older", "role": "member",
+	})
+	if first.Code != http.StatusCreated {
+		t.Fatalf("create older user got %d body %s", first.Code, first.Body.String())
+	}
+	var older struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(first.Body.Bytes(), &older); err != nil {
+		t.Fatal(err)
+	}
+	second := doJSON(t, srv, adminCookie, "POST", "/api/v1/users", map[string]any{
+		"username": "newer", "password": "newer-pass", "display_name": "Newer", "role": "member",
+	})
+	if second.Code != http.StatusCreated {
+		t.Fatalf("create newer user got %d body %s", second.Code, second.Body.String())
+	}
+	var newer struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(second.Body.Bytes(), &newer); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := srv.DB.Exec(ctx, `update users set updated_at = now() - interval '2 minutes' where id = $1`, older.ID); err != nil {
+		t.Fatalf("users.updated_at missing: %v", err)
+	}
+	if _, err := srv.DB.Exec(ctx, `update users set updated_at = now() - interval '1 minute' where id = $1`, newer.ID); err != nil {
+		t.Fatal(err)
+	}
+	updated := doJSON(t, srv, adminCookie, "PUT", "/api/v1/users/"+older.ID, map[string]any{
+		"display_name": "Older Updated",
+		"role":         "member",
+	})
+	if updated.Code != http.StatusOK {
+		t.Fatalf("update older user got %d body %s", updated.Code, updated.Body.String())
+	}
+
+	page1 := decodePaginatedList(t, doJSON(t, srv, adminCookie, "GET", "/api/v1/users?page=1&page_size=2", nil))
+	if page1.Page != 1 || page1.PageSize != 2 || page1.Total < 4 || len(page1.Items) != 2 {
+		t.Fatalf("users page1 = %+v", page1)
+	}
+	if page1.Items[0]["id"] != older.ID {
+		t.Fatalf("users not ordered by updated_at desc: first=%v want %s", page1.Items[0]["id"], older.ID)
+	}
+	page2 := decodePaginatedList(t, doJSON(t, srv, adminCookie, "GET", "/api/v1/users?page=2&page_size=2", nil))
+	if page2.Page != 2 || page2.PageSize != 2 || len(page2.Items) != 2 {
+		t.Fatalf("users page2 = %+v", page2)
+	}
+
+	teamA := doJSON(t, srv, adminCookie, "POST", "/api/v1/teams", map[string]any{"name": "team-a"})
+	teamB := doJSON(t, srv, adminCookie, "POST", "/api/v1/teams", map[string]any{"name": "team-b"})
+	if teamA.Code != http.StatusCreated || teamB.Code != http.StatusCreated {
+		t.Fatalf("create teams got %d %d", teamA.Code, teamB.Code)
+	}
+	var createdTeamA, createdTeamB struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(teamA.Body.Bytes(), &createdTeamA); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(teamB.Body.Bytes(), &createdTeamB); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := srv.DB.Exec(ctx, `update teams set updated_at = now() - interval '2 minutes' where id = $1`, createdTeamA.ID); err != nil {
+		t.Fatalf("teams.updated_at missing: %v", err)
+	}
+	if put := doJSON(t, srv, adminCookie, "PUT", "/api/v1/teams/"+createdTeamA.ID, map[string]any{"name": "team-a"}); put.Code != http.StatusOK {
+		t.Fatalf("touch team got %d body %s", put.Code, put.Body.String())
+	}
+	teams := decodePaginatedList(t, doJSON(t, srv, adminCookie, "GET", "/api/v1/teams?page_size=1", nil))
+	if teams.Page != 1 || teams.PageSize != 1 || teams.Total < 2 || len(teams.Items) != 1 {
+		t.Fatalf("teams page = %+v", teams)
+	}
+	if teams.Items[0]["id"] != createdTeamA.ID {
+		t.Fatalf("teams not ordered by updated_at desc: first=%v want %s", teams.Items[0]["id"], createdTeamA.ID)
+	}
+
+	svcA := doJSON(t, srv, adminCookie, "POST", "/api/v1/services", map[string]any{
+		"name": "svc-a", "escalation_policy_id": srv.AdminPolicyID,
+	})
+	svcB := doJSON(t, srv, adminCookie, "POST", "/api/v1/services", map[string]any{
+		"name": "svc-b", "escalation_policy_id": srv.AdminPolicyID,
+	})
+	if svcA.Code != http.StatusCreated || svcB.Code != http.StatusCreated {
+		t.Fatalf("create services got %d %d", svcA.Code, svcB.Code)
+	}
+	var createdSvcA struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(svcA.Body.Bytes(), &createdSvcA); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := srv.DB.Exec(ctx, `update services set updated_at = now() - interval '2 minutes' where id = $1`, createdSvcA.ID); err != nil {
+		t.Fatalf("services.updated_at missing: %v", err)
+	}
+	if put := doJSON(t, srv, adminCookie, "PUT", "/api/v1/services/"+createdSvcA.ID, map[string]any{"name": "svc-a"}); put.Code != http.StatusOK {
+		t.Fatalf("touch service got %d body %s", put.Code, put.Body.String())
+	}
+	services := decodePaginatedList(t, doJSON(t, srv, adminCookie, "GET", "/api/v1/services?page_size=1", nil))
+	if services.Items[0]["id"] != createdSvcA.ID {
+		t.Fatalf("services not ordered by updated_at desc: first=%v want %s", services.Items[0]["id"], createdSvcA.ID)
+	}
+
+	adminID := lookupUserID(t, srv, "admin")
+	polA := doJSON(t, srv, adminCookie, "POST", "/api/v1/escalation-policies", map[string]any{
+		"name": "policy-a",
+		"steps": []map[string]any{
+			{"step_order": 1, "wait_seconds": 300, "target_type": "user", "target_id": adminID},
+		},
+	})
+	polB := doJSON(t, srv, adminCookie, "POST", "/api/v1/escalation-policies", map[string]any{
+		"name": "policy-b",
+		"steps": []map[string]any{
+			{"step_order": 1, "wait_seconds": 300, "target_type": "user", "target_id": adminID},
+		},
+	})
+	if polA.Code != http.StatusCreated || polB.Code != http.StatusCreated {
+		t.Fatalf("create policies got %d %d body %s %s", polA.Code, polB.Code, polA.Body.String(), polB.Body.String())
+	}
+	var createdPolA struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(polA.Body.Bytes(), &createdPolA); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := srv.DB.Exec(ctx, `update escalation_policies set updated_at = now() - interval '2 minutes' where id = $1`, createdPolA.ID); err != nil {
+		t.Fatalf("escalation_policies.updated_at missing: %v", err)
+	}
+	if put := doJSON(t, srv, adminCookie, "PUT", "/api/v1/escalation-policies/"+createdPolA.ID, map[string]any{"name": "policy-a"}); put.Code != http.StatusOK {
+		t.Fatalf("touch policy got %d body %s", put.Code, put.Body.String())
+	}
+	policies := decodePaginatedList(t, doJSON(t, srv, adminCookie, "GET", "/api/v1/escalation-policies?page_size=1", nil))
+	if policies.Items[0]["id"] != createdPolA.ID {
+		t.Fatalf("policies not ordered by updated_at desc: first=%v want %s", policies.Items[0]["id"], createdPolA.ID)
+	}
+}
+
+func TestProtectBuiltinUnroutedServiceAndAdminOnlyPolicy(t *testing.T) {
+	srv := newTestServer(t)
+	adminCookie := login(t, srv, "admin", "admin-pass")
+	ctx := context.Background()
+
+	var unroutedID, adminPolicyID string
+	if err := srv.DB.QueryRow(ctx, `select id::text, escalation_policy_id::text from services where name='unrouted'`).Scan(&unroutedID, &adminPolicyID); err != nil {
+		t.Fatal(err)
+	}
+
+	delSvc := doJSON(t, srv, adminCookie, "DELETE", "/api/v1/services/"+unroutedID, nil)
+	if delSvc.Code != http.StatusConflict {
+		t.Fatalf("delete unrouted got %d body %s", delSvc.Code, delSvc.Body.String())
+	}
+	rename := doJSON(t, srv, adminCookie, "PUT", "/api/v1/services/"+unroutedID, map[string]any{
+		"name": "catchall",
+	})
+	if rename.Code != http.StatusConflict {
+		t.Fatalf("rename unrouted got %d body %s", rename.Code, rename.Body.String())
+	}
+
+	adminID := lookupUserID(t, srv, "admin")
+	otherPolicy := doJSON(t, srv, adminCookie, "POST", "/api/v1/escalation-policies", map[string]any{
+		"name": "other-policy",
+		"steps": []map[string]any{
+			{"step_order": 1, "wait_seconds": 300, "target_type": "user", "target_id": adminID},
+		},
+	})
+	if otherPolicy.Code != http.StatusCreated {
+		t.Fatalf("create other policy got %d body %s", otherPolicy.Code, otherPolicy.Body.String())
+	}
+	var other struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(otherPolicy.Body.Bytes(), &other); err != nil {
+		t.Fatal(err)
+	}
+	rebind := doJSON(t, srv, adminCookie, "PUT", "/api/v1/services/"+unroutedID, map[string]any{
+		"escalation_policy_id": other.ID,
+	})
+	if rebind.Code != http.StatusConflict {
+		t.Fatalf("rebind unrouted got %d body %s", rebind.Code, rebind.Body.String())
+	}
+
+	delPolicy := doJSON(t, srv, adminCookie, "DELETE", "/api/v1/escalation-policies/"+adminPolicyID, nil)
+	if delPolicy.Code != http.StatusConflict {
+		t.Fatalf("delete admin-only policy got %d body %s", delPolicy.Code, delPolicy.Body.String())
+	}
+
+	if _, err := srv.DB.Exec(ctx, `update services set escalation_policy_id=$1 where id=$2`, other.ID, unroutedID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := srv.DB.Exec(ctx, `update escalation_steps set target_id=$1 where policy_id=$2`, lookupUserID(t, srv, "member"), adminPolicyID); err != nil {
+		t.Fatal(err)
+	}
+	cfg := srvConfig(t)
+	api := New(cfg, srv.DB)
+	if err := api.BootstrapDefaults(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var boundPolicy, targetType, targetID string
+	if err := srv.DB.QueryRow(ctx, `
+		select s.escalation_policy_id::text, st.target_type, st.target_id::text
+		from services s
+		join escalation_steps st on st.policy_id = s.escalation_policy_id
+		where s.name='unrouted'
+		order by st.step_order
+		limit 1`).Scan(&boundPolicy, &targetType, &targetID); err != nil {
+		t.Fatal(err)
+	}
+	if boundPolicy != adminPolicyID {
+		t.Fatalf("unrouted policy = %s, want admin-only %s", boundPolicy, adminPolicyID)
+	}
+	if targetType != "user" || targetID != adminID {
+		t.Fatalf("admin-only first step = %s %s, want user %s", targetType, targetID, adminID)
+	}
+}
+
+func TestDeleteUserOrTeamConflictWhenEscalationTargetRemains(t *testing.T) {
+	srv := newTestServer(t)
+	adminCookie := login(t, srv, "admin", "admin-pass")
+
+	created := doJSON(t, srv, adminCookie, "POST", "/api/v1/users", map[string]any{
+		"username": "oncall", "password": "oncall-pass", "display_name": "Oncall", "role": "member",
+	})
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create user got %d body %s", created.Code, created.Body.String())
+	}
+	var user struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(created.Body.Bytes(), &user); err != nil {
+		t.Fatal(err)
+	}
+	teamRes := doJSON(t, srv, adminCookie, "POST", "/api/v1/teams", map[string]any{
+		"name": "oncall-team", "member_ids": []string{user.ID},
+	})
+	if teamRes.Code != http.StatusCreated {
+		t.Fatalf("create team got %d body %s", teamRes.Code, teamRes.Body.String())
+	}
+	var team struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(teamRes.Body.Bytes(), &team); err != nil {
+		t.Fatal(err)
+	}
+
+	userPolicy := doJSON(t, srv, adminCookie, "POST", "/api/v1/escalation-policies", map[string]any{
+		"name": "user-target",
+		"steps": []map[string]any{
+			{"step_order": 1, "wait_seconds": 300, "target_type": "user", "target_id": user.ID},
+		},
+	})
+	if userPolicy.Code != http.StatusCreated {
+		t.Fatalf("create user policy got %d body %s", userPolicy.Code, userPolicy.Body.String())
+	}
+	delUser := doJSON(t, srv, adminCookie, "DELETE", "/api/v1/users/"+user.ID, nil)
+	if delUser.Code != http.StatusConflict {
+		t.Fatalf("delete referenced user got %d body %s", delUser.Code, delUser.Body.String())
+	}
+
+	teamPolicy := doJSON(t, srv, adminCookie, "POST", "/api/v1/escalation-policies", map[string]any{
+		"name": "team-target",
+		"steps": []map[string]any{
+			{"step_order": 1, "wait_seconds": 300, "target_type": "team", "target_id": team.ID},
+		},
+	})
+	if teamPolicy.Code != http.StatusCreated {
+		t.Fatalf("create team policy got %d body %s", teamPolicy.Code, teamPolicy.Body.String())
+	}
+	delTeam := doJSON(t, srv, adminCookie, "DELETE", "/api/v1/teams/"+team.ID, nil)
+	if delTeam.Code != http.StatusConflict {
+		t.Fatalf("delete referenced team got %d body %s", delTeam.Code, delTeam.Body.String())
+	}
+}
+
+func TestCannotDeleteOrDemoteLastAdmin(t *testing.T) {
+	srv := newTestServer(t)
+	adminCookie := login(t, srv, "admin", "admin-pass")
+	adminID := lookupUserID(t, srv, "admin")
+
+	del := doJSON(t, srv, adminCookie, "DELETE", "/api/v1/users/"+adminID, nil)
+	if del.Code != http.StatusConflict {
+		t.Fatalf("delete last admin got %d body %s", del.Code, del.Body.String())
+	}
+	demote := doJSON(t, srv, adminCookie, "PUT", "/api/v1/users/"+adminID, map[string]any{
+		"display_name": "Admin",
+		"role":         "member",
+	})
+	if demote.Code != http.StatusConflict {
+		t.Fatalf("demote last admin got %d body %s", demote.Code, demote.Body.String())
+	}
+
+	second := doJSON(t, srv, adminCookie, "POST", "/api/v1/users", map[string]any{
+		"username": "admin2", "password": "admin2-pass", "display_name": "Admin Two", "role": "admin",
+	})
+	if second.Code != http.StatusCreated {
+		t.Fatalf("create second admin got %d body %s", second.Code, second.Body.String())
+	}
+	ok := doJSON(t, srv, adminCookie, "PUT", "/api/v1/users/"+adminID, map[string]any{
+		"display_name": "Admin",
+		"role":         "member",
+	})
+	if ok.Code != http.StatusOK {
+		t.Fatalf("demote non-last admin got %d body %s", ok.Code, ok.Body.String())
+	}
+}
+
+func TestBootstrapRebindsAdminOnlyPolicyToCurrentAdmin(t *testing.T) {
+	srv := newTestServer(t)
+	ctx := context.Background()
+	adminID := lookupUserID(t, srv, "admin")
+	memberID := lookupUserID(t, srv, "member")
+
+	if _, err := srv.DB.Exec(ctx, `
+		update escalation_steps
+		set target_id = $1
+		where policy_id = (select id from escalation_policies where name='admin-only')`, memberID); err != nil {
+		t.Fatal(err)
+	}
+	api := New(srvConfig(t), srv.DB)
+	if err := api.BootstrapDefaults(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var targetID string
+	if err := srv.DB.QueryRow(ctx, `
+		select target_id::text
+		from escalation_steps
+		where policy_id = (select id from escalation_policies where name='admin-only')
+		order by step_order
+		limit 1`).Scan(&targetID); err != nil {
+		t.Fatal(err)
+	}
+	if targetID != adminID {
+		t.Fatalf("rebound target = %s, want admin %s", targetID, adminID)
+	}
+}
+
+func TestUpdateTeamOmittingMemberIDsKeepsMembers(t *testing.T) {
+	srv := newTestServer(t)
+	adminCookie := login(t, srv, "admin", "admin-pass")
+	adminID := lookupUserID(t, srv, "admin")
+	memberID := lookupUserID(t, srv, "member")
+
+	created := doJSON(t, srv, adminCookie, "POST", "/api/v1/teams", map[string]any{
+		"name":       "sre",
+		"member_ids": []string{adminID, memberID},
+	})
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create team got %d body %s", created.Code, created.Body.String())
+	}
+	var team struct {
+		ID        string   `json:"id"`
+		Name      string   `json:"name"`
+		MemberIDs []string `json:"member_ids"`
+	}
+	if err := json.Unmarshal(created.Body.Bytes(), &team); err != nil {
+		t.Fatal(err)
+	}
+
+	updated := doJSON(t, srv, adminCookie, "PUT", "/api/v1/teams/"+team.ID, map[string]any{
+		"name": "sre-renamed",
+	})
+	if updated.Code != http.StatusOK {
+		t.Fatalf("update team got %d body %s", updated.Code, updated.Body.String())
+	}
+	if err := json.Unmarshal(updated.Body.Bytes(), &team); err != nil {
+		t.Fatal(err)
+	}
+	got := doJSON(t, srv, adminCookie, "GET", "/api/v1/teams/"+team.ID, nil)
+	if err := json.Unmarshal(got.Body.Bytes(), &team); err != nil {
+		t.Fatal(err)
+	}
+	if team.Name != "sre-renamed" {
+		t.Fatalf("name = %s", team.Name)
+	}
+	if len(team.MemberIDs) != 2 {
+		t.Fatalf("omitted member_ids cleared members: %v", team.MemberIDs)
+	}
+
+	cleared := doJSON(t, srv, adminCookie, "PUT", "/api/v1/teams/"+team.ID, map[string]any{
+		"name":       "sre-renamed",
+		"member_ids": []string{},
+	})
+	if cleared.Code != http.StatusOK {
+		t.Fatalf("explicit empty member_ids got %d body %s", cleared.Code, cleared.Body.String())
+	}
+	if err := json.Unmarshal(cleared.Body.Bytes(), &team); err != nil {
+		t.Fatal(err)
+	}
+	if len(team.MemberIDs) != 0 {
+		t.Fatalf("explicit empty member_ids did not clear: %v", team.MemberIDs)
+	}
+}
+
+func srvConfig(t *testing.T) config.Config {
+	t.Helper()
+	return config.Config{
+		HTTPAddr:          ":0",
+		DatabaseURL:       "",
+		MasterKey:         "0123456789abcdef0123456789abcdef",
+		SessionCookieName: "easy_oncall_session",
+	}
 }

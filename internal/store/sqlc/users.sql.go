@@ -11,10 +11,32 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const countAdmins = `-- name: CountAdmins :one
+select count(*) from users where role = 'admin'
+`
+
+func (q *Queries) CountAdmins(ctx context.Context) (int64, error) {
+	row := q.db.QueryRow(ctx, countAdmins)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countUsers = `-- name: CountUsers :one
+select count(*) from users
+`
+
+func (q *Queries) CountUsers(ctx context.Context) (int64, error) {
+	row := q.db.QueryRow(ctx, countUsers)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const createUser = `-- name: CreateUser :one
 insert into users (username, password_hash, display_name, role, wecom_userid, feishu_open_id, phone)
 values ($1, $2, $3, $4, $5, $6, $7)
-returning id, username, password_hash, display_name, role, wecom_userid, feishu_open_id, phone, created_at
+returning id, username, password_hash, display_name, role, wecom_userid, feishu_open_id, phone, created_at, updated_at
 `
 
 type CreateUserParams struct {
@@ -48,6 +70,7 @@ func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) (User, e
 		&i.FeishuOpenID,
 		&i.Phone,
 		&i.CreatedAt,
+		&i.UpdatedAt,
 	)
 	return i, err
 }
@@ -80,7 +103,7 @@ func (q *Queries) DeleteUserTeamMemberships(ctx context.Context, userID pgtype.U
 }
 
 const getUserByID = `-- name: GetUserByID :one
-select id, username, password_hash, display_name, role, wecom_userid, feishu_open_id, phone, created_at from users where id = $1
+select id, username, password_hash, display_name, role, wecom_userid, feishu_open_id, phone, created_at, updated_at from users where id = $1
 `
 
 func (q *Queries) GetUserByID(ctx context.Context, id pgtype.UUID) (User, error) {
@@ -96,12 +119,13 @@ func (q *Queries) GetUserByID(ctx context.Context, id pgtype.UUID) (User, error)
 		&i.FeishuOpenID,
 		&i.Phone,
 		&i.CreatedAt,
+		&i.UpdatedAt,
 	)
 	return i, err
 }
 
 const getUserByUsername = `-- name: GetUserByUsername :one
-select id, username, password_hash, display_name, role, wecom_userid, feishu_open_id, phone, created_at from users where username = $1
+select id, username, password_hash, display_name, role, wecom_userid, feishu_open_id, phone, created_at, updated_at from users where username = $1
 `
 
 func (q *Queries) GetUserByUsername(ctx context.Context, username string) (User, error) {
@@ -117,16 +141,23 @@ func (q *Queries) GetUserByUsername(ctx context.Context, username string) (User,
 		&i.FeishuOpenID,
 		&i.Phone,
 		&i.CreatedAt,
+		&i.UpdatedAt,
 	)
 	return i, err
 }
 
 const listUsers = `-- name: ListUsers :many
-select id, username, password_hash, display_name, role, wecom_userid, feishu_open_id, phone, created_at from users order by created_at
+select id, username, password_hash, display_name, role, wecom_userid, feishu_open_id, phone, created_at, updated_at from users order by updated_at desc, id desc
+limit $1 offset $2
 `
 
-func (q *Queries) ListUsers(ctx context.Context) ([]User, error) {
-	rows, err := q.db.Query(ctx, listUsers)
+type ListUsersParams struct {
+	Limit  int32
+	Offset int32
+}
+
+func (q *Queries) ListUsers(ctx context.Context, arg ListUsersParams) ([]User, error) {
+	rows, err := q.db.Query(ctx, listUsers, arg.Limit, arg.Offset)
 	if err != nil {
 		return nil, err
 	}
@@ -144,6 +175,7 @@ func (q *Queries) ListUsers(ctx context.Context) ([]User, error) {
 			&i.FeishuOpenID,
 			&i.Phone,
 			&i.CreatedAt,
+			&i.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -161,9 +193,10 @@ set display_name = $2,
     role = $3,
     wecom_userid = $4,
     feishu_open_id = $5,
-    phone = $6
+    phone = $6,
+    updated_at = now()
 where id = $1
-returning id, username, password_hash, display_name, role, wecom_userid, feishu_open_id, phone, created_at
+returning id, username, password_hash, display_name, role, wecom_userid, feishu_open_id, phone, created_at, updated_at
 `
 
 type UpdateUserParams struct {
@@ -195,12 +228,13 @@ func (q *Queries) UpdateUser(ctx context.Context, arg UpdateUserParams) (User, e
 		&i.FeishuOpenID,
 		&i.Phone,
 		&i.CreatedAt,
+		&i.UpdatedAt,
 	)
 	return i, err
 }
 
 const updateUserPassword = `-- name: UpdateUserPassword :exec
-update users set password_hash = $2 where id = $1
+update users set password_hash = $2, updated_at = now() where id = $1
 `
 
 type UpdateUserPasswordParams struct {

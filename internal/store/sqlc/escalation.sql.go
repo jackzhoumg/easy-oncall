@@ -11,6 +11,33 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const countEscalationPolicies = `-- name: CountEscalationPolicies :one
+select count(*) from escalation_policies
+`
+
+func (q *Queries) CountEscalationPolicies(ctx context.Context) (int64, error) {
+	row := q.db.QueryRow(ctx, countEscalationPolicies)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countEscalationStepsByTarget = `-- name: CountEscalationStepsByTarget :one
+select count(*) from escalation_steps where target_type = $1 and target_id = $2
+`
+
+type CountEscalationStepsByTargetParams struct {
+	TargetType string
+	TargetID   pgtype.UUID
+}
+
+func (q *Queries) CountEscalationStepsByTarget(ctx context.Context, arg CountEscalationStepsByTargetParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countEscalationStepsByTarget, arg.TargetType, arg.TargetID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countServicesByPolicy = `-- name: CountServicesByPolicy :one
 select count(*) from services where escalation_policy_id = $1
 `
@@ -25,7 +52,7 @@ func (q *Queries) CountServicesByPolicy(ctx context.Context, escalationPolicyID 
 const createEscalationPolicy = `-- name: CreateEscalationPolicy :one
 insert into escalation_policies (name, ack_timeout_seconds, ack_escalate_seconds, loop_last_level)
 values ($1, $2, $3, $4)
-returning id, name, ack_timeout_seconds, ack_escalate_seconds, loop_last_level, created_at
+returning id, name, ack_timeout_seconds, ack_escalate_seconds, loop_last_level, created_at, updated_at
 `
 
 type CreateEscalationPolicyParams struct {
@@ -50,6 +77,7 @@ func (q *Queries) CreateEscalationPolicy(ctx context.Context, arg CreateEscalati
 		&i.AckEscalateSeconds,
 		&i.LoopLastLevel,
 		&i.CreatedAt,
+		&i.UpdatedAt,
 	)
 	return i, err
 }
@@ -107,7 +135,7 @@ func (q *Queries) DeleteEscalationSteps(ctx context.Context, policyID pgtype.UUI
 }
 
 const getEscalationPolicy = `-- name: GetEscalationPolicy :one
-select id, name, ack_timeout_seconds, ack_escalate_seconds, loop_last_level, created_at from escalation_policies where id = $1
+select id, name, ack_timeout_seconds, ack_escalate_seconds, loop_last_level, created_at, updated_at from escalation_policies where id = $1
 `
 
 func (q *Queries) GetEscalationPolicy(ctx context.Context, id pgtype.UUID) (EscalationPolicy, error) {
@@ -120,12 +148,13 @@ func (q *Queries) GetEscalationPolicy(ctx context.Context, id pgtype.UUID) (Esca
 		&i.AckEscalateSeconds,
 		&i.LoopLastLevel,
 		&i.CreatedAt,
+		&i.UpdatedAt,
 	)
 	return i, err
 }
 
 const getEscalationPolicyByName = `-- name: GetEscalationPolicyByName :one
-select id, name, ack_timeout_seconds, ack_escalate_seconds, loop_last_level, created_at from escalation_policies where name = $1
+select id, name, ack_timeout_seconds, ack_escalate_seconds, loop_last_level, created_at, updated_at from escalation_policies where name = $1
 `
 
 func (q *Queries) GetEscalationPolicyByName(ctx context.Context, name string) (EscalationPolicy, error) {
@@ -138,16 +167,23 @@ func (q *Queries) GetEscalationPolicyByName(ctx context.Context, name string) (E
 		&i.AckEscalateSeconds,
 		&i.LoopLastLevel,
 		&i.CreatedAt,
+		&i.UpdatedAt,
 	)
 	return i, err
 }
 
 const listEscalationPolicies = `-- name: ListEscalationPolicies :many
-select id, name, ack_timeout_seconds, ack_escalate_seconds, loop_last_level, created_at from escalation_policies order by created_at
+select id, name, ack_timeout_seconds, ack_escalate_seconds, loop_last_level, created_at, updated_at from escalation_policies order by updated_at desc, id desc
+limit $1 offset $2
 `
 
-func (q *Queries) ListEscalationPolicies(ctx context.Context) ([]EscalationPolicy, error) {
-	rows, err := q.db.Query(ctx, listEscalationPolicies)
+type ListEscalationPoliciesParams struct {
+	Limit  int32
+	Offset int32
+}
+
+func (q *Queries) ListEscalationPolicies(ctx context.Context, arg ListEscalationPoliciesParams) ([]EscalationPolicy, error) {
+	rows, err := q.db.Query(ctx, listEscalationPolicies, arg.Limit, arg.Offset)
 	if err != nil {
 		return nil, err
 	}
@@ -162,6 +198,7 @@ func (q *Queries) ListEscalationPolicies(ctx context.Context) ([]EscalationPolic
 			&i.AckEscalateSeconds,
 			&i.LoopLastLevel,
 			&i.CreatedAt,
+			&i.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -209,9 +246,10 @@ update escalation_policies
 set name = $2,
     ack_timeout_seconds = $3,
     ack_escalate_seconds = $4,
-    loop_last_level = $5
+    loop_last_level = $5,
+    updated_at = now()
 where id = $1
-returning id, name, ack_timeout_seconds, ack_escalate_seconds, loop_last_level, created_at
+returning id, name, ack_timeout_seconds, ack_escalate_seconds, loop_last_level, created_at, updated_at
 `
 
 type UpdateEscalationPolicyParams struct {
@@ -238,6 +276,25 @@ func (q *Queries) UpdateEscalationPolicy(ctx context.Context, arg UpdateEscalati
 		&i.AckEscalateSeconds,
 		&i.LoopLastLevel,
 		&i.CreatedAt,
+		&i.UpdatedAt,
 	)
 	return i, err
+}
+
+const updateEscalationStepTarget = `-- name: UpdateEscalationStepTarget :exec
+update escalation_steps
+set target_type = $2,
+    target_id = $3
+where id = $1
+`
+
+type UpdateEscalationStepTargetParams struct {
+	ID         pgtype.UUID
+	TargetType string
+	TargetID   pgtype.UUID
+}
+
+func (q *Queries) UpdateEscalationStepTarget(ctx context.Context, arg UpdateEscalationStepTargetParams) error {
+	_, err := q.db.Exec(ctx, updateEscalationStepTarget, arg.ID, arg.TargetType, arg.TargetID)
+	return err
 }

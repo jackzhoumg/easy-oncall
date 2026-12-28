@@ -25,14 +25,30 @@ func (q *Queries) AddTeamMember(ctx context.Context, arg AddTeamMemberParams) er
 	return err
 }
 
+const countTeams = `-- name: CountTeams :one
+select count(*) from teams
+`
+
+func (q *Queries) CountTeams(ctx context.Context) (int64, error) {
+	row := q.db.QueryRow(ctx, countTeams)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const createTeam = `-- name: CreateTeam :one
-insert into teams (name) values ($1) returning id, name, created_at
+insert into teams (name) values ($1) returning id, name, created_at, updated_at
 `
 
 func (q *Queries) CreateTeam(ctx context.Context, name string) (Team, error) {
 	row := q.db.QueryRow(ctx, createTeam, name)
 	var i Team
-	err := row.Scan(&i.ID, &i.Name, &i.CreatedAt)
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
 	return i, err
 }
 
@@ -55,13 +71,18 @@ func (q *Queries) DeleteTeamMembers(ctx context.Context, teamID pgtype.UUID) err
 }
 
 const getTeam = `-- name: GetTeam :one
-select id, name, created_at from teams where id = $1
+select id, name, created_at, updated_at from teams where id = $1
 `
 
 func (q *Queries) GetTeam(ctx context.Context, id pgtype.UUID) (Team, error) {
 	row := q.db.QueryRow(ctx, getTeam, id)
 	var i Team
-	err := row.Scan(&i.ID, &i.Name, &i.CreatedAt)
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
 	return i, err
 }
 
@@ -90,11 +111,17 @@ func (q *Queries) ListTeamMemberIDs(ctx context.Context, teamID pgtype.UUID) ([]
 }
 
 const listTeams = `-- name: ListTeams :many
-select id, name, created_at from teams order by created_at
+select id, name, created_at, updated_at from teams order by updated_at desc, id desc
+limit $1 offset $2
 `
 
-func (q *Queries) ListTeams(ctx context.Context) ([]Team, error) {
-	rows, err := q.db.Query(ctx, listTeams)
+type ListTeamsParams struct {
+	Limit  int32
+	Offset int32
+}
+
+func (q *Queries) ListTeams(ctx context.Context, arg ListTeamsParams) ([]Team, error) {
+	rows, err := q.db.Query(ctx, listTeams, arg.Limit, arg.Offset)
 	if err != nil {
 		return nil, err
 	}
@@ -102,7 +129,12 @@ func (q *Queries) ListTeams(ctx context.Context) ([]Team, error) {
 	var items []Team
 	for rows.Next() {
 		var i Team
-		if err := rows.Scan(&i.ID, &i.Name, &i.CreatedAt); err != nil {
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -113,8 +145,17 @@ func (q *Queries) ListTeams(ctx context.Context) ([]Team, error) {
 	return items, nil
 }
 
+const touchTeam = `-- name: TouchTeam :exec
+update teams set updated_at = now() where id = $1
+`
+
+func (q *Queries) TouchTeam(ctx context.Context, id pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, touchTeam, id)
+	return err
+}
+
 const updateTeam = `-- name: UpdateTeam :one
-update teams set name = $2 where id = $1 returning id, name, created_at
+update teams set name = $2, updated_at = now() where id = $1 returning id, name, created_at, updated_at
 `
 
 type UpdateTeamParams struct {
@@ -125,6 +166,11 @@ type UpdateTeamParams struct {
 func (q *Queries) UpdateTeam(ctx context.Context, arg UpdateTeamParams) (Team, error) {
 	row := q.db.QueryRow(ctx, updateTeam, arg.ID, arg.Name)
 	var i Team
-	err := row.Scan(&i.ID, &i.Name, &i.CreatedAt)
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
 	return i, err
 }

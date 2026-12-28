@@ -10,14 +10,19 @@ select * from services where id = $1;
 select * from services where name = $1;
 
 -- name: ListServices :many
-select * from services order by created_at;
+select * from services order by updated_at desc, id desc
+limit $1 offset $2;
+
+-- name: CountServices :one
+select count(*) from services;
 
 -- name: UpdateService :one
 update services
 set name = $2,
     escalation_policy_id = $3,
     aggregate_window_seconds = $4,
-    ignore_labels = $5
+    ignore_labels = $5,
+    updated_at = now()
 where id = $1
 returning *;
 

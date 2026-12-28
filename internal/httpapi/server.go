@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"strconv"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -132,10 +133,28 @@ func (s *Server) BootstrapDefaults(ctx context.Context) error {
 		}); err != nil {
 			return err
 		}
+	} else if steps[0].TargetType != "user" || steps[0].TargetID != admin.ID {
+		if err := s.queries.UpdateEscalationStepTarget(ctx, sqlc.UpdateEscalationStepTargetParams{
+			ID:         steps[0].ID,
+			TargetType: "user",
+			TargetID:   admin.ID,
+		}); err != nil {
+			return err
+		}
 	}
 
-	_, err = s.queries.GetServiceByName(ctx, unroutedServiceName)
+	unrouted, err := s.queries.GetServiceByName(ctx, unroutedServiceName)
 	if err == nil {
+		if unrouted.EscalationPolicyID != policy.ID {
+			_, err = s.queries.UpdateService(ctx, sqlc.UpdateServiceParams{
+				ID:                     unrouted.ID,
+				Name:                   unrouted.Name,
+				EscalationPolicyID:     policy.ID,
+				AggregateWindowSeconds: unrouted.AggregateWindowSeconds,
+				IgnoreLabels:           unrouted.IgnoreLabels,
+			})
+			return err
+		}
 		return nil
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
@@ -148,6 +167,50 @@ func (s *Server) BootstrapDefaults(ctx context.Context) error {
 		IgnoreLabels:           []string{},
 	})
 	return err
+}
+
+type pageParams struct {
+	Page     int
+	PageSize int
+	Limit    int32
+	Offset   int32
+}
+
+type listResponse struct {
+	Items    any   `json:"items"`
+	Page     int   `json:"page"`
+	PageSize int   `json:"page_size"`
+	Total    int64 `json:"total"`
+}
+
+func parsePage(r *http.Request) pageParams {
+	page := 1
+	pageSize := 20
+	if v := r.URL.Query().Get("page"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			page = n
+		}
+	}
+	if v := r.URL.Query().Get("page_size"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			pageSize = n
+		}
+	}
+	return pageParams{
+		Page:     page,
+		PageSize: pageSize,
+		Limit:    int32(pageSize),
+		Offset:   int32((page - 1) * pageSize),
+	}
+}
+
+func writeList(w http.ResponseWriter, items any, page pageParams, total int64) {
+	writeJSON(w, http.StatusOK, listResponse{
+		Items:    items,
+		Page:     page.Page,
+		PageSize: page.PageSize,
+		Total:    total,
+	})
 }
 
 func writeJSON(w http.ResponseWriter, status int, body any) {

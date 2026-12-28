@@ -38,7 +38,13 @@ func serviceDetail(svc sqlc.Service) serviceResponse {
 }
 
 func (s *Server) handleListServices(w http.ResponseWriter, r *http.Request) {
-	services, err := s.queries.ListServices(r.Context())
+	page := parsePage(r)
+	total, err := s.queries.CountServices(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error")
+		return
+	}
+	services, err := s.queries.ListServices(r.Context(), sqlc.ListServicesParams{Limit: page.Limit, Offset: page.Offset})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error")
 		return
@@ -47,7 +53,7 @@ func (s *Server) handleListServices(w http.ResponseWriter, r *http.Request) {
 	for _, svc := range services {
 		out = append(out, serviceDetail(svc))
 	}
-	writeJSON(w, http.StatusOK, out)
+	writeList(w, out, page, total)
 }
 
 func (s *Server) resolvePolicyID(r *http.Request, raw string) (sqlc.EscalationPolicy, error) {
@@ -144,6 +150,10 @@ func (s *Server) handleUpdateService(w http.ResponseWriter, r *http.Request) {
 	if name == "" {
 		name = existing.Name
 	}
+	if existing.Name == unroutedServiceName && name != unroutedServiceName {
+		writeError(w, http.StatusConflict, "conflict")
+		return
+	}
 	policyID := existing.EscalationPolicyID
 	if req.EscalationPolicyID != "" {
 		policy, err := s.resolvePolicyID(r, req.EscalationPolicyID)
@@ -152,6 +162,17 @@ func (s *Server) handleUpdateService(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		policyID = policy.ID
+	}
+	if existing.Name == unroutedServiceName {
+		adminPolicy, err := s.queries.GetEscalationPolicyByName(r.Context(), adminOnlyPolicyName)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "internal_error")
+			return
+		}
+		if policyID != adminPolicy.ID {
+			writeError(w, http.StatusConflict, "conflict")
+			return
+		}
 	}
 	window := req.AggregateWindowSeconds
 	if window <= 0 {
@@ -185,12 +206,17 @@ func (s *Server) handleDeleteService(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_id")
 		return
 	}
-	if _, err := s.queries.GetService(r.Context(), id); err != nil {
+	svc, err := s.queries.GetService(r.Context(), id)
+	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			writeError(w, http.StatusNotFound, "not_found")
 			return
 		}
 		writeError(w, http.StatusInternalServerError, "internal_error")
+		return
+	}
+	if svc.Name == unroutedServiceName {
+		writeError(w, http.StatusConflict, "conflict")
 		return
 	}
 	openCount, err := s.queries.CountOpenIncidentsByService(r.Context(), id)
