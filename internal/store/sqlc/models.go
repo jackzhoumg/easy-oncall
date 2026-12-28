@@ -32,6 +32,7 @@ type EscalationPolicy struct {
 	LoopLastLevel      bool
 	CreatedAt          pgtype.Timestamptz
 	UpdatedAt          pgtype.Timestamptz
+	Builtin            bool
 }
 
 type EscalationStep struct {

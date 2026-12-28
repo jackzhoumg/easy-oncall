@@ -164,7 +164,7 @@ func (s *Server) handleUpdateService(w http.ResponseWriter, r *http.Request) {
 		policyID = policy.ID
 	}
 	if existing.Name == unroutedServiceName {
-		adminPolicy, err := s.queries.GetEscalationPolicyByName(r.Context(), adminOnlyPolicyName)
+		adminPolicy, err := s.loadBuiltinAdminOnlyPolicy(r.Context(), s.queries)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "internal_error")
 			return

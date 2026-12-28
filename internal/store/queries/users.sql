@@ -14,6 +14,9 @@ select count(*) from users;
 -- name: CountAdmins :one
 select count(*) from users where role = 'admin';
 
+-- name: GetFirstAdmin :one
+select * from users where role = 'admin' order by created_at, id limit 1;
+
 -- name: CreateUser :one
 insert into users (username, password_hash, display_name, role, wecom_userid, feishu_open_id, phone)
 values ($1, $2, $3, $4, $5, $6, $7)

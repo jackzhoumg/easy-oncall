@@ -210,6 +210,12 @@ func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal_error")
 		return
 	}
+	if existing.Role == "admin" && role != "admin" {
+		if err := s.repairBuiltinPolicyReferences(r.Context()); err != nil {
+			writeError(w, http.StatusInternalServerError, "internal_error")
+			return
+		}
+	}
 	if req.Password != "" {
 		hash, err := auth.HashPassword(req.Password)
 		if err != nil {
@@ -252,6 +258,10 @@ func (s *Server) handleDeleteUser(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusConflict, "conflict")
 			return
 		}
+	}
+	if err := s.repairBuiltinPolicyReferences(r.Context()); err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error")
+		return
 	}
 	refs, err := s.queries.CountEscalationStepsByTarget(r.Context(), sqlc.CountEscalationStepsByTargetParams{
 		TargetType: "user",

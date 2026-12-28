@@ -955,3 +955,230 @@ func srvConfig(t *testing.T) config.Config {
 		SessionCookieName: "easy_oncall_session",
 	}
 }
+
+func TestProtectBuiltinAdminOnlyPolicyUpdates(t *testing.T) {
+	srv := newTestServer(t)
+	adminCookie := login(t, srv, "admin", "admin-pass")
+	adminID := lookupUserID(t, srv, "admin")
+	memberID := lookupUserID(t, srv, "member")
+	ctx := context.Background()
+
+	rename := doJSON(t, srv, adminCookie, "PUT", "/api/v1/escalation-policies/"+srv.AdminPolicyID, map[string]any{
+		"name": "renamed-admin-only",
+	})
+	if rename.Code != http.StatusConflict {
+		t.Fatalf("rename admin-only got %d body %s", rename.Code, rename.Body.String())
+	}
+	var policyName string
+	if err := srv.DB.QueryRow(ctx, `select name from escalation_policies where id=$1`, srv.AdminPolicyID).Scan(&policyName); err != nil {
+		t.Fatal(err)
+	}
+	if policyName != "admin-only" {
+		t.Fatalf("admin-only renamed to %s", policyName)
+	}
+
+	update := doJSON(t, srv, adminCookie, "PUT", "/api/v1/escalation-policies/"+srv.AdminPolicyID, map[string]any{
+		"name": "admin-only",
+		"steps": []map[string]any{
+			{"step_order": 1, "wait_seconds": 300, "target_type": "user", "target_id": memberID},
+			{"step_order": 2, "wait_seconds": 300, "target_type": "user", "target_id": adminID},
+		},
+	})
+	if update.Code != http.StatusOK {
+		t.Fatalf("update admin-only got %d body %s", update.Code, update.Body.String())
+	}
+	var stepCount int
+	var targetType, targetID string
+	if err := srv.DB.QueryRow(ctx, `select count(*) from escalation_steps where policy_id=$1`, srv.AdminPolicyID).Scan(&stepCount); err != nil {
+		t.Fatal(err)
+	}
+	if stepCount != 1 {
+		t.Fatalf("admin-only steps = %d, want 1", stepCount)
+	}
+	if err := srv.DB.QueryRow(ctx, `
+		select target_type, target_id::text from escalation_steps
+		where policy_id=$1 order by step_order limit 1`, srv.AdminPolicyID).Scan(&targetType, &targetID); err != nil {
+		t.Fatal(err)
+	}
+	if targetType != "user" || targetID != adminID {
+		t.Fatalf("admin-only step = %s %s, want user %s", targetType, targetID, adminID)
+	}
+}
+
+func TestUnroutedRebindUsesBuiltinPolicyID(t *testing.T) {
+	srv := newTestServer(t)
+	adminCookie := login(t, srv, "admin", "admin-pass")
+	adminID := lookupUserID(t, srv, "admin")
+	ctx := context.Background()
+
+	var unroutedID string
+	if err := srv.DB.QueryRow(ctx, `select id::text from services where name='unrouted'`).Scan(&unroutedID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := srv.DB.Exec(ctx, `update escalation_policies set name='legacy-admin-only' where id=$1`, srv.AdminPolicyID); err != nil {
+		t.Fatal(err)
+	}
+
+	decoy := doJSON(t, srv, adminCookie, "POST", "/api/v1/escalation-policies", map[string]any{
+		"name": "admin-only",
+		"steps": []map[string]any{
+			{"step_order": 1, "wait_seconds": 300, "target_type": "user", "target_id": adminID},
+		},
+	})
+	if decoy.Code != http.StatusCreated {
+		t.Fatalf("create decoy admin-only got %d body %s", decoy.Code, decoy.Body.String())
+	}
+	var decoyPolicy struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(decoy.Body.Bytes(), &decoyPolicy); err != nil {
+		t.Fatal(err)
+	}
+
+	rebind := doJSON(t, srv, adminCookie, "PUT", "/api/v1/services/"+unroutedID, map[string]any{
+		"escalation_policy_id": decoyPolicy.ID,
+	})
+	if rebind.Code != http.StatusConflict {
+		t.Fatalf("rebind unrouted to decoy got %d body %s", rebind.Code, rebind.Body.String())
+	}
+	var boundPolicy string
+	if err := srv.DB.QueryRow(ctx, `select escalation_policy_id::text from services where id=$1`, unroutedID).Scan(&boundPolicy); err != nil {
+		t.Fatal(err)
+	}
+	if boundPolicy != srv.AdminPolicyID {
+		t.Fatalf("unrouted policy = %s, want builtin %s", boundPolicy, srv.AdminPolicyID)
+	}
+}
+
+func TestBootstrapCollapsesAdminOnlyExtraSteps(t *testing.T) {
+	srv := newTestServer(t)
+	ctx := context.Background()
+	adminID := lookupUserID(t, srv, "admin")
+	memberID := lookupUserID(t, srv, "member")
+
+	if _, err := srv.DB.Exec(ctx, `
+		insert into escalation_steps (policy_id, step_order, wait_seconds, target_type, target_id)
+		values ($1, 2, 300, 'user', $2)`, srv.AdminPolicyID, memberID); err != nil {
+		t.Fatal(err)
+	}
+	api := New(srvConfig(t), srv.DB)
+	if err := api.BootstrapDefaults(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	var stepCount int
+	if err := srv.DB.QueryRow(ctx, `select count(*) from escalation_steps where policy_id=$1`, srv.AdminPolicyID).Scan(&stepCount); err != nil {
+		t.Fatal(err)
+	}
+	if stepCount != 1 {
+		t.Fatalf("admin-only steps after bootstrap = %d, want 1", stepCount)
+	}
+	var targetType, targetID string
+	if err := srv.DB.QueryRow(ctx, `
+		select target_type, target_id::text from escalation_steps
+		where policy_id=$1 order by step_order limit 1`, srv.AdminPolicyID).Scan(&targetType, &targetID); err != nil {
+		t.Fatal(err)
+	}
+	if targetType != "user" || targetID != adminID {
+		t.Fatalf("collapsed step = %s %s, want user %s", targetType, targetID, adminID)
+	}
+}
+
+func TestBootstrapRebindsWhenUsernameAdminDemoted(t *testing.T) {
+	srv := newTestServer(t)
+	adminCookie := login(t, srv, "admin", "admin-pass")
+	ctx := context.Background()
+	adminID := lookupUserID(t, srv, "admin")
+
+	second := doJSON(t, srv, adminCookie, "POST", "/api/v1/users", map[string]any{
+		"username": "admin2", "password": "admin2-pass", "display_name": "Admin Two", "role": "admin",
+	})
+	if second.Code != http.StatusCreated {
+		t.Fatalf("create second admin got %d body %s", second.Code, second.Body.String())
+	}
+	var admin2 struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(second.Body.Bytes(), &admin2); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := srv.DB.Exec(ctx, `update users set role='member' where id=$1`, adminID); err != nil {
+		t.Fatal(err)
+	}
+	api := New(srvConfig(t), srv.DB)
+	if err := api.BootstrapDefaults(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	var targetType, targetID, role string
+	if err := srv.DB.QueryRow(ctx, `
+		select st.target_type, st.target_id::text, u.role
+		from escalation_steps st
+		join users u on u.id = st.target_id
+		where st.policy_id=$1
+		order by st.step_order
+		limit 1`, srv.AdminPolicyID).Scan(&targetType, &targetID, &role); err != nil {
+		t.Fatal(err)
+	}
+	if targetType != "user" || role != "admin" {
+		t.Fatalf("rebind target = %s %s role %s, want an admin user", targetType, targetID, role)
+	}
+	if targetID == adminID {
+		t.Fatalf("rebind still targets demoted username admin %s", adminID)
+	}
+	if targetID != admin2.ID {
+		t.Fatalf("rebind target = %s, want remaining admin %s", targetID, admin2.ID)
+	}
+
+	var stepCount int
+	if err := srv.DB.QueryRow(ctx, `select count(*) from escalation_steps where policy_id=$1`, srv.AdminPolicyID).Scan(&stepCount); err != nil {
+		t.Fatal(err)
+	}
+	if stepCount != 1 {
+		t.Fatalf("admin-only steps = %d, want 1", stepCount)
+	}
+}
+
+func TestDemoteAdminRepairsBuiltinPolicyTarget(t *testing.T) {
+	srv := newTestServer(t)
+	adminCookie := login(t, srv, "admin", "admin-pass")
+	ctx := context.Background()
+	adminID := lookupUserID(t, srv, "admin")
+
+	second := doJSON(t, srv, adminCookie, "POST", "/api/v1/users", map[string]any{
+		"username": "admin2", "password": "admin2-pass", "display_name": "Admin Two", "role": "admin",
+	})
+	if second.Code != http.StatusCreated {
+		t.Fatalf("create second admin got %d body %s", second.Code, second.Body.String())
+	}
+	var admin2 struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(second.Body.Bytes(), &admin2); err != nil {
+		t.Fatal(err)
+	}
+
+	demote := doJSON(t, srv, adminCookie, "PUT", "/api/v1/users/"+adminID, map[string]any{
+		"display_name": "Admin",
+		"role":         "member",
+	})
+	if demote.Code != http.StatusOK {
+		t.Fatalf("demote username admin got %d body %s", demote.Code, demote.Body.String())
+	}
+
+	var targetType, targetID, role string
+	if err := srv.DB.QueryRow(ctx, `
+		select st.target_type, st.target_id::text, u.role
+		from services s
+		join escalation_steps st on st.policy_id = s.escalation_policy_id
+		join users u on u.id = st.target_id
+		where s.name='unrouted'
+		order by st.step_order
+		limit 1`).Scan(&targetType, &targetID, &role); err != nil {
+		t.Fatal(err)
+	}
+	if targetType != "user" || role != "admin" || targetID != admin2.ID {
+		t.Fatalf("unrouted notify target = %s %s role %s, want admin %s", targetType, targetID, role, admin2.ID)
+	}
+}

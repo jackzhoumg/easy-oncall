@@ -268,7 +268,14 @@ func (s *Server) handleUpdateEscalationPolicy(w http.ResponseWriter, r *http.Req
 	if name == "" {
 		name = existing.Name
 	}
-	if req.Steps != nil {
+	if existing.Builtin && name != adminOnlyPolicyName {
+		writeError(w, http.StatusConflict, "conflict")
+		return
+	}
+	if existing.Builtin {
+		name = adminOnlyPolicyName
+	}
+	if !existing.Builtin && req.Steps != nil {
 		if err := s.validateSteps(r, s.queries, req.Steps); err != nil {
 			writeError(w, http.StatusBadRequest, "invalid_steps")
 			return
@@ -309,7 +316,17 @@ func (s *Server) handleUpdateEscalationPolicy(w http.ResponseWriter, r *http.Req
 		writeError(w, http.StatusInternalServerError, "internal_error")
 		return
 	}
-	if req.Steps != nil {
+	if existing.Builtin {
+		admin, err := s.currentNotifyAdmin(r.Context())
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "internal_error")
+			return
+		}
+		if err := s.ensureAdminOnlyPolicy(r.Context(), q, id, admin); err != nil {
+			writeError(w, http.StatusInternalServerError, "internal_error")
+			return
+		}
+	} else if req.Steps != nil {
 		if err := q.DeleteEscalationSteps(r.Context(), id); err != nil {
 			writeError(w, http.StatusInternalServerError, "internal_error")
 			return
@@ -346,7 +363,7 @@ func (s *Server) handleDeleteEscalationPolicy(w http.ResponseWriter, r *http.Req
 		writeError(w, http.StatusInternalServerError, "internal_error")
 		return
 	}
-	if policy.Name == adminOnlyPolicyName {
+	if policy.Builtin || policy.Name == adminOnlyPolicyName {
 		writeError(w, http.StatusConflict, "conflict")
 		return
 	}
