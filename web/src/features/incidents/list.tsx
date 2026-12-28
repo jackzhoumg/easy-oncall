@@ -73,7 +73,8 @@ export function IncidentList({ items, onOpen, focusedId, onFocusId, hotkeys = tr
     setSnoozeFor,
   };
 
-  const focused = items.find((item) => item.id === activeId) ?? items[0] ?? null;
+  const focused =
+    items.find((item) => item.id === activeId) ?? (controlled && activeId ? null : items[0] ?? null);
   const actionFailed = mutations.ack.isError || mutations.resolve.isError || mutations.snooze.isError;
 
   useEffect(() => {
