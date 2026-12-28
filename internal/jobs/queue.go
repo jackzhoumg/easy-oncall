@@ -91,7 +91,7 @@ func (q *Queue) Fail(ctx context.Context, id, lastError string, retryAt time.Tim
 }
 
 func (q *Queue) Unlock(ctx context.Context, id string) error {
-	_, err := q.db.Exec(ctx, `update jobs set locked_at = null where id = $1`, id)
+	_, err := q.db.Exec(ctx, `update jobs set locked_at = null where id = $1 and locked_at is not null`, id)
 	return err
 }
 
