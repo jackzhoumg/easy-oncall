@@ -1,0 +1,215 @@
+import { useState, type FormEvent } from "react";
+import { StatusNotice } from "@/components/status-notice";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { maskSuffix, useChannelsQuery, useSettingsMutations, type ChannelItem } from "@/features/settings/queries";
+
+const selectClass = "h-8 w-full rounded-lg border border-input bg-background px-2 text-sm";
+
+const emptyForm = {
+  name: "",
+  type: "wecom_bot",
+  webhook_url: "",
+  secret: "",
+  corp_id: "",
+  agent_id: "",
+  token: "",
+  encoding_aes_key: "",
+  app_id: "",
+  app_secret: "",
+  verification_token: "",
+  encrypt_key: "",
+};
+
+export function ChannelsPanel() {
+  const channelsQuery = useChannelsQuery();
+  const mutations = useSettingsMutations();
+  const [form, setForm] = useState(emptyForm);
+  const [testResult, setTestResult] = useState<{ id: string; ok: boolean; error?: string } | null>(null);
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    await mutations.createChannel.mutateAsync({
+      name: form.name.trim(),
+      type: form.type,
+      webhook_url: form.webhook_url,
+      secret: form.secret,
+      corp_id: form.corp_id,
+      agent_id: form.agent_id,
+      token: form.token,
+      encoding_aes_key: form.encoding_aes_key,
+      app_id: form.app_id,
+      app_secret: form.app_secret,
+      verification_token: form.verification_token,
+      encrypt_key: form.encrypt_key,
+    });
+    setForm(emptyForm);
+  }
+
+  async function testChannel(channel: ChannelItem) {
+    setTestResult(null);
+    try {
+      const result = await mutations.testChannel.mutateAsync(channel.id);
+      if (result.ok) {
+        setTestResult({ id: channel.id, ok: true });
+        return;
+      }
+      setTestResult({ id: channel.id, ok: false, error: result.error || "渠道返回失败" });
+    } catch {
+      setTestResult({ id: channel.id, ok: false, error: "请求失败" });
+    }
+  }
+
+  const items = channelsQuery.data?.items ?? [];
+
+  return (
+    <section className="space-y-3">
+      <div>
+        <h2 className="text-base font-semibold">通知渠道</h2>
+        <p className="mt-1 text-sm text-muted-foreground">测试通知会给出明确成功或失败。密钥只显示末尾 4 位。</p>
+      </div>
+
+      {channelsQuery.isLoading ? <p className="text-sm text-muted-foreground">正在加载通知渠道</p> : null}
+      {channelsQuery.isError ? (
+        <StatusNotice title="渠道加载失败" nextStep="检查网络后重试，或确认渠道接口可用。" />
+      ) : null}
+      {!channelsQuery.isLoading && !channelsQuery.isError && items.length === 0 ? (
+        <StatusNotice title="还没有通知渠道" nextStep="添加企业微信或飞书渠道后，先点测试通知确认能发出去。" />
+      ) : null}
+
+      {testResult ? (
+        testResult.ok ? (
+          <StatusNotice title="测试通知成功" nextStep="渠道已发出测试消息。可以把它配进升级策略。" />
+        ) : (
+          <StatusNotice
+            title="测试通知失败"
+            nextStep={`${testResult.error ?? "渠道没有发出消息"}。请核对密钥和网络后重试。`}
+          />
+        )
+      ) : null}
+
+      {items.length > 0 ? (
+        <ul className="divide-y divide-border border border-border bg-card">
+          {items.map((item) => (
+            <li key={item.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-sm">
+              <div>
+                <p className="font-medium">
+                  {item.name}
+                  <span className="ml-2 text-xs text-muted-foreground">{item.enabled ? "启用" : "停用"}</span>
+                </p>
+                <p className="font-data text-xs text-muted-foreground">
+                  {item.type} · 密钥 {maskSuffix(item.secret_suffix)}
+                </p>
+              </div>
+              <div className="flex gap-2">
+                <Button type="button" variant="outline" onClick={() => void testChannel(item)}>
+                  测试通知
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() =>
+                    void mutations.updateChannel.mutateAsync({ id: item.id, body: { enabled: !item.enabled } })
+                  }
+                >
+                  {item.enabled ? "停用" : "启用"}
+                </Button>
+                <Button type="button" variant="destructive" onClick={() => void mutations.deleteChannel.mutateAsync(item.id)}>
+                  删除
+                </Button>
+              </div>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+
+      <form className="space-y-3 border border-border bg-card p-4" onSubmit={(event) => void submit(event)}>
+        <div className="grid gap-3 md:grid-cols-2">
+          <div className="space-y-1">
+            <Label htmlFor="channel-name">名称</Label>
+            <Input
+              id="channel-name"
+              value={form.name}
+              onChange={(event) => setForm({ ...form, name: event.target.value })}
+              required
+            />
+          </div>
+          <label className="space-y-1 text-sm">
+            类型
+            <select
+              className={selectClass}
+              value={form.type}
+              onChange={(event) => setForm({ ...form, type: event.target.value })}
+            >
+              <option value="wecom_bot">企业微信群机器人</option>
+              <option value="wecom_app">企业微信应用</option>
+              <option value="feishu_bot">飞书群机器人</option>
+              <option value="feishu_app">飞书应用</option>
+            </select>
+          </label>
+        </div>
+        {form.type === "wecom_bot" || form.type === "feishu_bot" ? (
+          <div className="space-y-1">
+            <Label htmlFor="webhook-url">Webhook URL</Label>
+            <Input
+              id="webhook-url"
+              value={form.webhook_url}
+              onChange={(event) => setForm({ ...form, webhook_url: event.target.value })}
+              required
+            />
+          </div>
+        ) : null}
+        {form.type === "feishu_bot" ? (
+          <div className="space-y-1">
+            <Label htmlFor="bot-secret">签名密钥（可选）</Label>
+            <Input
+              id="bot-secret"
+              value={form.secret}
+              onChange={(event) => setForm({ ...form, secret: event.target.value })}
+            />
+          </div>
+        ) : null}
+        {form.type === "wecom_app" ? (
+          <div className="grid gap-3 md:grid-cols-2">
+            <Field label="Corp ID" value={form.corp_id} onChange={(corp_id) => setForm({ ...form, corp_id })} />
+            <Field label="Agent ID" value={form.agent_id} onChange={(agent_id) => setForm({ ...form, agent_id })} />
+            <Field label="Secret" value={form.secret} onChange={(secret) => setForm({ ...form, secret })} />
+            <Field label="Token" value={form.token} onChange={(token) => setForm({ ...form, token })} />
+            <Field
+              label="EncodingAESKey"
+              value={form.encoding_aes_key}
+              onChange={(encoding_aes_key) => setForm({ ...form, encoding_aes_key })}
+            />
+          </div>
+        ) : null}
+        {form.type === "feishu_app" ? (
+          <div className="grid gap-3 md:grid-cols-2">
+            <Field label="App ID" value={form.app_id} onChange={(app_id) => setForm({ ...form, app_id })} />
+            <Field label="App Secret" value={form.app_secret} onChange={(app_secret) => setForm({ ...form, app_secret })} />
+            <Field
+              label="Verification Token"
+              value={form.verification_token}
+              onChange={(verification_token) => setForm({ ...form, verification_token })}
+            />
+            <Field label="Encrypt Key" value={form.encrypt_key} onChange={(encrypt_key) => setForm({ ...form, encrypt_key })} />
+          </div>
+        ) : null}
+        <Button type="submit">添加渠道</Button>
+      </form>
+      {mutations.createChannel.isError || mutations.updateChannel.isError || mutations.deleteChannel.isError ? (
+        <StatusNotice title="渠道保存失败" nextStep="检查必填密钥后重试。已被策略引用的渠道不能删除。" />
+      ) : null}
+    </section>
+  );
+}
+
+function Field({ label, value, onChange }: { label: string; value: string; onChange: (value: string) => void }) {
+  const id = label.replace(/\s+/g, "-").toLowerCase();
+  return (
+    <div className="space-y-1">
+      <Label htmlFor={id}>{label}</Label>
+      <Input id={id} value={value} onChange={(event) => onChange(event.target.value)} required={label !== "Encrypt Key" && label !== "Token"} />
+    </div>
+  );
+}

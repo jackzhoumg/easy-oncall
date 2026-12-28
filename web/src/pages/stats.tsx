@@ -1,11 +1,219 @@
-import { emptyCopy, StatusNotice } from "@/components/status-notice";
+import { useMemo, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { emptyCopy, errorCopy, forbiddenCopy, StatusNotice } from "@/components/status-notice";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { useServicesQuery, useUsersQuery } from "@/features/incidents/queries";
+import { ApiError, apiJson } from "@/lib/api";
+import { addShanghaiDays, formatDuration, formatPercent, fromShanghaiInput, shanghaiDate } from "@/lib/time";
+
+type StatsOverview = {
+  alert_count: number;
+  incident_count: number;
+  noise_reduction: number;
+  mtta_seconds: number;
+  mttr_seconds: number;
+  ack_rate: number;
+  escalate_rate: number;
+  auto_resolve_rate: number;
+  top_fingerprints: { fingerprint: string; count: number }[];
+  user_stats: { user_id: string; ack_count: number; avg_handle_seconds: number }[];
+};
+
+function statsError(error: unknown) {
+  if (error instanceof ApiError && error.kind === "unauthorized") {
+    return { title: "登录已失效", nextStep: "重新登录后再查看统计。" };
+  }
+  if (error instanceof ApiError && error.kind === "forbidden") {
+    return { title: "没有权限", nextStep: forbiddenCopy.generic };
+  }
+  return { title: "统计加载失败", nextStep: errorCopy.stats };
+}
+
+function defaultRange() {
+  const today = shanghaiDate();
+  return {
+    from: `${addShanghaiDays(today, -6)}T00:00`,
+    to: `${addShanghaiDays(today, 1)}T00:00`,
+  };
+}
 
 export function StatsPage() {
+  const initial = useMemo(() => defaultRange(), []);
+  const [from, setFrom] = useState(initial.from);
+  const [to, setTo] = useState(initial.to);
+  const [serviceId, setServiceId] = useState("");
+  const servicesQuery = useServicesQuery();
+  const usersQuery = useUsersQuery();
+  const statsQuery = useQuery({
+    queryKey: ["stats", from, to, serviceId],
+    queryFn: () => {
+      const search = new URLSearchParams();
+      const fromIso = fromShanghaiInput(from);
+      const toIso = fromShanghaiInput(to);
+      if (fromIso) search.set("from", fromIso);
+      if (toIso) search.set("to", toIso);
+      if (serviceId) search.set("service_id", serviceId);
+      return apiJson<StatsOverview>(`/api/v1/stats/overview?${search.toString()}`);
+    },
+  });
+
+  const usersById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const user of usersQuery.data?.items ?? []) {
+      map.set(user.id, user.display_name);
+    }
+    return map;
+  }, [usersQuery.data]);
+
+  const data = statsQuery.data;
+  const empty = Boolean(data && data.alert_count === 0 && data.incident_count === 0);
+
   return (
-    <section className="space-y-4">
-      <h1 className="text-2xl font-semibold">统计</h1>
-      <p className="font-data text-sm text-muted-foreground">默认窗口 7 天 · MTTA -- · MTTR --</p>
-      <StatusNotice title="空列表" nextStep={emptyCopy.stats} />
+    <section className="space-y-5">
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-semibold">统计</h1>
+          <p className="mt-1 text-sm text-muted-foreground">默认最近 7 天，可改时间范围并按服务过滤。</p>
+        </div>
+        <p className="font-data text-sm text-muted-foreground">Asia/Shanghai</p>
+      </div>
+
+      <div className="flex flex-wrap gap-3">
+        <label className="space-y-1 text-sm">
+          开始
+          <Input className="font-data" type="datetime-local" value={from} onChange={(event) => setFrom(event.target.value)} />
+        </label>
+        <label className="space-y-1 text-sm">
+          结束
+          <Input className="font-data" type="datetime-local" value={to} onChange={(event) => setTo(event.target.value)} />
+        </label>
+        <label className="space-y-1 text-sm">
+          服务
+          <select
+            className="mt-1 block h-8 rounded-lg border border-input bg-background px-2 text-sm"
+            value={serviceId}
+            onChange={(event) => setServiceId(event.target.value)}
+          >
+            <option value="">全部</option>
+            {(servicesQuery.data?.items ?? []).map((service) => (
+              <option key={service.id} value={service.id}>
+                {service.name}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+
+      {servicesQuery.isError ? (
+        <StatusNotice title="服务列表加载失败" nextStep={errorCopy.services} />
+      ) : null}
+
+      {statsQuery.isLoading ? <p className="text-sm text-muted-foreground">正在加载统计</p> : null}
+      {statsQuery.isError ? (
+        <div className="space-y-2">
+          <StatusNotice {...statsError(statsQuery.error)} />
+          <Button type="button" variant="outline" onClick={() => void statsQuery.refetch()}>
+            重试
+          </Button>
+        </div>
+      ) : null}
+
+      {empty ? <StatusNotice title="空列表" nextStep={emptyCopy.stats} /> : null}
+
+      {data && !statsQuery.isError ? (
+        <>
+          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+            {[
+              ["原始 Alert 数", String(data.alert_count)],
+              ["Incident 数", String(data.incident_count)],
+              ["降噪比", formatPercent(data.noise_reduction)],
+              ["MTTA", formatDuration(data.mtta_seconds)],
+              ["MTTR", formatDuration(data.mttr_seconds)],
+              ["认领率", formatPercent(data.ack_rate)],
+              ["升级率", formatPercent(data.escalate_rate)],
+              ["自动关闭率", formatPercent(data.auto_resolve_rate)],
+            ].map(([label, value]) => (
+              <div key={label} className="border border-border bg-card px-4 py-3">
+                <p className="text-xs text-muted-foreground">{label}</p>
+                <p className="mt-1 font-data text-xl">{value}</p>
+              </div>
+            ))}
+          </div>
+
+          <div className="grid gap-4 xl:grid-cols-2">
+            <div className="border border-border bg-card p-4">
+              <h2 className="text-base font-semibold">最吵的 10 个 fingerprint</h2>
+              {data.top_fingerprints.length === 0 ? (
+                <p className="mt-2 text-sm text-muted-foreground">这个窗口没有重复告警。换个时间范围或服务再看。</p>
+              ) : (
+                <div className="mt-3 h-64">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart data={data.top_fingerprints}>
+                      <CartesianGrid strokeDasharray="3 3" />
+                      <XAxis dataKey="fingerprint" hide />
+                      <YAxis allowDecimals={false} />
+                      <Tooltip />
+                      <Bar dataKey="count" fill="var(--chart-1)" />
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+              )}
+              <ul className="mt-3 space-y-1">
+                {data.top_fingerprints.map((item) => (
+                  <li key={item.fingerprint} className="flex justify-between gap-3 text-sm">
+                    <span className="truncate font-data">{item.fingerprint}</span>
+                    <span className="font-data">{item.count}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+
+            <div className="border border-border bg-card p-4">
+              <h2 className="text-base font-semibold">每人认领数</h2>
+              {data.user_stats.length === 0 ? (
+                <p className="mt-2 text-sm text-muted-foreground">这个窗口还没有认领记录。处理故障后会出现在这里。</p>
+              ) : (
+                <div className="mt-3 h-64">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart
+                      data={data.user_stats.map((item) => ({
+                        name: usersById.get(item.user_id) ?? item.user_id,
+                        ack_count: item.ack_count,
+                      }))}
+                    >
+                      <CartesianGrid strokeDasharray="3 3" />
+                      <XAxis dataKey="name" />
+                      <YAxis allowDecimals={false} />
+                      <Tooltip />
+                      <Bar dataKey="ack_count" fill="var(--chart-2)" />
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+              )}
+              <table className="mt-3 w-full text-sm">
+                <thead>
+                  <tr className="text-left text-muted-foreground">
+                    <th className="py-1 font-medium">处理人</th>
+                    <th className="py-1 font-medium">认领数</th>
+                    <th className="py-1 font-medium">平均处理时长</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {data.user_stats.map((item) => (
+                    <tr key={item.user_id} className="border-t border-border">
+                      <td className="py-1">{usersById.get(item.user_id) ?? item.user_id}</td>
+                      <td className="py-1 font-data">{item.ack_count}</td>
+                      <td className="py-1 font-data">{formatDuration(item.avg_handle_seconds)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </>
+      ) : null}
     </section>
   );
 }
