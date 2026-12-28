@@ -26,6 +26,10 @@ function deskError(error: unknown) {
   return { title: "值班台加载失败", nextStep: errorCopy.desk };
 }
 
+function isUncomputableOncall(error: unknown) {
+  return error instanceof ApiError && error.status === 400;
+}
+
 function sortOldest(items: Incident[]) {
   return [...items].sort((a, b) => {
     const left = a.created_at ?? "";
@@ -112,7 +116,7 @@ export function DeskPage() {
   const oncallPending =
     scheduleIds.length > 0 &&
     (oncallQueries.length < scheduleIds.length || oncallQueries.some((query) => query.isPending));
-  const oncallError = oncallQueries.find((query) => query.error)?.error;
+  const oncallError = oncallQueries.find((query) => query.error && !isUncomputableOncall(query.error))?.error;
   const loadError = meQuery.error ?? incidentsQuery.error;
   const loading = meQuery.isLoading || incidentsQuery.isLoading;
   const actionFailed = mutations.ack.isError || mutations.resolve.isError || mutations.snooze.isError;
