@@ -43,9 +43,18 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+const callbackToken = "aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899";
+
 test("requires wecom app callback secrets and shows callback urls", async () => {
   fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
     const url = requestUrl(input);
+    if (url.includes("/api/v1/settings/callback")) {
+      return jsonResponse(200, {
+        platform_token: callbackToken,
+        wecom_callback_path: `/api/v1/callbacks/wecom?platform_token=${callbackToken}`,
+        feishu_callback_path: `/api/v1/callbacks/feishu?platform_token=${callbackToken}`,
+      });
+    }
     if (url.includes("/api/v1/channels")) {
       return jsonResponse(200, { items: [], page: 1, page_size: 100, total: 0 });
     }
@@ -54,8 +63,9 @@ test("requires wecom app callback secrets and shows callback urls", async () => 
 
   const user = userEvent.setup();
   renderChannels();
-  expect(await screen.findByText(/\/api\/v1\/callbacks\/wecom\?platform_token=/)).toBeInTheDocument();
-  expect(screen.getByText(/\/api\/v1\/callbacks\/feishu\?platform_token=/)).toBeInTheDocument();
+  expect(await screen.findByText(`/api/v1/callbacks/wecom?platform_token=${callbackToken}`)).toBeInTheDocument();
+  expect(screen.getByText(`/api/v1/callbacks/feishu?platform_token=${callbackToken}`)).toBeInTheDocument();
+  expect(screen.queryByText(/platform_token=平台回调令牌/)).not.toBeInTheDocument();
   await user.selectOptions(screen.getByLabelText("类型"), "wecom_app");
   expect(screen.getByLabelText("Token")).toBeRequired();
   expect(screen.getByLabelText("EncodingAESKey")).toBeRequired();
@@ -64,6 +74,13 @@ test("requires wecom app callback secrets and shows callback urls", async () => 
 test("shows only the secret suffix in the channel list", async () => {
   fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
     const url = requestUrl(input);
+    if (url.includes("/api/v1/settings/callback")) {
+      return jsonResponse(200, {
+        platform_token: callbackToken,
+        wecom_callback_path: `/api/v1/callbacks/wecom?platform_token=${callbackToken}`,
+        feishu_callback_path: `/api/v1/callbacks/feishu?platform_token=${callbackToken}`,
+      });
+    }
     if (url.includes("/api/v1/channels")) {
       return jsonResponse(200, {
         items: [{ id: "ch-1", name: "值班群", type: "wecom_bot", secret_suffix: "9f3a", enabled: true }],
@@ -87,6 +104,13 @@ test("channel test treats HTTP 200 with ok false as failure", async () => {
     const url = requestUrl(input);
     if (url.includes("/test") && init?.method === "POST") {
       return jsonResponse(200, { ok: false, error: "webhook rejected" });
+    }
+    if (url.includes("/api/v1/settings/callback")) {
+      return jsonResponse(200, {
+        platform_token: callbackToken,
+        wecom_callback_path: `/api/v1/callbacks/wecom?platform_token=${callbackToken}`,
+        feishu_callback_path: `/api/v1/callbacks/feishu?platform_token=${callbackToken}`,
+      });
     }
     if (url.includes("/api/v1/channels")) {
       return jsonResponse(200, {
@@ -113,6 +137,13 @@ test("channel test shows success only when ok is true", async () => {
     const url = requestUrl(input);
     if (url.includes("/test") && init?.method === "POST") {
       return jsonResponse(200, { ok: true });
+    }
+    if (url.includes("/api/v1/settings/callback")) {
+      return jsonResponse(200, {
+        platform_token: callbackToken,
+        wecom_callback_path: `/api/v1/callbacks/wecom?platform_token=${callbackToken}`,
+        feishu_callback_path: `/api/v1/callbacks/feishu?platform_token=${callbackToken}`,
+      });
     }
     if (url.includes("/api/v1/channels")) {
       return jsonResponse(200, {

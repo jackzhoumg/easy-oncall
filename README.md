@@ -64,7 +64,8 @@ Compose 启动后，按下列步骤验收：
 - 通用 JSON 接入：`POST /api/v1/integrations/{key}/webhook`。
 - 企微应用回调：`POST /api/v1/callbacks/wecom?platform_token={platform_token}`。
 - 飞书应用回调：`POST /api/v1/callbacks/feishu?platform_token={platform_token}`。
-- `platform_token` 由 `EASYONCALL_MASTER_KEY` 派生，回调 URL 必须带上该查询参数。创建 `wecom_app` 时必须填写 Token 和 EncodingAESKey，否则卡片回调无法验签和解密。
+- 管理员登录后打开 **设置 → 通知渠道**，复制页面上带真实 `platform_token` 的完整回调 URL。也可以用管理员会话调用 `GET /api/v1/settings/callback`，读取 `platform_token`、`wecom_callback_path`、`feishu_callback_path`。
+- `platform_token` 由主密钥派生，回调 URL 必须带上该查询参数。创建 `wecom_app` 时必须填写 Token 和 EncodingAESKey，否则卡片回调无法验签和解密。
 
 健康检查：
 
