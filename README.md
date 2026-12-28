@@ -28,6 +28,14 @@ make db-up
 
 ## 测试
 
+先启动 PostgreSQL：
+
+```bash
+make db-up
+```
+
+然后运行：
+
 ```bash
 make test
 ```
