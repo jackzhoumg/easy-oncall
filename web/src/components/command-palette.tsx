@@ -41,6 +41,7 @@ export function CommandPalette() {
   }, []);
 
   const needle = query.trim().toLowerCase();
+  const searchingIncidents = open && incidentsQuery.isLoading;
   const pageMatches = useMemo(() => {
     if (!needle) return pages;
     return pages.filter((page) => page.label.toLowerCase().includes(needle));
@@ -67,7 +68,11 @@ export function CommandPalette() {
     >
       <CommandInput placeholder="搜索故障或跳转页面" value={query} onValueChange={setQuery} />
       <CommandList>
-        <CommandEmpty>没有匹配结果。换个关键词，或从左侧入口进入对应页面。</CommandEmpty>
+        <CommandEmpty>
+          {searchingIncidents
+            ? "正在搜索故障"
+            : "没有匹配结果。换个关键词，或从左侧入口进入对应页面。"}
+        </CommandEmpty>
         <CommandGroup heading="页面">
           {pageMatches.map((page) => (
             <CommandItem
@@ -83,6 +88,11 @@ export function CommandPalette() {
           ))}
         </CommandGroup>
         <CommandGroup heading="故障">
+          {searchingIncidents ? (
+            <CommandItem value="正在搜索故障" disabled>
+              正在搜索故障
+            </CommandItem>
+          ) : null}
           {incidentsQuery.isError ? (
             <CommandItem value="故障搜索失败" disabled>
               故障搜索失败。关闭面板后检查网络，或打开故障列表查看。

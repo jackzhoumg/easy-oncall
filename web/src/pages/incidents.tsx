@@ -4,7 +4,7 @@ import { emptyCopy, errorCopy, forbiddenCopy, StatusNotice } from "@/components/
 import { Button } from "@/components/ui/button";
 import { IncidentDrawer } from "@/features/incidents/drawer";
 import { IncidentList } from "@/features/incidents/list";
-import { useIncidentsQuery, useServicesQuery } from "@/features/incidents/queries";
+import { useIncidentsQuery, useServicesQuery, useUsersQuery } from "@/features/incidents/queries";
 import { ApiError } from "@/lib/api";
 
 function incidentsError(error: unknown) {
@@ -27,6 +27,7 @@ export function IncidentsPage() {
   const selectedId = searchParams.get("incident");
 
   const servicesQuery = useServicesQuery();
+  const usersQuery = useUsersQuery();
   const incidentsQuery = useIncidentsQuery({
     page,
     page_size: 20,
@@ -126,6 +127,15 @@ export function IncidentsPage() {
         <div className="space-y-2">
           <StatusNotice title={incidentsError(incidentsQuery.error).title} nextStep={incidentsError(incidentsQuery.error).nextStep} />
           <Button type="button" variant="outline" onClick={() => incidentsQuery.refetch()}>
+            重试
+          </Button>
+        </div>
+      ) : null}
+
+      {usersQuery.isError ? (
+        <div className="space-y-2">
+          <StatusNotice title="用户列表加载失败" nextStep={errorCopy.users} />
+          <Button type="button" variant="outline" onClick={() => void usersQuery.refetch()}>
             重试
           </Button>
         </div>
