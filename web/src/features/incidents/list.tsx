@@ -313,7 +313,13 @@ export function IncidentList({ items, onOpen, focusedId, onFocusId, hotkeys = tr
           })}
         </tbody>
       </table>
-        {onOpen ? null : <IncidentDrawer incidentId={internalOpenId} onClose={() => setInternalOpenId(null)} />}
+        {onOpen ? null : (
+          <IncidentDrawer
+            incidentId={internalOpenId}
+            onClose={() => setInternalOpenId(null)}
+            actionFailed={actionFailed}
+          />
+        )}
       </div>
     </div>
   );

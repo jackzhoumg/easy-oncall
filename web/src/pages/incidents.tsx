@@ -45,6 +45,8 @@ export function IncidentsPage() {
   });
   const detailQuery = useIncidentDetailQuery(selectedId);
   const mutations = useIncidentMutations();
+  const resetAck = mutations.ack.reset;
+  const resetResolve = mutations.resolve.reset;
 
   const items = incidentsQuery.data?.items ?? [];
   const total = incidentsQuery.data?.total ?? 0;
@@ -57,6 +59,11 @@ export function IncidentsPage() {
   useEffect(() => {
     if (selectedId) setFocusedId(selectedId);
   }, [selectedId]);
+
+  useEffect(() => {
+    resetAck();
+    resetResolve();
+  }, [selectedId, resetAck, resetResolve]);
 
   useEffect(() => {
     if (!selectedId) return;
@@ -213,7 +220,7 @@ export function IncidentsPage() {
         </>
       ) : null}
 
-      <IncidentDrawer incidentId={selectedId} onClose={closeDrawer} />
+      <IncidentDrawer incidentId={selectedId} onClose={closeDrawer} actionFailed={actionFailed} />
     </section>
   );
 }

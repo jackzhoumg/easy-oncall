@@ -270,3 +270,36 @@ test("clears list action failure when focusing another row", async () => {
     expect(screen.queryByText("处理失败")).not.toBeInTheDocument();
   });
 });
+
+test("shows drawer-open hotkey ack failure inside the drawer", async () => {
+  const user = userEvent.setup();
+  fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    if (url.includes("/ack") && init?.method === "POST") {
+      return jsonResponse(500, { error: "internal_error" });
+    }
+    if (url.includes("/api/v1/incidents/inc-1") && !url.includes("/ack")) {
+      return jsonResponse(200, {
+        id: "inc-1",
+        title: "HighError",
+        status: "Triggered",
+        severity: "P1",
+        version: 1,
+        events: [],
+        alerts: [],
+      });
+    }
+    return jsonResponse(200, { items: [], page: 1, page_size: 20, total: 0 });
+  });
+
+  renderWithQuery(
+    <IncidentList items={[{ id: "inc-1", title: "HighError", status: "Triggered", severity: "P1", version: 1 }]} />,
+  );
+  await user.click(screen.getByRole("button", { name: "HighError" }));
+  const drawer = await screen.findByRole("dialog", { name: "故障详情" });
+  expect(await within(drawer).findByText("HighError")).toBeInTheDocument();
+
+  await user.keyboard("a");
+  expect(await within(drawer).findByText("处理失败")).toBeInTheDocument();
+  expect(within(drawer).getByText("刷新列表后重试，或打开详情确认当前状态。")).toBeInTheDocument();
+});
