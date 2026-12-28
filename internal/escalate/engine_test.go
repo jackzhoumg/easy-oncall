@@ -1,0 +1,669 @@
+package escalate
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/jackzhoumg/easy-oncall/internal/auth"
+	"github.com/jackzhoumg/easy-oncall/internal/jobs"
+	"github.com/jackzhoumg/easy-oncall/internal/store"
+	"github.com/jackzhoumg/easy-oncall/internal/store/sqlc"
+)
+
+const testDBLockKey = 87236401
+const testDSNEnv = "EASYONCALL_DATABASE_URL"
+
+func lockSharedTestDB(t *testing.T, dsn string) {
+	t.Helper()
+	ctx := context.Background()
+	conn, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Exec(ctx, `select pg_advisory_lock($1)`, testDBLockKey); err != nil {
+		_ = conn.Close(ctx)
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = conn.Exec(context.Background(), `select pg_advisory_unlock($1)`, testDBLockKey)
+		_ = conn.Close(context.Background())
+	})
+}
+
+type engineHarness struct {
+	*Engine
+	t             *testing.T
+	db            *store.DB
+	queries       *sqlc.Queries
+	queue         *jobs.Queue
+	policyID      pgtype.UUID
+	serviceID     pgtype.UUID
+	adminID       pgtype.UUID
+	userA         pgtype.UUID
+	userB         pgtype.UUID
+	userC         pgtype.UUID
+	integrationID pgtype.UUID
+	now           time.Time
+}
+
+func newEngine(t *testing.T) *engineHarness {
+	t.Helper()
+	dsn := os.Getenv(testDSNEnv)
+	if dsn == "" {
+		t.Fatal("EASYONCALL_DATABASE_URL not set")
+	}
+	lockSharedTestDB(t, dsn)
+	if err := store.Migrate(dsn); err != nil {
+		t.Fatal(err)
+	}
+	db, err := store.Open(context.Background(), dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(db.Close)
+
+	ctx := context.Background()
+	if _, err := db.Exec(ctx, `
+		truncate table
+			notification_deliveries, jobs, silences, incident_events, incident_alerts,
+			incidents, alerts, schedule_overrides, schedules, notification_channels,
+			integrations, services, escalation_steps, escalation_policies,
+			team_members, teams, sessions, users
+		restart identity cascade`); err != nil {
+		t.Fatal(err)
+	}
+
+	q := sqlc.New(db)
+	admin := mustUser(t, q, "admin", "admin")
+	userA := mustUser(t, q, "alice", "member")
+	userB := mustUser(t, q, "bob", "member")
+	userC := mustUser(t, q, "carol", "member")
+
+	policy, err := q.CreateEscalationPolicy(ctx, sqlc.CreateEscalationPolicyParams{
+		Name:               "default",
+		AckTimeoutSeconds:  1800,
+		AckEscalateSeconds: 900,
+		LoopLastLevel:      true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustStep(t, q, policy.ID, 1, 300, "user", userA.ID)
+	mustStep(t, q, policy.ID, 2, 300, "user", userB.ID)
+	mustStep(t, q, policy.ID, 3, 300, "user", userC.ID)
+
+	svc, err := q.CreateService(ctx, sqlc.CreateServiceParams{
+		Name:                   "checkout",
+		EscalationPolicyID:     policy.ID,
+		AggregateWindowSeconds: 300,
+		IgnoreLabels:           []string{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	integration, err := q.CreateIntegration(ctx, sqlc.CreateIntegrationParams{
+		Name:      "hook",
+		Type:      "webhook",
+		KeyHash:   "hash",
+		KeySuffix: "hash",
+		Enabled:   true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now().UTC()
+	h := &engineHarness{
+		Engine:        NewEngine(db),
+		t:             t,
+		db:            db,
+		queries:       q,
+		queue:         jobs.New(db),
+		policyID:      policy.ID,
+		serviceID:     svc.ID,
+		adminID:       admin.ID,
+		userA:         userA.ID,
+		userB:         userB.ID,
+		userC:         userC.ID,
+		integrationID: integration.ID,
+		now:           now,
+	}
+	h.Engine.now = func() time.Time { return h.now }
+	return h
+}
+
+func mustUser(t *testing.T, q *sqlc.Queries, username, role string) sqlc.User {
+	t.Helper()
+	hash, err := auth.HashPassword("pass")
+	if err != nil {
+		t.Fatal(err)
+	}
+	user, err := q.CreateUser(context.Background(), sqlc.CreateUserParams{
+		Username:     username,
+		PasswordHash: hash,
+		DisplayName:  username,
+		Role:         role,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return user
+}
+
+func mustStep(t *testing.T, q *sqlc.Queries, policyID pgtype.UUID, order, wait int32, targetType string, targetID pgtype.UUID) {
+	t.Helper()
+	if _, err := q.CreateEscalationStep(context.Background(), sqlc.CreateEscalationStepParams{
+		PolicyID:    policyID,
+		StepOrder:   order,
+		WaitSeconds: wait,
+		TargetType:  targetType,
+		TargetID:    targetID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (h *engineHarness) createIncident(status string) string {
+	h.t.Helper()
+	now := pgtype.Timestamptz{Time: h.now, Valid: true}
+	inc, err := h.queries.CreateIncident(context.Background(), sqlc.CreateIncidentParams{
+		ServiceID:       h.serviceID,
+		Fingerprint:     "fp-" + status + "-" + h.now.Format("150405.000"),
+		Title:           "checkout down",
+		Severity:        "P1",
+		Status:          status,
+		OccurrenceCount: 1,
+		CreatedAt:       now,
+		UpdatedAt:       now,
+	})
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	if _, err := h.queries.CreateIncidentEvent(context.Background(), sqlc.CreateIncidentEventParams{
+		IncidentID: inc.ID,
+		Source:     "system",
+		Action:     "triggered",
+		Detail:     []byte(`{}`),
+	}); err != nil {
+		h.t.Fatal(err)
+	}
+	return formatUUID(inc.ID)
+}
+
+func (h *engineHarness) incident(id string) sqlc.Incident {
+	h.t.Helper()
+	var uid pgtype.UUID
+	if err := uid.Scan(id); err != nil {
+		h.t.Fatal(err)
+	}
+	inc, err := h.queries.GetIncident(context.Background(), uid)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return inc
+}
+
+func (h *engineHarness) setStatus(id, status string) {
+	h.t.Helper()
+	if _, err := h.db.Exec(context.Background(), `update incidents set status = $2, version = version + 1, updated_at = now() where id = $1`, id, status); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+func (h *engineHarness) events(id, action string) []map[string]any {
+	h.t.Helper()
+	rows, err := h.db.Query(context.Background(), `
+		select detail from incident_events
+		where incident_id = $1 and action = $2
+		order by created_at, id`, id, action)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	defer rows.Close()
+	var out []map[string]any
+	for rows.Next() {
+		var raw []byte
+		if err := rows.Scan(&raw); err != nil {
+			h.t.Fatal(err)
+		}
+		var detail map[string]any
+		if err := json.Unmarshal(raw, &detail); err != nil {
+			h.t.Fatal(err)
+		}
+		out = append(out, detail)
+	}
+	return out
+}
+
+func (h *engineHarness) jobsByKind(kind string) []jobs.Job {
+	h.t.Helper()
+	rows, err := h.db.Query(context.Background(), `
+		select id, kind, payload, run_at, locked_at, attempts, last_error, unique_key, created_at
+		from jobs where kind = $1 order by run_at, created_at`, kind)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	defer rows.Close()
+	var out []jobs.Job
+	for rows.Next() {
+		var (
+			id        pgtype.UUID
+			k         string
+			payload   []byte
+			runAt     pgtype.Timestamptz
+			lockedAt  pgtype.Timestamptz
+			attempts  int32
+			lastError pgtype.Text
+			uniqueKey pgtype.Text
+			createdAt pgtype.Timestamptz
+		)
+		if err := rows.Scan(&id, &k, &payload, &runAt, &lockedAt, &attempts, &lastError, &uniqueKey, &createdAt); err != nil {
+			h.t.Fatal(err)
+		}
+		job := jobs.Job{Kind: k, Payload: payload, RunAt: runAt.Time, Attempts: int(attempts)}
+		if uniqueKey.Valid {
+			job.UniqueKey = uniqueKey.String
+		}
+		out = append(out, job)
+	}
+	return out
+}
+
+func (h *engineHarness) dueNow() {
+	h.t.Helper()
+	if _, err := h.db.Exec(context.Background(), `update jobs set run_at = now() - interval '1 second' where locked_at is null`); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+func (h *engineHarness) notifiedUsers(id string) []string {
+	h.t.Helper()
+	var users []string
+	for _, detail := range h.events(id, "notified") {
+		raw, _ := detail["user_ids"].([]any)
+		for _, item := range raw {
+			if s, ok := item.(string); ok {
+				users = append(users, s)
+			}
+		}
+	}
+	return users
+}
+
+func TestNotifyStepRecordsTimelineWithoutCredentials(t *testing.T) {
+	h := newEngine(t)
+	id := h.createIncident("Triggered")
+	if err := NotifyStep(context.Background(), id, 1); err != nil {
+		t.Fatal(err)
+	}
+	events := h.events(id, "notified")
+	if len(events) != 1 {
+		t.Fatalf("notified events = %d, want 1", len(events))
+	}
+	users := h.notifiedUsers(id)
+	if len(users) != 1 || users[0] != formatUUID(h.userA) {
+		t.Fatalf("notified users = %v, want alice", users)
+	}
+	notifyJobs := h.jobsByKind("notify")
+	if len(notifyJobs) != 1 {
+		t.Fatalf("notify jobs = %d, want 1", len(notifyJobs))
+	}
+}
+
+func TestNotifyStepDedupsSameUserInBatch(t *testing.T) {
+	h := newEngine(t)
+	if _, err := h.db.Exec(context.Background(), `delete from escalation_steps where policy_id = $1`, h.policyID); err != nil {
+		t.Fatal(err)
+	}
+	team, err := h.queries.CreateTeam(context.Background(), "sre")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.queries.AddTeamMember(context.Background(), sqlc.AddTeamMemberParams{TeamID: team.ID, UserID: h.userA}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.queries.AddTeamMember(context.Background(), sqlc.AddTeamMemberParams{TeamID: team.ID, UserID: h.userB}); err != nil {
+		t.Fatal(err)
+	}
+	mustStep(t, h.queries, h.policyID, 1, 300, "team", team.ID)
+
+	id := h.createIncident("Triggered")
+	if err := h.NotifyStep(context.Background(), id, 1); err != nil {
+		t.Fatal(err)
+	}
+	users := h.notifiedUsers(id)
+	if len(users) != 2 {
+		t.Fatalf("notified users = %v, want 2 unique team members", users)
+	}
+	seen := map[string]int{}
+	for _, user := range users {
+		seen[user]++
+		if seen[user] > 1 {
+			t.Fatalf("user %s notified more than once in one batch", user)
+		}
+	}
+}
+
+func TestStartTriggeredNotifiesFirstLevelAndSchedulesNext(t *testing.T) {
+	h := newEngine(t)
+	id := h.createIncident("Triggered")
+	if err := h.Start(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	users := h.notifiedUsers(id)
+	if len(users) != 1 || users[0] != formatUUID(h.userA) {
+		t.Fatalf("first notify = %v, want alice", users)
+	}
+	escalateJobs := h.jobsByKind("escalate")
+	if len(escalateJobs) != 1 {
+		t.Fatalf("escalate jobs = %d, want 1", len(escalateJobs))
+	}
+	wait := escalateJobs[0].RunAt.Sub(h.now)
+	if wait < 4*time.Minute || wait > 6*time.Minute {
+		t.Fatalf("next wait = %s, want about 5 minutes", wait)
+	}
+}
+
+func TestUnackedEscalatesToNextLevel(t *testing.T) {
+	h := newEngine(t)
+	id := h.createIncident("Triggered")
+	if err := h.Start(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	h.dueNow()
+	if err := h.Drain(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	users := h.notifiedUsers(id)
+	if len(users) != 2 || users[1] != formatUUID(h.userB) {
+		t.Fatalf("after first wait notified = %v, want alice then bob", users)
+	}
+}
+
+func TestSameUniqueKeyDoesNotEscalateTwice(t *testing.T) {
+	h := newEngine(t)
+	id := h.createIncident("Triggered")
+	if err := h.Start(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Start(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(h.events(id, "notified")); got != 1 {
+		t.Fatalf("notified events = %d, want 1 after duplicate start", got)
+	}
+	if _, err := h.db.Exec(context.Background(), `update jobs set run_at = now() - interval '1 second' where kind = 'escalate' and locked_at is null`); err != nil {
+		t.Fatal(err)
+	}
+	claimed, err := h.queue.ClaimDue(context.Background(), 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var job jobs.Job
+	for _, item := range claimed {
+		if item.Kind == "escalate" {
+			job = item
+		}
+	}
+	if job.Kind != "escalate" {
+		t.Fatal("expected escalate job")
+	}
+	if err := h.HandleJob(context.Background(), job); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.HandleJob(context.Background(), job); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(h.events(id, "notified")); got != 2 {
+		t.Fatalf("notified events = %d, want 2 after retry", got)
+	}
+}
+
+func TestAckStartsThirtyMinuteTimeoutThenLastLevel(t *testing.T) {
+	h := newEngine(t)
+	id := h.createIncident("Triggered")
+	if err := h.Start(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.db.Exec(context.Background(), `
+		update incidents
+		set status = 'Acknowledged', assignee_id = $2, acknowledged_at = now(), version = version + 1
+		where id = $1`, id, h.userA); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.db.Exec(context.Background(), `delete from jobs where payload->>'incident_id' = $1 and locked_at is null`, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.OnAck(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	timeoutJobs := h.jobsByKind("ack_timeout")
+	if len(timeoutJobs) != 1 {
+		t.Fatalf("ack_timeout jobs = %d, want 1", len(timeoutJobs))
+	}
+	wait := timeoutJobs[0].RunAt.Sub(h.now)
+	if wait < 29*time.Minute || wait > 31*time.Minute {
+		t.Fatalf("ack timeout wait = %s, want about 30 minutes", wait)
+	}
+
+	h.dueNow()
+	if err := h.Drain(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	users := h.notifiedUsers(id)
+	foundAssignee := false
+	for _, u := range users {
+		if u == formatUUID(h.userA) {
+			foundAssignee = true
+		}
+	}
+	if !foundAssignee {
+		t.Fatalf("ack timeout should notify assignee, got %v", users)
+	}
+	escalateJobs := h.jobsByKind("ack_escalate")
+	if len(escalateJobs) != 1 {
+		t.Fatalf("ack_escalate jobs = %d, want 1", len(escalateJobs))
+	}
+	wait = escalateJobs[0].RunAt.Sub(h.now)
+	if wait < 14*time.Minute || wait > 16*time.Minute {
+		t.Fatalf("ack escalate wait = %s, want about 15 minutes", wait)
+	}
+
+	h.dueNow()
+	if err := h.Drain(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	users = h.notifiedUsers(id)
+	if users[len(users)-1] != formatUUID(h.userC) {
+		t.Fatalf("after +15m last notify = %v, want carol", users)
+	}
+}
+
+func TestLastLevelLoopsFirstLevelOnceThenKeepsTriggered(t *testing.T) {
+	h := newEngine(t)
+	id := h.createIncident("Triggered")
+	if err := h.Start(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 8; i++ {
+		h.dueNow()
+		if err := h.Drain(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	inc := h.incident(id)
+	if inc.Status != "Triggered" {
+		t.Fatalf("status = %s, want Triggered", inc.Status)
+	}
+	notified := h.events(id, "notified")
+	if len(notified) != 6 {
+		t.Fatalf("notified count = %d, want 6 (3 levels + 1 loop)", len(notified))
+	}
+	if pending := h.jobsByKind("escalate"); len(pending) != 0 {
+		t.Fatalf("pending escalate jobs = %d, want 0 after loop ends", len(pending))
+	}
+}
+
+func TestSnoozeExpiryReturnsTriggeredAndNotifiesOnCall(t *testing.T) {
+	h := newEngine(t)
+	id := h.createIncident("Snoozed")
+	if _, err := h.db.Exec(context.Background(), `
+		update incidents set assignee_id = $2, snoozed_until = $3 where id = $1`,
+		id, h.userA, h.now.Add(-time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.queue.Enqueue(context.Background(), "snooze", "snooze:"+id, map[string]any{"incident_id": id}, h.now.Add(-time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Drain(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	inc := h.incident(id)
+	if inc.Status != "Triggered" {
+		t.Fatalf("status = %s, want Triggered", inc.Status)
+	}
+	users := h.notifiedUsers(id)
+	if len(users) == 0 || users[0] != formatUUID(h.userA) {
+		t.Fatalf("snooze expiry notify = %v, want current on-call alice", users)
+	}
+}
+
+func TestClaimedEscalateRechecksIncidentStatus(t *testing.T) {
+	h := newEngine(t)
+	id := h.createIncident("Triggered")
+	if err := h.Start(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.db.Exec(context.Background(), `update jobs set run_at = now() - interval '1 second' where kind = 'escalate' and locked_at is null`); err != nil {
+		t.Fatal(err)
+	}
+	claimed, err := h.queue.ClaimDue(context.Background(), 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var escalateJob jobs.Job
+	for _, job := range claimed {
+		if job.Kind == "escalate" {
+			escalateJob = job
+		}
+	}
+	if escalateJob.Kind != "escalate" {
+		t.Fatalf("claimed = %+v, want escalate job", claimed)
+	}
+	h.setStatus(id, "Acknowledged")
+	if err := h.HandleJob(context.Background(), escalateJob); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(h.events(id, "notified")); got != 1 {
+		t.Fatalf("notified events = %d, want 1 (skip claimed job after ack)", got)
+	}
+}
+
+func TestWorkerConsumesProcessAlertAndStartsEscalation(t *testing.T) {
+	h := newEngine(t)
+	alert, err := h.queries.CreateAlert(context.Background(), sqlc.CreateAlertParams{
+		IntegrationID: h.integrationID,
+		Fingerprint:   "fp-worker",
+		ServiceID:     h.serviceID,
+		Title:         "HighError",
+		Severity:      "P2",
+		Status:        "firing",
+		Labels:        []byte(`{"alertname":"HighError"}`),
+		Annotations:   []byte(`{}`),
+		StartsAt:      pgtype.Timestamptz{Time: h.now, Valid: true},
+		LastSeenAt:    pgtype.Timestamptz{Time: h.now, Valid: true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.queue.Enqueue(context.Background(), "process_alert", "", map[string]any{"alert_id": formatUUID(alert.ID)}, h.now.Add(-time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Drain(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	var incidentID, status string
+	if err := h.db.QueryRow(context.Background(), `select id::text, status from incidents`).Scan(&incidentID, &status); err != nil {
+		t.Fatal(err)
+	}
+	if status != "Triggered" {
+		t.Fatalf("status = %s, want Triggered", status)
+	}
+	if got := len(h.events(incidentID, "notified")); got != 1 {
+		t.Fatalf("notified events = %d, want 1 after process_alert", got)
+	}
+}
+
+func TestWorkerConsumesLiftSilenceAndStartsEscalation(t *testing.T) {
+	h := newEngine(t)
+	alert, err := h.queries.CreateAlert(context.Background(), sqlc.CreateAlertParams{
+		IntegrationID: h.integrationID,
+		Fingerprint:   "fp-silence",
+		ServiceID:     h.serviceID,
+		Title:         "HighError",
+		Severity:      "P2",
+		Status:        "firing",
+		Labels:        []byte(`{"alertname":"HighError"}`),
+		Annotations:   []byte(`{}`),
+		StartsAt:      pgtype.Timestamptz{Time: h.now, Valid: true},
+		LastSeenAt:    pgtype.Timestamptz{Time: h.now, Valid: true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := pgtype.Timestamptz{Time: h.now, Valid: true}
+	inc, err := h.queries.CreateIncident(context.Background(), sqlc.CreateIncidentParams{
+		ServiceID:       h.serviceID,
+		Fingerprint:     "fp-silence",
+		Title:           "HighError",
+		Severity:        "P2",
+		Status:          "Suppressed",
+		OccurrenceCount: 1,
+		CreatedAt:       now,
+		UpdatedAt:       now,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.queries.AttachAlertToIncident(context.Background(), sqlc.AttachAlertToIncidentParams{
+		IncidentID: inc.ID,
+		AlertID:    alert.ID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.queue.Enqueue(context.Background(), "lift_silence", "lift_silence:test", map[string]any{"silence_id": "test"}, h.now.Add(-time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Drain(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	got := h.incident(formatUUID(inc.ID))
+	if got.Status != "Triggered" {
+		t.Fatalf("status = %s, want Triggered after lift", got.Status)
+	}
+	if n := len(h.events(formatUUID(inc.ID), "notified")); n != 1 {
+		t.Fatalf("notified events = %d, want 1 after silence lift", n)
+	}
+}
+
+func TestDrainPicksDueJobsAfterRestart(t *testing.T) {
+	h := newEngine(t)
+	id := h.createIncident("Triggered")
+	if err := h.Start(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	h.dueNow()
+	restarted := NewEngine(h.db)
+	restarted.now = func() time.Time { return h.now }
+	if err := restarted.Drain(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(h.events(id, "notified")); got != 2 {
+		t.Fatalf("notified events = %d, want 2 after restart drain", got)
+	}
+}

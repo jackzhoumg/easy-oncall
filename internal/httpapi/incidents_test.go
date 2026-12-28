@@ -309,12 +309,18 @@ func TestAckCancelsPendingIncidentJobs(t *testing.T) {
 		t.Fatalf("ack got %d body %s", acked.Code, acked.Body.String())
 	}
 
-	var n int
-	if err := srv.DB.QueryRow(context.Background(), `select count(*) from jobs where payload->>'incident_id' = $1`, inc.ID).Scan(&n); err != nil {
+	var escalateJobs, timeoutJobs int
+	if err := srv.DB.QueryRow(context.Background(), `select count(*) from jobs where payload->>'incident_id' = $1 and kind = 'escalate'`, inc.ID).Scan(&escalateJobs); err != nil {
 		t.Fatal(err)
 	}
-	if n != 0 {
-		t.Fatalf("pending jobs = %d, want 0 after ack", n)
+	if escalateJobs != 0 {
+		t.Fatalf("pending escalate jobs = %d, want 0 after ack", escalateJobs)
+	}
+	if err := srv.DB.QueryRow(context.Background(), `select count(*) from jobs where payload->>'incident_id' = $1 and kind = 'ack_timeout'`, inc.ID).Scan(&timeoutJobs); err != nil {
+		t.Fatal(err)
+	}
+	if timeoutJobs != 1 {
+		t.Fatalf("ack_timeout jobs = %d, want 1 after ack", timeoutJobs)
 	}
 }
 
@@ -510,8 +516,15 @@ func TestReassignDoesNotCancelIncidentJobs(t *testing.T) {
 	if err := srv.DB.QueryRow(context.Background(), `select count(*) from jobs where payload->>'incident_id' = $1`, inc.ID).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
-	if n != 2 {
-		t.Fatalf("pending jobs = %d, want 2 after reassign", n)
+	if n < 2 {
+		t.Fatalf("pending jobs = %d, want at least the 2 inserted jobs after reassign", n)
+	}
+	var kept int
+	if err := srv.DB.QueryRow(context.Background(), `select count(*) from jobs where unique_key in ($1, $2)`, "escalate:"+inc.ID, "snooze:"+inc.ID).Scan(&kept); err != nil {
+		t.Fatal(err)
+	}
+	if kept != 2 {
+		t.Fatalf("kept inserted jobs = %d, want 2 after reassign", kept)
 	}
 }
 
