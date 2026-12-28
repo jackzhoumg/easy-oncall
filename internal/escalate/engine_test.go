@@ -844,3 +844,381 @@ func TestDrainLeavesNotifyJobsForSender(t *testing.T) {
 		t.Fatal("worker deleted notify jobs; they must remain for Task 10")
 	}
 }
+
+func TestNotifyUsersDoesNotWriteEventBeforeEnqueue(t *testing.T) {
+	h := newEngine(t)
+	id := h.createIncident("Triggered")
+	if _, err := h.db.Exec(context.Background(), `alter table jobs rename to jobs_tdd_bak`); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = h.db.Exec(context.Background(), `
+			do $$ begin
+				if exists (select 1 from information_schema.tables where table_name = 'jobs_tdd_bak')
+				   and not exists (select 1 from information_schema.tables where table_name = 'jobs') then
+					alter table jobs_tdd_bak rename to jobs;
+				end if;
+			end $$`)
+	})
+	if err := h.NotifyStep(context.Background(), id, 1); err == nil {
+		t.Fatal("notify should fail when jobs table is unavailable")
+	}
+	if got := len(h.events(id, "notified")); got != 0 {
+		t.Fatalf("notified events = %d, want 0 before notify jobs are enqueued", got)
+	}
+}
+
+func TestNotifyRetryEnqueuesMissingJobsDespiteNotifiedEvent(t *testing.T) {
+	h := newEngine(t)
+	id := h.createIncident("Triggered")
+	if err := h.NotifyStep(context.Background(), id, 1); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(h.jobsByKind("notify")); got != 1 {
+		t.Fatalf("notify jobs = %d, want 1 after first notify", got)
+	}
+	if _, err := h.db.Exec(context.Background(), `delete from jobs where kind = 'notify'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.NotifyStep(context.Background(), id, 1); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(h.jobsByKind("notify")); got != 1 {
+		t.Fatalf("notify jobs = %d, want 1 after retry with existing notified event", got)
+	}
+	if got := len(h.events(id, "notified")); got != 1 {
+		t.Fatalf("notified events = %d, want 1 after retry", got)
+	}
+}
+
+func TestSnoozeExpiryUpdatesStatusAndEventInOneTransaction(t *testing.T) {
+	h := newEngine(t)
+	id := h.createIncident("Snoozed")
+	if _, err := h.db.Exec(context.Background(), `
+		update incidents set assignee_id = $2, snoozed_until = $3 where id = $1`,
+		id, h.userA, h.now.Add(-time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.db.Exec(context.Background(), `
+		create or replace function fail_snooze_expired() returns trigger as $$
+		begin
+			if new.action = 'snooze_expired' then
+				raise exception 'fail snooze_expired';
+			end if;
+			return new;
+		end;
+		$$ language plpgsql`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.db.Exec(context.Background(), `
+		drop trigger if exists fail_snooze_expired on incident_events;
+		create trigger fail_snooze_expired
+		before insert on incident_events
+		for each row execute function fail_snooze_expired()`); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = h.db.Exec(context.Background(), `drop trigger if exists fail_snooze_expired on incident_events`)
+		_, _ = h.db.Exec(context.Background(), `drop function if exists fail_snooze_expired()`)
+	})
+	if err := h.queue.Enqueue(context.Background(), "snooze", "snooze:"+id, map[string]any{"incident_id": id}, h.now.Add(-time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.DrainOnce(context.Background(), 10); err != nil {
+		t.Fatal(err)
+	}
+	inc := h.incident(id)
+	if inc.Status != "Snoozed" {
+		t.Fatalf("status = %s, want Snoozed after transactional snooze_expired failure", inc.Status)
+	}
+	if got := len(h.events(id, "snooze_expired")); got != 0 {
+		t.Fatalf("snooze_expired events = %d, want 0 after failed write", got)
+	}
+}
+
+func TestSnoozeExpiryZeroRowUpdateReReadsAndExits(t *testing.T) {
+	h := newEngine(t)
+	id := h.createIncident("Snoozed")
+	if _, err := h.db.Exec(context.Background(), `
+		update incidents set assignee_id = $2, snoozed_until = $3 where id = $1`,
+		id, h.userA, h.now.Add(-time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.db.Exec(context.Background(), `
+		create or replace function skip_snooze_update() returns trigger as $$
+		begin
+			return null;
+		end;
+		$$ language plpgsql`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.db.Exec(context.Background(), `
+		drop trigger if exists skip_snooze_update on incidents;
+		create trigger skip_snooze_update
+		before update on incidents
+		for each row
+		when (old.status = 'Snoozed')
+		execute function skip_snooze_update()`); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = h.db.Exec(context.Background(), `drop trigger if exists skip_snooze_update on incidents`)
+		_, _ = h.db.Exec(context.Background(), `drop function if exists skip_snooze_update()`)
+	})
+	if err := h.HandleJob(context.Background(), jobs.Job{
+		Kind:    "snooze",
+		Payload: []byte(`{"incident_id":"` + id + `"}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	inc := h.incident(id)
+	if inc.Status != "Snoozed" {
+		t.Fatalf("status = %s, want Snoozed after 0-row expiry update", inc.Status)
+	}
+	if got := len(h.events(id, "snooze_expired")); got != 0 {
+		t.Fatalf("snooze_expired events = %d, want 0 after 0-row update", got)
+	}
+	if got := len(h.events(id, "notified")); got != 0 {
+		t.Fatalf("notified events = %d, want 0 after 0-row update exit", got)
+	}
+}
+
+func TestSnoozeExpiryRetryContinuesWhenTriggered(t *testing.T) {
+	h := newEngine(t)
+	id := h.createIncident("Snoozed")
+	if _, err := h.db.Exec(context.Background(), `
+		update incidents
+		set status = 'Triggered', assignee_id = $2, snoozed_until = null, version = version + 1
+		where id = $1`, id, h.userA); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.queue.Enqueue(context.Background(), "snooze", "snooze:"+id, map[string]any{"incident_id": id}, h.now.Add(-time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Drain(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(h.events(id, "snooze_expired")); got == 0 {
+		t.Fatal("retry found Triggered without completing snooze expiry recovery")
+	}
+	users := h.notifiedUsers(id)
+	foundOnCall := false
+	for _, user := range users {
+		if user == formatUUID(h.userA) {
+			foundOnCall = true
+		}
+	}
+	if !foundOnCall {
+		t.Fatalf("snooze retry notify = %v, want current on-call alice", users)
+	}
+	if got := len(h.events(id, "escalation_started")); got == 0 {
+		t.Fatal("snooze retry did not complete MaybeStart")
+	}
+}
+
+func TestClaimedAckTimeoutRechecksCycle(t *testing.T) {
+	h := newEngine(t)
+	id := h.createIncident("Triggered")
+	if err := h.Start(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.db.Exec(context.Background(), `
+		update incidents
+		set status = 'Acknowledged', assignee_id = $2, acknowledged_at = $3, version = version + 1
+		where id = $1`, id, h.userA, h.now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.db.Exec(context.Background(), `delete from jobs where payload->>'incident_id' = $1 and locked_at is null`, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.OnAck(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.db.Exec(context.Background(), `update jobs set run_at = now() - interval '1 second' where kind = 'ack_timeout' and locked_at is null`); err != nil {
+		t.Fatal(err)
+	}
+	claimed, err := h.queue.ClaimDue(context.Background(), 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var timeoutJob jobs.Job
+	for _, job := range claimed {
+		if job.Kind == "ack_timeout" {
+			timeoutJob = job
+		}
+	}
+	if timeoutJob.Kind != "ack_timeout" {
+		t.Fatalf("claimed = %+v, want ack_timeout job", claimed)
+	}
+	if _, err := h.db.Exec(context.Background(), `
+		update incidents
+		set status = 'Triggered', assignee_id = null, acknowledged_at = null, version = version + 1
+		where id = $1`, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.queries.CreateIncidentEvent(context.Background(), sqlc.CreateIncidentEventParams{
+		IncidentID: h.incident(id).ID,
+		Source:     "ui",
+		Action:     "unack",
+		Detail:     []byte(`{}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.MaybeStart(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.db.Exec(context.Background(), `
+		update incidents
+		set status = 'Acknowledged', assignee_id = $2, acknowledged_at = $3, version = version + 1
+		where id = $1`, id, h.userA, h.now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.db.Exec(context.Background(), `delete from jobs where payload->>'incident_id' = $1 and locked_at is null`, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.OnAck(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	before := h.events(id, "notified")
+	if err := h.HandleJob(context.Background(), timeoutJob); err != nil {
+		t.Fatal(err)
+	}
+	after := h.events(id, "notified")
+	if len(after) != len(before) {
+		t.Fatalf("old-cycle ack_timeout fired after re-ack: before %d after %d", len(before), len(after))
+	}
+	if got := len(h.jobsByKind("ack_escalate")); got != 0 {
+		t.Fatalf("ack_escalate jobs = %d, want 0 after stale ack_timeout", got)
+	}
+}
+
+func TestClaimedAckEscalateRechecksCycle(t *testing.T) {
+	h := newEngine(t)
+	id := h.createIncident("Triggered")
+	if err := h.Start(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.db.Exec(context.Background(), `
+		update incidents
+		set status = 'Acknowledged', assignee_id = $2, acknowledged_at = $3, version = version + 1
+		where id = $1`, id, h.userA, h.now); err != nil {
+		t.Fatal(err)
+	}
+	cycle, err := h.currentCycle(context.Background(), h.incident(id).ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.queue.Enqueue(context.Background(), "ack_escalate", "ack_escalate:"+id+":old", map[string]any{
+		"incident_id": id,
+		"cycle":       cycle,
+	}, h.now.Add(-time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	claimed, err := h.queue.ClaimDue(context.Background(), 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var escalateJob jobs.Job
+	for _, job := range claimed {
+		if job.Kind == "ack_escalate" {
+			escalateJob = job
+		}
+	}
+	if escalateJob.Kind != "ack_escalate" {
+		t.Fatalf("claimed = %+v, want ack_escalate job", claimed)
+	}
+	if _, err := h.db.Exec(context.Background(), `
+		update incidents
+		set status = 'Triggered', assignee_id = null, acknowledged_at = null, version = version + 1
+		where id = $1`, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.queries.CreateIncidentEvent(context.Background(), sqlc.CreateIncidentEventParams{
+		IncidentID: h.incident(id).ID,
+		Source:     "ui",
+		Action:     "unack",
+		Detail:     []byte(`{}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.MaybeStart(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.db.Exec(context.Background(), `
+		update incidents
+		set status = 'Acknowledged', assignee_id = $2, acknowledged_at = $3, version = version + 1
+		where id = $1`, id, h.userA, h.now); err != nil {
+		t.Fatal(err)
+	}
+	before := h.notifiedUsers(id)
+	if err := h.HandleJob(context.Background(), escalateJob); err != nil {
+		t.Fatal(err)
+	}
+	after := h.notifiedUsers(id)
+	if len(after) != len(before) {
+		t.Fatalf("old-cycle ack_escalate fired after re-ack: before %v after %v", before, after)
+	}
+	for _, user := range after[len(before):] {
+		if user == formatUUID(h.userC) {
+			t.Fatalf("old-cycle ack_escalate notified last level carol: %v", after)
+		}
+	}
+}
+
+func TestAckTimeoutRecoveryUsesAcknowledgedAt(t *testing.T) {
+	h := newEngine(t)
+	id := h.createIncident("Triggered")
+	if err := h.Start(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	ackedAt := h.now.Add(-20 * time.Minute)
+	if _, err := h.db.Exec(context.Background(), `
+		update incidents
+		set status = 'Acknowledged', assignee_id = $2, acknowledged_at = $3, version = version + 1
+		where id = $1`, id, h.userA, ackedAt); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.db.Exec(context.Background(), `delete from jobs where payload->>'incident_id' = $1 and locked_at is null`, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.MaybeStartOpen(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	timeoutJobs := h.jobsByKind("ack_timeout")
+	if len(timeoutJobs) != 1 {
+		t.Fatalf("ack_timeout jobs = %d, want 1 after recovery", len(timeoutJobs))
+	}
+	want := ackedAt.Add(30 * time.Minute)
+	delta := timeoutJobs[0].RunAt.Sub(want)
+	if delta < -2*time.Second || delta > 2*time.Second {
+		t.Fatalf("ack_timeout run_at = %s, want acknowledged_at + 30m (%s)", timeoutJobs[0].RunAt, want)
+	}
+}
+
+func TestAckTimeoutRecoveryRunsImmediatelyWhenPastDue(t *testing.T) {
+	h := newEngine(t)
+	id := h.createIncident("Triggered")
+	if err := h.Start(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	ackedAt := h.now.Add(-40 * time.Minute)
+	if _, err := h.db.Exec(context.Background(), `
+		update incidents
+		set status = 'Acknowledged', assignee_id = $2, acknowledged_at = $3, version = version + 1
+		where id = $1`, id, h.userA, ackedAt); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.db.Exec(context.Background(), `delete from jobs where payload->>'incident_id' = $1 and locked_at is null`, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.MaybeStartOpen(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	timeoutJobs := h.jobsByKind("ack_timeout")
+	if len(timeoutJobs) != 1 {
+		t.Fatalf("ack_timeout jobs = %d, want 1 after recovery", len(timeoutJobs))
+	}
+	if timeoutJobs[0].RunAt.After(h.now.Add(2 * time.Second)) {
+		t.Fatalf("ack_timeout run_at = %s, want immediate (<= now %s)", timeoutJobs[0].RunAt, h.now)
+	}
+}
