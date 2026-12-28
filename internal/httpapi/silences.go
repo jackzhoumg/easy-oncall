@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/jackzhoumg/easy-oncall/internal/alert"
 	"github.com/jackzhoumg/easy-oncall/internal/store/sqlc"
 )
 
@@ -176,6 +177,10 @@ func (s *Server) handleUpdateSilence(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal_error")
 		return
 	}
+	if err := alert.LiftExpiredSuppressions(r.Context(), s.db); err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error")
+		return
+	}
 	writeJSON(w, http.StatusOK, silenceDetail(row))
 }
 
@@ -208,6 +213,10 @@ func (s *Server) handleDeleteSilence(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.queries.DeleteSilence(r.Context(), id); err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error")
+		return
+	}
+	if err := alert.LiftExpiredSuppressions(r.Context(), s.db); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error")
 		return
 	}
