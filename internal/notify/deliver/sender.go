@@ -253,8 +253,12 @@ func (s *Sender) SyncIncident(ctx context.Context, incidentID string) error {
 		}
 		_ = channel.Update(ctx, msg)
 	}
-	if groupCh != nil {
-		channel, err := s.openChannel(*groupCh)
+	groupChs, err := s.groupChannelsForSync(ctx, policy, appCh, groupCh, deliveries)
+	if err != nil {
+		return err
+	}
+	for _, ch := range groupChs {
+		channel, err := s.openChannel(ch)
 		if err == nil {
 			msg := notifyStatusMessage(inc)
 			_ = channel.Update(ctx, msg)
@@ -262,6 +266,55 @@ func (s *Sender) SyncIncident(ctx context.Context, incidentID string) error {
 	}
 	_ = appCh
 	return nil
+}
+
+func (s *Sender) groupChannelsForSync(ctx context.Context, policy sqlc.EscalationPolicy, appCh, groupCh *sqlc.NotificationChannel, deliveries []sqlc.NotificationDelivery) ([]sqlc.NotificationChannel, error) {
+	var out []sqlc.NotificationChannel
+	seen := map[[16]byte]bool{}
+	for _, d := range deliveries {
+		if d.Status != "sent" {
+			continue
+		}
+		chRow, err := s.queries.GetNotificationChannel(ctx, d.ChannelID)
+		if err != nil || !chRow.Enabled {
+			continue
+		}
+		if chRow.Type != "wecom_bot" && chRow.Type != "feishu_bot" {
+			continue
+		}
+		if seen[chRow.ID.Bytes] {
+			continue
+		}
+		seen[chRow.ID.Bytes] = true
+		out = append(out, chRow)
+	}
+	if len(out) > 0 {
+		return out, nil
+	}
+	if groupCh != nil {
+		return []sqlc.NotificationChannel{*groupCh}, nil
+	}
+	if appCh != nil {
+		return nil, nil
+	}
+	builtin, err := s.queries.GetBuiltinEscalationPolicy(ctx)
+	if err != nil {
+		if err == pgx.ErrNoRows {
+			return nil, nil
+		}
+		return nil, err
+	}
+	if builtin.ID == policy.ID {
+		return nil, nil
+	}
+	_, builtinGroup, err := s.policyChannels(ctx, builtin)
+	if err != nil {
+		return nil, err
+	}
+	if builtinGroup == nil {
+		return nil, nil
+	}
+	return []sqlc.NotificationChannel{*builtinGroup}, nil
 }
 
 func (s *Sender) TestChannel(ctx context.Context, channelID string, user sqlc.User) error {

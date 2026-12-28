@@ -296,6 +296,67 @@ func TestAdminFallbackSendsWhenOnlyBuiltinPolicyHasChannels(t *testing.T) {
 	}
 }
 
+func TestAdminFallbackGroupStatusFollowUpUsesBuiltinChannel(t *testing.T) {
+	h := newSendHarness(t)
+	ctx := context.Background()
+	hash, err := auth.HashPassword("pass")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.queries.CreateUser(ctx, sqlc.CreateUserParams{
+		Username: "admin", PasswordHash: hash, DisplayName: "Admin", Role: "admin",
+		WecomUserid: pgtype.Text{String: "adminwx", Valid: true},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var appID, botID pgtype.UUID
+	if err := h.db.QueryRow(ctx, `select app_channel_id, group_channel_id from escalation_policies where id = $1`, h.policyID).Scan(&appID, &botID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.db.Exec(ctx, `update escalation_policies set app_channel_id = null, group_channel_id = null where id = $1`, h.policyID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.db.Exec(ctx, `delete from escalation_steps where policy_id = $1`, h.policyID); err != nil {
+		t.Fatal(err)
+	}
+
+	builtin, err := h.queries.CreateEscalationPolicy(ctx, sqlc.CreateEscalationPolicyParams{
+		Name: "admin-only", AckTimeoutSeconds: 1800, AckEscalateSeconds: 900, LoopLastLevel: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.queries.MarkEscalationPolicyBuiltin(ctx, builtin.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.db.Exec(ctx, `update escalation_policies set app_channel_id = $2, group_channel_id = $3 where id = $1`, builtin.ID, appID, botID); err != nil {
+		t.Fatal(err)
+	}
+
+	id := h.createIncident()
+	if err := h.engine.Start(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.engine.Drain(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if h.botHits.Load() == 0 {
+		t.Fatal("admin fallback must send via the builtin group channel")
+	}
+
+	botBefore := h.botHits.Load()
+	if _, err := h.db.Exec(ctx, `update incidents set status = 'Acknowledged', version = version + 1 where id = $1`, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.sender.SyncIncident(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if h.botHits.Load() <= botBefore {
+		t.Fatal("status change must send group follow-up on the builtin channel used for admin fallback")
+	}
+}
+
 func TestNotifyJobSendsAppThenGroup(t *testing.T) {
 	h := newSendHarness(t)
 	id := h.createIncident()
