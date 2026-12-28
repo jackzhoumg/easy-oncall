@@ -409,7 +409,9 @@ export function SchedulesPage() {
 
           {overridesQuery.isError ? (
             <StatusNotice title="覆盖列表加载失败" nextStep="检查网络后重试，时间轴仍可按轮转规则查看。" />
-          ) : view === "month" ? (
+          ) : null}
+
+          {view === "month" ? (
             <MonthTimeline
               monthLabel={shanghaiMonthLabel()}
               days={monthDays}
@@ -426,7 +428,7 @@ export function SchedulesPage() {
 
           <div className="space-y-2">
             <h2 className="text-base font-semibold">临时覆盖</h2>
-            {(overridesQuery.data ?? []).length === 0 ? (
+            {(overridesQuery.data ?? []).length === 0 && !overridesQuery.isError ? (
               <StatusNotice title="还没有覆盖" nextStep="点击时间轴上的某一段，指定替班人和时间窗口。" />
             ) : (
               <ul className="divide-y divide-border border border-border bg-card">

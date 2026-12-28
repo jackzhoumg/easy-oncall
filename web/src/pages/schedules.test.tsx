@@ -62,6 +62,7 @@ function renderSchedules() {
 
 function mockScheduleApis(options?: {
   overrides?: unknown[];
+  overridesFail?: boolean;
   teams?: unknown[];
   onOverrideWrite?: (input: RequestInfo | URL, init?: RequestInit) => Response;
 }) {
@@ -74,6 +75,9 @@ function mockScheduleApis(options?: {
       return options?.onOverrideWrite?.(input, init) ?? jsonResponse(200, {});
     }
     if (url.includes("/overrides")) {
+      if (options?.overridesFail) {
+        return jsonResponse(500, { error: "load_failed" });
+      }
       return jsonResponse(200, options?.overrides ?? []);
     }
     if (url.includes("/oncall")) {
@@ -181,6 +185,20 @@ test("month view renders the current month calendar", async () => {
   expect(screen.getByText("日")).toBeInTheDocument();
   expect(screen.getByRole("heading", { name: "2026-12-01" })).toBeInTheDocument();
   expect(screen.getByRole("heading", { name: "2026-12-31" })).toBeInTheDocument();
+});
+
+test("override list failure still shows current on-call and the rotation timeline", async () => {
+  const today = shanghaiDate();
+  mockScheduleApis({ overridesFail: true });
+
+  renderSchedules();
+  expect(await screen.findByText("覆盖列表加载失败")).toBeInTheDocument();
+  const oncallCard = screen.getByText("当前值班人").closest("div");
+  expect(oncallCard).toBeTruthy();
+  expect(within(oncallCard as HTMLElement).getByText("Admin")).toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: today })).toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: addShanghaiDays(today, 13) })).toBeInTheDocument();
+  expect(screen.queryByText("还没有覆盖")).not.toBeInTheDocument();
 });
 
 test("team management is reachable and empty list explains the next step", async () => {
