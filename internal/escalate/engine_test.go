@@ -667,3 +667,180 @@ func TestDrainPicksDueJobsAfterRestart(t *testing.T) {
 		t.Fatalf("notified events = %d, want 2 after restart drain", got)
 	}
 }
+
+func TestSnoozeExpiryNotifiesOnCallWhenDifferentFromPolicyStep1(t *testing.T) {
+	h := newEngine(t)
+	id := h.createIncident("Snoozed")
+	if _, err := h.db.Exec(context.Background(), `
+		update incidents set assignee_id = $2, snoozed_until = $3 where id = $1`,
+		id, h.userB, h.now.Add(-time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.queue.Enqueue(context.Background(), "snooze", "snooze:"+id, map[string]any{"incident_id": id}, h.now.Add(-time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Drain(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	inc := h.incident(id)
+	if inc.Status != "Triggered" {
+		t.Fatalf("status = %s, want Triggered", inc.Status)
+	}
+	users := h.notifiedUsers(id)
+	foundOnCall := false
+	for _, user := range users {
+		if user == formatUUID(h.userB) {
+			foundOnCall = true
+		}
+	}
+	if !foundOnCall {
+		t.Fatalf("snooze expiry notify = %v, want current on-call bob (policy step 1 is alice)", users)
+	}
+}
+
+func TestMaybeStartOpenRetriesAfterFailedEscalationStart(t *testing.T) {
+	h := newEngine(t)
+	id := h.createIncident("Triggered")
+	if _, err := h.db.Exec(context.Background(), `alter table jobs rename to jobs_tdd_bak`); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = h.db.Exec(context.Background(), `
+			do $$ begin
+				if exists (select 1 from information_schema.tables where table_name = 'jobs_tdd_bak')
+				   and not exists (select 1 from information_schema.tables where table_name = 'jobs') then
+					alter table jobs_tdd_bak rename to jobs;
+				end if;
+			end $$`)
+	})
+	if err := h.Start(context.Background(), id); err == nil {
+		t.Fatal("start should fail when jobs table is unavailable")
+	}
+	if got := len(h.events(id, "escalation_started")); got != 0 {
+		t.Fatalf("escalation_started events = %d, want 0 after failed start", got)
+	}
+	if _, err := h.db.Exec(context.Background(), `alter table jobs_tdd_bak rename to jobs`); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.MaybeStartOpen(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(h.events(id, "notified")); got != 1 {
+		t.Fatalf("notified events = %d, want 1 after MaybeStartOpen retry", got)
+	}
+	if got := len(h.jobsByKind("escalate")); got != 1 {
+		t.Fatalf("escalate jobs = %d, want 1 after MaybeStartOpen retry", got)
+	}
+	if got := len(h.events(id, "escalation_started")); got != 1 {
+		t.Fatalf("escalation_started events = %d, want 1 after successful retry", got)
+	}
+}
+
+func TestWorkerEnqueuesMissingAckTimeoutAfterAck(t *testing.T) {
+	h := newEngine(t)
+	id := h.createIncident("Triggered")
+	if err := h.Start(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.db.Exec(context.Background(), `
+		update incidents
+		set status = 'Acknowledged', assignee_id = $2, acknowledged_at = now(), version = version + 1
+		where id = $1`, id, h.userA); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.db.Exec(context.Background(), `delete from jobs where payload->>'incident_id' = $1 and locked_at is null`, id); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(h.jobsByKind("ack_timeout")); got != 0 {
+		t.Fatalf("ack_timeout jobs = %d, want 0 before recovery", got)
+	}
+	if err := h.MaybeStartOpen(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	timeoutJobs := h.jobsByKind("ack_timeout")
+	if len(timeoutJobs) != 1 {
+		t.Fatalf("ack_timeout jobs = %d, want 1 after worker recovery", len(timeoutJobs))
+	}
+}
+
+func TestClaimedEscalateRechecksCycleAfterUnack(t *testing.T) {
+	h := newEngine(t)
+	id := h.createIncident("Triggered")
+	if err := h.Start(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.db.Exec(context.Background(), `update jobs set run_at = now() - interval '1 second' where kind = 'escalate' and locked_at is null`); err != nil {
+		t.Fatal(err)
+	}
+	claimed, err := h.queue.ClaimDue(context.Background(), 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var escalateJob jobs.Job
+	for _, job := range claimed {
+		if job.Kind == "escalate" {
+			escalateJob = job
+		}
+	}
+	if escalateJob.Kind != "escalate" {
+		t.Fatalf("claimed = %+v, want escalate job", claimed)
+	}
+	if _, err := h.db.Exec(context.Background(), `
+		update incidents
+		set status = 'Acknowledged', assignee_id = $2, acknowledged_at = now(), version = version + 1
+		where id = $1`, id, h.userA); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.db.Exec(context.Background(), `delete from jobs where payload->>'incident_id' = $1 and locked_at is null`, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.db.Exec(context.Background(), `
+		update incidents
+		set status = 'Triggered', assignee_id = null, acknowledged_at = null, version = version + 1
+		where id = $1`, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.queries.CreateIncidentEvent(context.Background(), sqlc.CreateIncidentEventParams{
+		IncidentID: h.incident(id).ID,
+		Source:     "ui",
+		Action:     "unack",
+		Detail:     []byte(`{}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.MaybeStart(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	before := h.notifiedUsers(id)
+	if err := h.HandleJob(context.Background(), escalateJob); err != nil {
+		t.Fatal(err)
+	}
+	after := h.notifiedUsers(id)
+	if len(after) != len(before) {
+		t.Fatalf("old-cycle escalate fired after unack: before %v after %v", before, after)
+	}
+	for _, user := range after[len(before):] {
+		if user == formatUUID(h.userB) {
+			t.Fatalf("old-cycle step notified bob after unack: %v", after)
+		}
+	}
+}
+
+func TestDrainLeavesNotifyJobsForSender(t *testing.T) {
+	h := newEngine(t)
+	id := h.createIncident("Triggered")
+	if err := h.Start(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	notifyJobs := h.jobsByKind("notify")
+	if len(notifyJobs) != 1 {
+		t.Fatalf("notify jobs = %d, want 1 after start", len(notifyJobs))
+	}
+	h.dueNow()
+	if err := h.Drain(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(h.jobsByKind("notify")); got == 0 {
+		t.Fatal("worker deleted notify jobs; they must remain for Task 10")
+	}
+}
