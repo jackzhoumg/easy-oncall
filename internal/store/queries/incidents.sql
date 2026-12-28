@@ -50,12 +50,15 @@ order by created_at desc, id desc
 limit 1;
 
 -- name: GetRecentlyResolvedIncidentByFingerprint :one
-select * from incidents
-where service_id = $1
-  and fingerprint = $2
-  and status = 'Resolved'
-  and resolved_at >= $3
-order by resolved_at desc, id desc
+select i.*
+from incidents i
+join incident_alerts ia on ia.incident_id = i.id
+join alerts a on a.id = ia.alert_id
+where i.service_id = $1
+  and a.fingerprint = $2
+  and i.status = 'Resolved'
+  and i.resolved_at >= $3
+order by i.resolved_at desc, i.id desc
 limit 1;
 
 -- name: GetLatestIncidentByFingerprint :one
@@ -111,6 +114,15 @@ set monitor_recovered = true,
     updated_at = $2,
     version = version + 1
 where id = $1
+returning *;
+
+-- name: LiftSuppressedIncident :one
+update incidents
+set status = 'Triggered',
+    updated_at = $2,
+    version = version + 1
+where id = $1
+  and status = 'Suppressed'
 returning *;
 
 -- name: ReopenIncident :one

@@ -187,6 +187,7 @@ type Silence struct {
 	CreatedBy pgtype.UUID
 	Comment   string
 	CreatedAt pgtype.Timestamptz
+	UpdatedAt pgtype.Timestamptz
 }
 
 type Team struct {

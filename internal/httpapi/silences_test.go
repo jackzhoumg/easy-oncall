@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"testing"
@@ -101,5 +102,64 @@ func TestAdminSilenceCRUD(t *testing.T) {
 	del := doJSON(t, srv, adminCookie, "DELETE", "/api/v1/silences/"+body.ID, nil)
 	if del.Code != http.StatusNoContent {
 		t.Fatalf("delete got %d body %s", del.Code, del.Body.String())
+	}
+}
+
+func TestSilenceListPaginatesAndOrdersByUpdatedAtDesc(t *testing.T) {
+	srv := newTestServer(t)
+	adminCookie := login(t, srv, "admin", "admin-pass")
+	ctx := context.Background()
+
+	start := time.Now().UTC().Add(-time.Minute).Format(time.RFC3339)
+	end := time.Now().UTC().Add(time.Hour).Format(time.RFC3339)
+	create := func(comment string) string {
+		t.Helper()
+		res := doJSON(t, srv, adminCookie, "POST", "/api/v1/silences", map[string]any{
+			"matchers":  map[string]string{"alertname": comment},
+			"starts_at": start,
+			"ends_at":   end,
+			"comment":   comment,
+		})
+		if res.Code != http.StatusCreated {
+			t.Fatalf("create %s got %d body %s", comment, res.Code, res.Body.String())
+		}
+		var body struct {
+			ID string `json:"id"`
+		}
+		if err := json.Unmarshal(res.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		return body.ID
+	}
+
+	olderID := create("older")
+	newerID := create("newer")
+	if _, err := srv.DB.Exec(ctx, `update silences set updated_at = now() - interval '2 minutes' where id = $1`, olderID); err != nil {
+		t.Fatalf("silences.updated_at missing: %v", err)
+	}
+	if _, err := srv.DB.Exec(ctx, `update silences set updated_at = now() - interval '1 minute' where id = $1`, newerID); err != nil {
+		t.Fatal(err)
+	}
+
+	updated := doJSON(t, srv, adminCookie, "PUT", "/api/v1/silences/"+olderID, map[string]any{
+		"comment": "older-updated",
+	})
+	if updated.Code != http.StatusOK {
+		t.Fatalf("update older silence got %d body %s", updated.Code, updated.Body.String())
+	}
+
+	page1 := decodePaginatedList(t, doJSON(t, srv, adminCookie, "GET", "/api/v1/silences?page=1&page_size=1", nil))
+	if page1.Page != 1 || page1.PageSize != 1 || page1.Total < 2 || len(page1.Items) != 1 {
+		t.Fatalf("silences page1 = %+v", page1)
+	}
+	if page1.Items[0]["id"] != olderID {
+		t.Fatalf("silences not ordered by updated_at desc: first=%v want %s", page1.Items[0]["id"], olderID)
+	}
+	page2 := decodePaginatedList(t, doJSON(t, srv, adminCookie, "GET", "/api/v1/silences?page=2&page_size=1", nil))
+	if page2.Page != 2 || page2.PageSize != 1 || len(page2.Items) != 1 {
+		t.Fatalf("silences page2 = %+v", page2)
+	}
+	if page2.Items[0]["id"] != newerID {
+		t.Fatalf("silences page2 id=%v want %s", page2.Items[0]["id"], newerID)
 	}
 }

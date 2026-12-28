@@ -59,16 +59,16 @@ func (p *Processor) Process(ctx context.Context, alertID string) (string, error)
 		return "", err
 	}
 
+	if _, err := q.LockService(ctx, alert.ServiceID); err != nil {
+		return "", err
+	}
+
 	if existing, err := q.GetIncidentIDByAlertID(ctx, alert.ID); err == nil {
 		if err := tx.Commit(ctx); err != nil {
 			return "", err
 		}
 		return formatUUID(existing), nil
 	} else if !errors.Is(err, pgx.ErrNoRows) {
-		return "", err
-	}
-
-	if _, err := q.LockService(ctx, alert.ServiceID); err != nil {
 		return "", err
 	}
 
@@ -275,6 +275,18 @@ func (p *Processor) attach(ctx context.Context, q *sqlc.Queries, inc sqlc.Incide
 		UpdatedAt: pgtype.Timestamptz{Time: now, Valid: true},
 	}); err != nil {
 		return pgtype.UUID{}, err
+	}
+	if inc.Status == "Suppressed" {
+		if _, err := q.LiftSuppressedIncident(ctx, sqlc.LiftSuppressedIncidentParams{
+			ID:        inc.ID,
+			UpdatedAt: pgtype.Timestamptz{Time: now, Valid: true},
+		}); err != nil {
+			if !errors.Is(err, pgx.ErrNoRows) {
+				return pgtype.UUID{}, err
+			}
+		} else if err := p.writeEvent(ctx, q, inc.ID, "unsuppressed", alert.ID); err != nil {
+			return pgtype.UUID{}, err
+		}
 	}
 	return inc.ID, p.writeEvent(ctx, q, inc.ID, action, alert.ID)
 }
