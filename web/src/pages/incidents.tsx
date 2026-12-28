@@ -1,5 +1,5 @@
 import { SeverityBadge, UnackedBadge } from "@/components/severity-badge";
-import { emptyCopy, errorCopy, StatusNotice } from "@/components/status-notice";
+import { emptyCopy, StatusNotice } from "@/components/status-notice";
 
 export function IncidentsPage() {
   return (
@@ -13,7 +13,6 @@ export function IncidentsPage() {
         <span className="font-data text-sm text-muted-foreground">0 条</span>
       </div>
       <StatusNotice title="空列表" nextStep={emptyCopy.incidents} />
-      <StatusNotice title="加载失败时" nextStep={errorCopy.incidents} />
     </section>
   );
 }

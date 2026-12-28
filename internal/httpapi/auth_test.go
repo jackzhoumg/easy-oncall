@@ -345,3 +345,51 @@ func TestBootstrapAdminCreatesAdminWhenMissing(t *testing.T) {
 		t.Fatalf("bootstrap login got %d body %s", res.Code, res.Body.String())
 	}
 }
+
+func TestMeReturnsCurrentSessionUser(t *testing.T) {
+	srv := newTestServer(t)
+	cookie := login(t, srv, "admin", "admin-pass")
+
+	res := doJSON(t, srv, cookie, http.MethodGet, "/api/v1/me", nil)
+	if res.Code != http.StatusOK {
+		t.Fatalf("got %d body %s", res.Code, res.Body.String())
+	}
+
+	var body struct {
+		ID          string `json:"id"`
+		Username    string `json:"username"`
+		Role        string `json:"role"`
+		DisplayName string `json:"display_name"`
+	}
+	if err := json.Unmarshal(res.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body.ID == "" || body.Username != "admin" || body.Role != "admin" || body.DisplayName != "Admin" {
+		t.Fatalf("unexpected body %+v", body)
+	}
+}
+
+func TestMeUnauthorizedWithoutCookie(t *testing.T) {
+	srv := newTestServer(t)
+	res := doJSON(t, srv, "", http.MethodGet, "/api/v1/me", nil)
+	if res.Code != http.StatusUnauthorized {
+		t.Fatalf("got %d body %s", res.Code, res.Body.String())
+	}
+	var body struct {
+		Error string `json:"error"`
+	}
+	if err := json.Unmarshal(res.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body.Error != "unauthorized" {
+		t.Fatalf("error = %q", body.Error)
+	}
+}
+
+func TestMeUnauthorizedWithInvalidCookie(t *testing.T) {
+	srv := newTestServer(t)
+	res := doJSON(t, srv, "not-a-session", http.MethodGet, "/api/v1/me", nil)
+	if res.Code != http.StatusUnauthorized {
+		t.Fatalf("got %d body %s", res.Code, res.Body.String())
+	}
+}

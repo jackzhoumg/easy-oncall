@@ -9,7 +9,7 @@ import { LoginPage } from "@/pages/login";
 import { SchedulesPage } from "@/pages/schedules";
 import { SettingsPage } from "@/pages/settings";
 import { StatsPage } from "@/pages/stats";
-import { clearStoredUser, probeSession, readStoredUser, type SessionUser } from "@/lib/session";
+import { clearStoredUser, probeSession, storeUser, type SessionUser } from "@/lib/session";
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -37,6 +37,14 @@ function AuthenticatedApp({
   );
 }
 
+function SessionProbeStatus() {
+  return (
+    <div className="flex min-h-svh items-center bg-background px-6 py-10">
+      <p className="text-sm text-muted-foreground">正在确认登录状态</p>
+    </div>
+  );
+}
+
 function AppRoutes() {
   const navigate = useNavigate();
   const [ready, setReady] = useState(false);
@@ -45,11 +53,12 @@ function AppRoutes() {
 
   useEffect(() => {
     let cancelled = false;
-    probeSession().then((ok) => {
+    probeSession().then((nextUser) => {
       if (cancelled) return;
-      if (ok) {
+      if (nextUser) {
+        storeUser(nextUser);
         setAuthenticated(true);
-        setUser(readStoredUser());
+        setUser(nextUser);
       } else {
         clearStoredUser();
         setAuthenticated(false);
@@ -62,10 +71,15 @@ function AppRoutes() {
     };
   }, []);
 
-  if (!ready || !authenticated) {
+  if (!ready) {
+    return <SessionProbeStatus />;
+  }
+
+  if (!authenticated) {
     return (
       <LoginPage
         onLoggedIn={(nextUser) => {
+          storeUser(nextUser);
           setUser(nextUser);
           setAuthenticated(true);
           setReady(true);
