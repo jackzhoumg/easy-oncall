@@ -87,6 +87,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/integrations/{key}/webhook", s.handleWebhookIngest)
 	mux.HandleFunc("POST /api/v1/integrations/{key}/alertmanager", s.handleAlertmanagerIngest)
 
+	mux.Handle("GET /api/v1/silences", s.requireAuth(http.HandlerFunc(s.handleListSilences)))
+	mux.Handle("POST /api/v1/silences", s.requireAdmin(http.HandlerFunc(s.handleCreateSilence)))
+	mux.Handle("GET /api/v1/silences/{id}", s.requireAuth(http.HandlerFunc(s.handleGetSilence)))
+	mux.Handle("PUT /api/v1/silences/{id}", s.requireAdmin(http.HandlerFunc(s.handleUpdateSilence)))
+	mux.Handle("DELETE /api/v1/silences/{id}", s.requireAdmin(http.HandlerFunc(s.handleDeleteSilence)))
+
 	return s.withSession(mux)
 }
 

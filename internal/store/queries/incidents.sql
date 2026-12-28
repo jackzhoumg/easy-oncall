@@ -1,0 +1,136 @@
+-- name: CreateIncident :one
+insert into incidents (
+  service_id, fingerprint, alert_name, title, severity, status,
+  occurrence_count, created_at, updated_at
+) values (
+  $1, $2, $3, $4, $5, $6, $7, $8, $9
+)
+returning *;
+
+-- name: GetIncident :one
+select * from incidents where id = $1;
+
+-- name: GetIncidentIDByAlertID :one
+select incident_id from incident_alerts where alert_id = $1;
+
+-- name: AttachAlertToIncident :exec
+insert into incident_alerts (incident_id, alert_id)
+values ($1, $2)
+on conflict do nothing;
+
+-- name: GetOpenIncidentByFingerprint :one
+select * from incidents
+where service_id = $1
+  and fingerprint = $2
+  and status <> 'Resolved'
+order by created_at desc, id desc
+limit 1;
+
+-- name: GetOpenIncidentByAlertName :one
+select * from incidents
+where service_id = $1
+  and alert_name = $2
+  and status <> 'Resolved'
+  and created_at >= $3
+order by created_at desc, id desc
+limit 1;
+
+-- name: CountRecentIncidentsByService :one
+select count(*) from incidents
+where service_id = $1
+  and created_at >= $2
+  and title <> '告警风暴';
+
+-- name: GetOpenStormIncident :one
+select * from incidents
+where service_id = $1
+  and title = '告警风暴'
+  and status <> 'Resolved'
+order by created_at desc, id desc
+limit 1;
+
+-- name: GetRecentlyResolvedIncidentByFingerprint :one
+select * from incidents
+where service_id = $1
+  and fingerprint = $2
+  and status = 'Resolved'
+  and resolved_at >= $3
+order by resolved_at desc, id desc
+limit 1;
+
+-- name: GetLatestIncidentByFingerprint :one
+select i.*
+from incidents i
+join incident_alerts ia on ia.incident_id = i.id
+join alerts a on a.id = ia.alert_id
+where a.service_id = $1
+  and a.fingerprint = $2
+order by i.updated_at desc, i.id desc
+limit 1;
+
+-- name: ListAlertsByIncident :many
+select a.*
+from alerts a
+join incident_alerts ia on ia.alert_id = a.id
+where ia.incident_id = $1;
+
+-- name: TouchIncidentOccurrence :one
+update incidents
+set occurrence_count = occurrence_count + 1,
+    title = $2,
+    severity = $3,
+    updated_at = $4,
+    version = version + 1
+where id = $1
+returning *;
+
+-- name: SuppressIncident :one
+update incidents
+set status = 'Suppressed',
+    occurrence_count = occurrence_count + 1,
+    title = $2,
+    severity = $3,
+    updated_at = $4,
+    version = version + 1
+where id = $1
+returning *;
+
+-- name: AutoResolveIncident :one
+update incidents
+set status = 'Resolved',
+    resolved_at = $2,
+    resolve_reason = 'auto_resolved',
+    updated_at = $2,
+    version = version + 1
+where id = $1
+returning *;
+
+-- name: MarkIncidentMonitorRecovered :one
+update incidents
+set monitor_recovered = true,
+    updated_at = $2,
+    version = version + 1
+where id = $1
+returning *;
+
+-- name: ReopenIncident :one
+update incidents
+set status = 'Triggered',
+    resolved_at = null,
+    resolve_reason = null,
+    monitor_recovered = false,
+    occurrence_count = occurrence_count + 1,
+    title = $2,
+    severity = $3,
+    updated_at = $4,
+    version = version + 1
+where id = $1
+returning *;
+
+-- name: CreateIncidentEvent :one
+insert into incident_events (incident_id, actor_id, source, action, detail)
+values ($1, $2, $3, $4, $5)
+returning *;
+
+-- name: LockService :one
+select * from services where id = $1 for update;

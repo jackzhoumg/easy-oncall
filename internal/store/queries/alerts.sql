@@ -9,3 +9,15 @@ returning *;
 
 -- name: GetAlertByIntegrationEventID :one
 select * from alerts where integration_id = $1 and event_id = $2;
+
+-- name: GetAlert :one
+select * from alerts where id = $1;
+
+-- name: MarkFiringAlertsResolved :many
+update alerts
+set status = 'resolved',
+    last_seen_at = $3
+where service_id = $1
+  and fingerprint = $2
+  and status = 'firing'
+returning *;

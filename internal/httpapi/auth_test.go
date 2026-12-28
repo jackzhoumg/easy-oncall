@@ -10,12 +10,32 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackzhoumg/easy-oncall/internal/auth"
 	"github.com/jackzhoumg/easy-oncall/internal/config"
 	"github.com/jackzhoumg/easy-oncall/internal/store"
 	"github.com/jackzhoumg/easy-oncall/internal/store/sqlc"
 )
+
+const testDBLockKey = 87236401
+
+func lockSharedTestDB(t *testing.T, dsn string) {
+	t.Helper()
+	ctx := context.Background()
+	conn, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Exec(ctx, `select pg_advisory_lock($1)`, testDBLockKey); err != nil {
+		_ = conn.Close(ctx)
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = conn.Exec(context.Background(), `select pg_advisory_unlock($1)`, testDBLockKey)
+		_ = conn.Close(context.Background())
+	})
+}
 
 const testDSNEnv = "EASYONCALL_DATABASE_URL"
 
@@ -38,6 +58,7 @@ func newTestServer(t *testing.T) *testServer {
 	if dsn == "" {
 		t.Fatal("EASYONCALL_DATABASE_URL not set")
 	}
+	lockSharedTestDB(t, dsn)
 	if err := store.Migrate(dsn); err != nil {
 		t.Fatal(err)
 	}
@@ -283,6 +304,7 @@ func TestBootstrapAdminCreatesAdminWhenMissing(t *testing.T) {
 	if dsn == "" {
 		t.Fatal("EASYONCALL_DATABASE_URL not set")
 	}
+	lockSharedTestDB(t, dsn)
 	if err := store.Migrate(dsn); err != nil {
 		t.Fatal(err)
 	}
