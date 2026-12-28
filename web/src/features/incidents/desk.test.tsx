@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, vi } from "vitest";
@@ -412,4 +412,132 @@ test("shows desk action failure and retry next step", async () => {
   await userEvent.click(screen.getAllByRole("button", { name: "认领" })[0]);
   expect(await screen.findByText("处理失败")).toBeInTheDocument();
   expect(screen.getByText("刷新列表后重试，或打开详情确认当前状态。")).toBeInTheDocument();
+});
+
+function mockOpenUnacked(url: string) {
+  if (!url.includes("/api/v1/incidents") || url.includes("/api/v1/incidents/")) return null;
+  const { status, page, pageSize } = parseIncidentsQuery(url);
+  if (status && status !== "Triggered") {
+    return jsonResponse(200, { items: [], page, page_size: pageSize, total: 0 });
+  }
+  return jsonResponse(200, {
+    items: [
+      {
+        id: "inc-unacked",
+        title: "UnackedStillOpen",
+        status: "Triggered",
+        severity: "P1",
+        created_at: "2026-12-28T01:00:00Z",
+        version: 1,
+      },
+    ],
+    page,
+    page_size: pageSize,
+    total: 1,
+  });
+}
+
+test("keeps unacked incidents visible when the user directory fails", async () => {
+  mockDeskBasics(async (url) => {
+    if (url.includes("/api/v1/users")) return jsonResponse(500, { error: "internal_error" });
+    return mockOpenUnacked(url);
+  });
+
+  renderDesk();
+  expect((await screen.findAllByText("UnackedStillOpen")).length).toBeGreaterThan(0);
+  expect(screen.getByRole("heading", { name: "即将升级" })).toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: "我的待办" })).toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: "进行中故障" })).toBeInTheDocument();
+  expect(screen.getByText("用户列表加载失败")).toBeInTheDocument();
+  expect(screen.getByText("检查网络后重试。故障仍可处理；转交前请先刷新用户列表。")).toBeInTheDocument();
+  expect(screen.queryByText("值班台加载失败")).not.toBeInTheDocument();
+});
+
+test("keeps unacked incidents visible when schedules fail", async () => {
+  mockDeskBasics(async (url) => {
+    if (url.includes("/api/v1/schedules") && !url.includes("/oncall")) {
+      return jsonResponse(500, { error: "internal_error" });
+    }
+    return mockOpenUnacked(url);
+  });
+
+  renderDesk();
+  expect((await screen.findAllByText("UnackedStillOpen")).length).toBeGreaterThan(0);
+  expect(screen.getByRole("heading", { name: "即将升级" })).toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: "我的待办" })).toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: "进行中故障" })).toBeInTheDocument();
+  expect(screen.getByText("排班加载失败")).toBeInTheDocument();
+  expect(screen.getByText("排班加载失败。检查网络后重试，或请管理员确认排班服务可用。")).toBeInTheDocument();
+  expect(screen.queryByText("值班台加载失败")).not.toBeInTheDocument();
+  expect(screen.queryByText("请管理员创建排班。创建后这里会显示当前值班人，你也可以先处理下方故障。")).not.toBeInTheDocument();
+});
+
+test("acks the first escalating incident with A even when todos exist", async () => {
+  const user = userEvent.setup();
+  mockDeskBasics(async (url, init) => {
+    if (url.includes("/ack") && init?.method === "POST") {
+      return jsonResponse(200, { id: "inc-unacked", status: "Acknowledged", version: 2 });
+    }
+    if (!url.includes("/api/v1/incidents") || url.includes("/api/v1/incidents/")) return null;
+    const { status, page, pageSize } = parseIncidentsQuery(url);
+    if (status && status !== "Triggered" && status !== "Acknowledged") {
+      return jsonResponse(200, { items: [], page, page_size: pageSize, total: 0 });
+    }
+    if (status === "Acknowledged" || !status) {
+      return jsonResponse(200, {
+        items: [
+          {
+            id: "todo-1",
+            title: "AlreadyAckedTodo",
+            status: "Acknowledged",
+            severity: "P2",
+            assignee_id: "user-admin",
+            created_at: "2026-12-28T02:00:00Z",
+            version: 1,
+          },
+        ],
+        page,
+        page_size: pageSize,
+        total: 1,
+      });
+    }
+    return jsonResponse(200, {
+      items: [
+        {
+          id: "inc-unacked",
+          title: "NeedAckNow",
+          status: "Triggered",
+          severity: "P1",
+          created_at: "2026-12-28T01:00:00Z",
+          version: 1,
+        },
+      ],
+      page,
+      page_size: pageSize,
+      total: 1,
+    });
+  });
+
+  renderDesk();
+  expect((await screen.findAllByText("NeedAckNow")).length).toBeGreaterThan(0);
+  expect(screen.getAllByText("AlreadyAckedTodo").length).toBeGreaterThan(0);
+
+  const escalating = screen.getByRole("heading", { name: "即将升级" }).closest("section");
+  const todo = screen.getByRole("heading", { name: "我的待办" }).closest("section");
+  expect(escalating).not.toBeNull();
+  expect(todo).not.toBeNull();
+  expect(within(escalating as HTMLElement).getByRole("row", { name: /NeedAckNow/ })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  expect(within(todo as HTMLElement).getByRole("row", { name: /AlreadyAckedTodo/ })).toHaveAttribute(
+    "aria-selected",
+    "false",
+  );
+
+  await user.keyboard("a");
+  await waitFor(() => {
+    expect(fetchMock).toHaveBeenCalledWith("/api/v1/incidents/inc-unacked/ack", expect.anything());
+  });
+  expect(fetchMock).not.toHaveBeenCalledWith("/api/v1/incidents/todo-1/ack", expect.anything());
 });

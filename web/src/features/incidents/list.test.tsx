@@ -154,3 +154,57 @@ test("shows drawer action failure without reusing list-load copy", async () => {
   expect(within(drawer).getByText("刷新列表后重试，或打开详情确认当前状态。")).toBeInTheDocument();
   expect(within(drawer).queryByText("故障列表加载失败。检查网络后重试，或回到值班台看待办。")).not.toBeInTheDocument();
 });
+
+test("clears drawer action failure when opening another incident", async () => {
+  fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    if (url.includes("/ack") && init?.method === "POST") {
+      return jsonResponse(500, { error: "internal_error" });
+    }
+    if (url.includes("/api/v1/incidents/inc-1") && !url.includes("/ack")) {
+      return jsonResponse(200, {
+        id: "inc-1",
+        title: "HighError",
+        status: "Triggered",
+        severity: "P1",
+        version: 1,
+        events: [],
+        alerts: [],
+      });
+    }
+    if (url.includes("/api/v1/incidents/inc-2") && !url.includes("/ack")) {
+      return jsonResponse(200, {
+        id: "inc-2",
+        title: "DiskFull",
+        status: "Triggered",
+        severity: "P2",
+        version: 1,
+        events: [],
+        alerts: [],
+      });
+    }
+    return jsonResponse(200, { items: [], page: 1, page_size: 20, total: 0 });
+  });
+
+  renderWithQuery(
+    <IncidentList
+      items={[
+        { id: "inc-1", title: "HighError", status: "Triggered", severity: "P1", version: 1 },
+        { id: "inc-2", title: "DiskFull", status: "Triggered", severity: "P2", version: 1 },
+      ]}
+    />,
+  );
+
+  await userEvent.click(screen.getByRole("button", { name: "HighError" }));
+  const firstDrawer = await screen.findByRole("dialog", { name: "故障详情" });
+  await userEvent.click(within(firstDrawer).getByRole("button", { name: "认领" }));
+  expect(await within(firstDrawer).findByText("处理失败")).toBeInTheDocument();
+
+  await userEvent.click(within(firstDrawer).getByRole("button", { name: "关闭详情" }));
+  expect(screen.queryByRole("dialog", { name: "故障详情" })).not.toBeInTheDocument();
+
+  await userEvent.click(screen.getByRole("button", { name: "DiskFull" }));
+  const secondDrawer = await screen.findByRole("dialog", { name: "故障详情" });
+  expect(await within(secondDrawer).findByText("DiskFull")).toBeInTheDocument();
+  expect(within(secondDrawer).queryByText("处理失败")).not.toBeInTheDocument();
+});
