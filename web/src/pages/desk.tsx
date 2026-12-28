@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { IncidentDrawer } from "@/features/incidents/drawer";
 import { DeskPanels } from "@/features/incidents/desk-panels";
 import {
+  useIncidentDetailQuery,
   useIncidentMutations,
   useMeQuery,
   useOpenIncidentsQuery,
@@ -42,6 +43,7 @@ export function DeskPage() {
   const mutations = useIncidentMutations();
   const [openId, setOpenId] = useState<string | null>(null);
   const [focusedId, setFocusedId] = useState<string | null>(null);
+  const detailQuery = useIncidentDetailQuery(openId);
 
   const scheduleIds = schedulesQuery.data?.items.map((item) => item.id) ?? [];
   const oncallQueries = useQueries({
@@ -78,6 +80,18 @@ export function DeskPage() {
     mine[0] ??
     open[0] ??
     null;
+  const drawerIncident = openId
+    ? (incidents.find((item) => item.id === openId) ?? detailQuery.data ?? null)
+    : null;
+  const resetAck = mutations.ack.reset;
+  const resetResolve = mutations.resolve.reset;
+  const resetSnooze = mutations.snooze.reset;
+
+  useEffect(() => {
+    resetAck();
+    resetResolve();
+    resetSnooze();
+  }, [focusedId, openId, resetAck, resetResolve, resetSnooze]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -85,7 +99,7 @@ export function DeskPage() {
       if (event.metaKey || event.ctrlKey || event.altKey) return;
       const key = event.key.toLowerCase();
       if (key !== "a" && key !== "r") return;
-      const target = openId ? incidents.find((item) => item.id === openId) ?? focused : focused;
+      const target = openId ? drawerIncident : focused;
       if (!target) return;
       event.preventDefault();
       if (key === "a" && canAck(target.status)) mutations.ack.mutate(target);
@@ -93,7 +107,7 @@ export function DeskPage() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [focused, incidents, mutations.ack, mutations.resolve, openId]);
+  }, [drawerIncident, focused, mutations.ack, mutations.resolve, openId]);
 
   const oncallPending =
     scheduleIds.length > 0 &&
