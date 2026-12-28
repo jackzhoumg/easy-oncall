@@ -49,6 +49,7 @@ func New(cfg config.Config, db *store.DB) *Server {
 
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", s.handleHealthz)
 	mux.HandleFunc("POST /api/v1/login", s.handleLogin)
 	mux.Handle("GET /api/v1/me", s.requireAuth(http.HandlerFunc(s.handleMe)))
 
@@ -127,6 +128,12 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /api/v1/stats/overview", s.requireAuth(http.HandlerFunc(s.handleStatsOverview)))
 
 	return s.withSession(mux)
+}
+
+func (s *Server) handleHealthz(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte("ok"))
 }
 
 func (s *Server) BootstrapAdmin(ctx context.Context) error {
