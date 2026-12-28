@@ -148,7 +148,7 @@ where i.created_at >= $1
       select 1 from incident_events e
       where e.incident_id = i.id
         and e.action = 'notified'
-        and e.detail->>'reason' = 'escalate'
+        and e.detail->>'reason' in ('escalate', 'ack_escalate')
     )
     or exists (
       select 1 from incident_events e
