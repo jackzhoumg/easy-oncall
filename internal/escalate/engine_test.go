@@ -1637,3 +1637,178 @@ func TestClaimedLiftSilenceNotDueIsRescheduledNotCompleted(t *testing.T) {
 		t.Fatalf("notified events = %d, want 1 after genuine silence lift", n)
 	}
 }
+
+func installJobsTrigger(t *testing.T, db *store.DB, name, spec, fnBody string) {
+	t.Helper()
+	ctx := context.Background()
+	if _, err := db.Exec(ctx, `drop trigger if exists `+name+` on jobs`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, `drop function if exists `+name+`()`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, `
+		create function `+name+`() returns trigger as $$
+		begin
+			`+fnBody+`
+		end;
+		$$ language plpgsql`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, `create trigger `+name+` `+spec+` on jobs for each row execute function `+name+`()`); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = db.Exec(context.Background(), `drop trigger if exists `+name+` on jobs`)
+		_, _ = db.Exec(context.Background(), `drop function if exists `+name+`()`)
+	})
+}
+
+func jobLockState(t *testing.T, db *store.DB, uniqueKey string) (runAt time.Time, lockedAt *time.Time, lastError *string) {
+	t.Helper()
+	if err := db.QueryRow(context.Background(), `
+		select run_at, locked_at, last_error from jobs where unique_key = $1
+	`, uniqueKey).Scan(&runAt, &lockedAt, &lastError); err != nil {
+		t.Fatal(err)
+	}
+	return runAt, lockedAt, lastError
+}
+
+func TestDrainOnceSuccessfulCompleteDeletesJob(t *testing.T) {
+	h := newEngine(t)
+	ctx := context.Background()
+	if err := h.queue.Enqueue(ctx, "escalate", "ok-complete", map[string]any{"incident_id": "00000000-0000-0000-0000-000000000001"}, h.now.Add(-time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	n, err := h.DrainOnce(ctx, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 {
+		t.Fatalf("drained %d, want 1", n)
+	}
+	var remaining int
+	if err := h.db.QueryRow(ctx, `select count(*) from jobs where unique_key = $1`, "ok-complete").Scan(&remaining); err != nil {
+		t.Fatal(err)
+	}
+	if remaining != 0 {
+		t.Fatalf("jobs = %d, want 0 after successful Complete", remaining)
+	}
+}
+
+func TestDrainOnceSuccessfulFailRetriesJob(t *testing.T) {
+	h := newEngine(t)
+	ctx := context.Background()
+	if err := h.queue.Enqueue(ctx, "process_alert", "ok-fail", map[string]any{}, h.now.Add(-time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.DrainOnce(ctx, 10); err != nil {
+		t.Fatal(err)
+	}
+	runAt, lockedAt, lastError := jobLockState(t, h.db, "ok-fail")
+	if lockedAt != nil {
+		t.Fatal("successful Fail should unlock the claimed job")
+	}
+	if lastError == nil || *lastError == "" {
+		t.Fatal("successful Fail should record last_error")
+	}
+	if !runAt.After(h.now) {
+		t.Fatalf("run_at = %s, want retry after %s", runAt.UTC(), h.now)
+	}
+}
+
+func TestDrainOnceUnlocksClaimedJobWhenFailFails(t *testing.T) {
+	h := newEngine(t)
+	ctx := context.Background()
+	if err := h.queue.Enqueue(ctx, "process_alert", "fail-locked", map[string]any{}, h.now.Add(-time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	installJobsTrigger(t, h.db, "tdd_fail_job_fail", "before update", `
+			if new.last_error is distinct from old.last_error then
+				raise exception 'tdd fail update failed';
+			end if;
+			return new;`)
+	if _, err := h.DrainOnce(ctx, 10); err != nil {
+		t.Fatal(err)
+	}
+	_, lockedAt, _ := jobLockState(t, h.db, "fail-locked")
+	if lockedAt != nil {
+		t.Fatal("job stayed locked after Fail failed; due work cannot retry until worker restart")
+	}
+	claimed, err := h.queue.ClaimDue(ctx, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(claimed) != 1 {
+		t.Fatalf("claimed %d, want 1 after Fail failed so the due job can retry without restart", len(claimed))
+	}
+}
+
+func TestDrainOnceUnlocksBatchWhenCompleteFails(t *testing.T) {
+	h := newEngine(t)
+	ctx := context.Background()
+	if err := h.queue.Enqueue(ctx, "escalate", "complete-a", map[string]any{"incident_id": "00000000-0000-0000-0000-000000000001"}, h.now.Add(-2*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.queue.Enqueue(ctx, "escalate", "complete-b", map[string]any{"incident_id": "00000000-0000-0000-0000-000000000002"}, h.now.Add(-time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	installJobsTrigger(t, h.db, "tdd_fail_job_complete", "before delete", `
+			raise exception 'tdd complete delete failed';
+			return old;`)
+	if _, err := h.DrainOnce(ctx, 10); err == nil {
+		t.Fatal("DrainOnce should return Complete failure")
+	}
+	_, lockedA, _ := jobLockState(t, h.db, "complete-a")
+	_, lockedB, _ := jobLockState(t, h.db, "complete-b")
+	if lockedA != nil {
+		t.Fatal("current job stayed locked after Complete failed")
+	}
+	if lockedB != nil {
+		t.Fatal("remaining claimed job stayed locked after Complete failed")
+	}
+	claimed, err := h.queue.ClaimDue(ctx, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(claimed) != 2 {
+		t.Fatalf("claimed %d, want 2 after Complete failed so the batch can retry without restart", len(claimed))
+	}
+}
+
+func TestDrainOnceUnlockDoesNotOverwriteRescheduledJob(t *testing.T) {
+	h := newEngine(t)
+	ctx := context.Background()
+	if err := h.queue.Enqueue(ctx, "snooze", "snooze:unlock-guard", map[string]any{"incident_id": "inc-guard"}, h.now.Add(-time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	claimed, err := h.queue.ClaimDue(ctx, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(claimed) != 1 {
+		t.Fatalf("claimed %d, want 1", len(claimed))
+	}
+	rescheduleAt := h.now.Add(15 * time.Minute).UTC()
+	if _, err := h.db.Exec(ctx, `
+		insert into jobs (kind, payload, run_at, unique_key)
+		values ('snooze', '{"incident_id":"inc-guard"}', $1, 'snooze:unlock-guard')
+		on conflict (unique_key) do update
+		set run_at = excluded.run_at,
+		    locked_at = null,
+		    attempts = 0,
+		    last_error = null
+	`, rescheduleAt); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.queue.Unlock(ctx, claimed[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	runAt, lockedAt, _ := jobLockState(t, h.db, "snooze:unlock-guard")
+	if lockedAt != nil {
+		t.Fatal("rescheduled job should stay unlocked")
+	}
+	if runAt.UTC().Sub(rescheduleAt).Abs() > time.Second {
+		t.Fatalf("run_at = %s, want rescheduled %s (unlock must not overwrite)", runAt.UTC(), rescheduleAt)
+	}
+}

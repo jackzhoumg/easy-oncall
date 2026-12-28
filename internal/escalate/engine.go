@@ -239,13 +239,15 @@ func (e *Engine) DrainOnce(ctx context.Context, limit int) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	for _, job := range claimed {
+	for i, job := range claimed {
 		if err := e.HandleJob(ctx, job); err != nil {
 			if errors.Is(err, errLeaveNotifyJob) {
 				_ = e.queue.Unlock(ctx, job.ID)
 				continue
 			}
-			_ = e.queue.Fail(ctx, job.ID, err.Error(), e.now().Add(retryDelay))
+			if err := e.queue.Fail(ctx, job.ID, err.Error(), e.now().Add(retryDelay)); err != nil {
+				_ = e.queue.Unlock(ctx, job.ID)
+			}
 			continue
 		}
 		if job.Kind == "notify" {
@@ -253,10 +255,17 @@ func (e *Engine) DrainOnce(ctx context.Context, limit int) (int, error) {
 			continue
 		}
 		if err := e.queue.Complete(ctx, job.ID); err != nil {
+			e.unlockClaimed(ctx, claimed[i:])
 			return len(claimed), err
 		}
 	}
 	return len(claimed), nil
+}
+
+func (e *Engine) unlockClaimed(ctx context.Context, claimed []jobs.Job) {
+	for _, job := range claimed {
+		_ = e.queue.Unlock(ctx, job.ID)
+	}
 }
 
 func (e *Engine) HandleJob(ctx context.Context, job jobs.Job) error {

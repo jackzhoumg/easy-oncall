@@ -388,3 +388,68 @@ func TestRescheduleDoesNotOverwriteUnlockedJob(t *testing.T) {
 		t.Fatalf("run_at = %s, want upserted %s (Reschedule must not overwrite unlocked job)", runAt.UTC(), rescheduleAt)
 	}
 }
+
+func TestUnlockClaimedJob(t *testing.T) {
+	q := newQueue(t)
+	ctx := context.Background()
+	if err := q.Enqueue(ctx, "escalate", "inc-1-step-1", map[string]any{"incident_id": "inc-1"}, time.Now().Add(-time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	claimed, err := q.ClaimDue(ctx, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(claimed) != 1 {
+		t.Fatalf("claimed %d, want 1", len(claimed))
+	}
+	if err := q.Unlock(ctx, claimed[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	var lockedAt *time.Time
+	if err := q.db.QueryRow(ctx, `select locked_at from jobs where id = $1`, claimed[0].ID).Scan(&lockedAt); err != nil {
+		t.Fatal(err)
+	}
+	if lockedAt != nil {
+		t.Fatal("Unlock should clear locked_at on a claimed job")
+	}
+	again, err := q.ClaimDue(ctx, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(again) != 1 {
+		t.Fatalf("claimed %d, want 1 after Unlock so the due job can retry", len(again))
+	}
+}
+
+func TestUnlockDoesNotOverwriteRescheduledSnoozeJob(t *testing.T) {
+	q := newQueue(t)
+	ctx := context.Background()
+	if err := q.Enqueue(ctx, "snooze", "snooze:inc-1", map[string]any{"incident_id": "inc-1"}, time.Now().Add(-time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	claimed, err := q.ClaimDue(ctx, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(claimed) != 1 {
+		t.Fatalf("claimed %d, want 1", len(claimed))
+	}
+	rescheduleAt := time.Now().Add(15 * time.Minute).UTC()
+	upsertJob(t, q, "snooze", "snooze:inc-1", []byte(`{"incident_id":"inc-1"}`), rescheduleAt)
+	if err := q.Unlock(ctx, claimed[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	var runAt time.Time
+	var lockedAt *time.Time
+	if err := q.db.QueryRow(ctx, `
+		select run_at, locked_at from jobs where unique_key = $1
+	`, "snooze:inc-1").Scan(&runAt, &lockedAt); err != nil {
+		t.Fatal(err)
+	}
+	if lockedAt != nil {
+		t.Fatal("rescheduled snooze job should stay unlocked")
+	}
+	if runAt.UTC().Sub(rescheduleAt).Abs() > time.Second {
+		t.Fatalf("run_at = %s, want rescheduled %s (Unlock must not overwrite)", runAt.UTC(), rescheduleAt)
+	}
+}
