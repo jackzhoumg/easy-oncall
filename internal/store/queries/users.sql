@@ -1,7 +1,35 @@
 -- name: GetUserByUsername :one
 select * from users where username = $1;
 
+-- name: GetUserByID :one
+select * from users where id = $1;
+
+-- name: ListUsers :many
+select * from users order by created_at;
+
 -- name: CreateUser :one
 insert into users (username, password_hash, display_name, role, wecom_userid, feishu_open_id, phone)
 values ($1, $2, $3, $4, $5, $6, $7)
 returning *;
+
+-- name: UpdateUser :one
+update users
+set display_name = $2,
+    role = $3,
+    wecom_userid = $4,
+    feishu_open_id = $5,
+    phone = $6
+where id = $1
+returning *;
+
+-- name: UpdateUserPassword :exec
+update users set password_hash = $2 where id = $1;
+
+-- name: DeleteUserSessions :exec
+delete from sessions where user_id = $1;
+
+-- name: DeleteUserTeamMemberships :exec
+delete from team_members where user_id = $1;
+
+-- name: DeleteUser :exec
+delete from users where id = $1;

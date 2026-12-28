@@ -28,6 +28,9 @@ func main() {
 	if err := srv.BootstrapAdmin(context.Background()); err != nil {
 		log.Fatal(err)
 	}
+	if err := srv.BootstrapDefaults(context.Background()); err != nil {
+		log.Fatal(err)
+	}
 
 	log.Printf("listening on %s", cfg.HTTPAddr)
 	if err := http.ListenAndServe(cfg.HTTPAddr, srv.Handler()); err != nil {
