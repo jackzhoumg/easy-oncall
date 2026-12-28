@@ -66,6 +66,18 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("PUT /api/v1/escalation-policies/{id}", s.requireAdmin(http.HandlerFunc(s.handleUpdateEscalationPolicy)))
 	mux.Handle("DELETE /api/v1/escalation-policies/{id}", s.requireAdmin(http.HandlerFunc(s.handleDeleteEscalationPolicy)))
 
+	mux.Handle("GET /api/v1/schedules", s.requireAuth(http.HandlerFunc(s.handleListSchedules)))
+	mux.Handle("POST /api/v1/schedules", s.requireAdmin(http.HandlerFunc(s.handleCreateSchedule)))
+	mux.Handle("GET /api/v1/schedules/{id}", s.requireAuth(http.HandlerFunc(s.handleGetSchedule)))
+	mux.Handle("PUT /api/v1/schedules/{id}", s.requireAdmin(http.HandlerFunc(s.handleUpdateSchedule)))
+	mux.Handle("DELETE /api/v1/schedules/{id}", s.requireAdmin(http.HandlerFunc(s.handleDeleteSchedule)))
+	mux.Handle("GET /api/v1/schedules/{id}/oncall", s.requireAuth(http.HandlerFunc(s.handleGetOnCall)))
+	mux.Handle("GET /api/v1/schedules/{id}/overrides", s.requireAuth(http.HandlerFunc(s.handleListOverrides)))
+	mux.Handle("POST /api/v1/schedules/{id}/overrides", s.requireAdmin(http.HandlerFunc(s.handleCreateOverride)))
+	mux.Handle("GET /api/v1/schedules/{id}/overrides/{override_id}", s.requireAuth(http.HandlerFunc(s.handleGetOverride)))
+	mux.Handle("PUT /api/v1/schedules/{id}/overrides/{override_id}", s.requireAdmin(http.HandlerFunc(s.handleUpdateOverride)))
+	mux.Handle("DELETE /api/v1/schedules/{id}/overrides/{override_id}", s.requireAdmin(http.HandlerFunc(s.handleDeleteOverride)))
+
 	return s.withSession(mux)
 }
 
