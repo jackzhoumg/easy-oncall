@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"testing"
 	"time"
+
+	"github.com/jackzhoumg/easy-oncall/internal/alert"
 )
 
 func TestMemberCannotCreateSilence(t *testing.T) {
@@ -227,4 +229,98 @@ func TestSilenceCreateAndUpdateEnqueueLiftSilenceJob(t *testing.T) {
 	if !runAt.UTC().Equal(newEnd) && runAt.UTC().Sub(newEnd).Abs() > time.Second {
 		t.Fatalf("updated run_at = %s, want %s", runAt.UTC(), newEnd)
 	}
+}
+
+func TestDeleteSilenceLiftsStillFiringSuppressedIncident(t *testing.T) {
+	srv, adminCookie, silenceID, incidentID := setupSuppressedIncident(t)
+
+	del := doJSON(t, srv, adminCookie, "DELETE", "/api/v1/silences/"+silenceID, nil)
+	if del.Code != http.StatusNoContent {
+		t.Fatalf("delete got %d body %s", del.Code, del.Body.String())
+	}
+
+	var status string
+	if err := srv.DB.QueryRow(context.Background(), `select status from incidents where id = $1`, incidentID).Scan(&status); err != nil {
+		t.Fatal(err)
+	}
+	if status != "Triggered" {
+		t.Fatalf("status = %s, want Triggered after silence deleted without waiting for ends_at or a new firing", status)
+	}
+}
+
+func TestUpdateSilenceMatchersLiftsStillFiringSuppressedIncident(t *testing.T) {
+	srv, adminCookie, silenceID, incidentID := setupSuppressedIncident(t)
+
+	updated := doJSON(t, srv, adminCookie, "PUT", "/api/v1/silences/"+silenceID, map[string]any{
+		"matchers": map[string]string{"alertname": "OtherAlert"},
+	})
+	if updated.Code != http.StatusOK {
+		t.Fatalf("update got %d body %s", updated.Code, updated.Body.String())
+	}
+
+	var status string
+	if err := srv.DB.QueryRow(context.Background(), `select status from incidents where id = $1`, incidentID).Scan(&status); err != nil {
+		t.Fatal(err)
+	}
+	if status != "Triggered" {
+		t.Fatalf("status = %s, want Triggered after silence matchers no longer match, without waiting for ends_at or a new firing", status)
+	}
+}
+
+func setupSuppressedIncident(t *testing.T) (*testServer, string, string, string) {
+	t.Helper()
+	srv := newTestServer(t)
+	adminCookie := login(t, srv, "admin", "admin-pass")
+	svcID := createServiceNamed(t, srv, adminCookie, "checkout")
+	key := createIntegration(t, srv, adminCookie, "webhook", svcID)
+
+	start := time.Now().UTC().Add(-time.Minute).Format(time.RFC3339)
+	end := time.Now().UTC().Add(time.Hour).Format(time.RFC3339)
+	created := doJSON(t, srv, adminCookie, "POST", "/api/v1/silences", map[string]any{
+		"service_id": svcID,
+		"matchers":   map[string]string{"alertname": "HighError"},
+		"starts_at":  start,
+		"ends_at":    end,
+		"comment":    "mute",
+	})
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create silence got %d body %s", created.Code, created.Body.String())
+	}
+	var silence struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(created.Body.Bytes(), &silence); err != nil {
+		t.Fatal(err)
+	}
+
+	ingested := doJSON(t, srv, "", "POST", "/api/v1/integrations/"+key+"/webhook", map[string]any{
+		"title":    "HighError",
+		"severity": "P2",
+		"status":   "firing",
+		"service":  "checkout",
+		"event_id": "evt-silence-lift",
+		"labels":   map[string]any{"alertname": "HighError"},
+	})
+	if ingested.Code != http.StatusOK && ingested.Code != http.StatusAccepted {
+		t.Fatalf("ingest got %d body %s", ingested.Code, ingested.Body.String())
+	}
+
+	ctx := context.Background()
+	var alertID string
+	if err := srv.DB.QueryRow(ctx, `select id from alerts`).Scan(&alertID); err != nil {
+		t.Fatal(err)
+	}
+	incidentID, err := alert.Process(ctx, srv.DB, alertID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var status string
+	if err := srv.DB.QueryRow(ctx, `select status from incidents where id = $1`, incidentID).Scan(&status); err != nil {
+		t.Fatal(err)
+	}
+	if status != "Suppressed" {
+		t.Fatalf("status = %s, want Suppressed before silence is removed", status)
+	}
+	return srv, adminCookie, silence.ID, incidentID
 }
