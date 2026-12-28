@@ -77,7 +77,7 @@ export function SilencesPanel() {
         <p className="mt-1 text-sm text-muted-foreground">按服务、标签和时间窗口静默。命中后故障记为已抑制，不通知。</p>
       </div>
       {silencesQuery.isError ? <StatusNotice title="静默加载失败" nextStep="检查网络后重试，或确认静默接口可用。" /> : null}
-      {!silencesQuery.isLoading && items.length === 0 ? (
+      {!silencesQuery.isLoading && !silencesQuery.isError && items.length === 0 ? (
         <StatusNotice title="还没有静默规则" nextStep="维护窗口开始前创建静默，结束后规则会自动解除。" />
       ) : null}
       {items.length > 0 ? (

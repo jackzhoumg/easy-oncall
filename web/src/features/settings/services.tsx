@@ -69,7 +69,7 @@ export function ServicesPanel() {
       {policiesQuery.isError ? (
         <StatusNotice title="升级策略加载失败" nextStep="先到排班页确认策略接口可用，再回来绑定服务。" />
       ) : null}
-      {!servicesQuery.isLoading && items.length === 0 ? (
+      {!servicesQuery.isLoading && !servicesQuery.isError && items.length === 0 ? (
         <StatusNotice title="还没有业务服务" nextStep="先创建升级策略，再添加服务。未匹配告警会进入 unrouted。" />
       ) : null}
       {items.length > 0 ? (

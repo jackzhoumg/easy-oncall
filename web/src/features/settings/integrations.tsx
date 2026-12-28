@@ -13,11 +13,18 @@ import {
 
 const selectClass = "h-8 w-full rounded-lg border border-input bg-background px-2 text-sm";
 
-export function IntegrationsPanel() {
+export function IntegrationsPanel({
+  createdKey,
+  onCreatedKey,
+  onDismissCreatedKey,
+}: {
+  createdKey: string | null;
+  onCreatedKey: (key: string | null) => void;
+  onDismissCreatedKey: () => void;
+}) {
   const integrationsQuery = useIntegrationsQuery();
   const servicesQuery = useServiceDetailsQuery();
   const mutations = useSettingsMutations();
-  const [createdKey, setCreatedKey] = useState<string | null>(null);
   const [form, setForm] = useState({
     name: "",
     type: "webhook",
@@ -31,7 +38,7 @@ export function IntegrationsPanel() {
       type: form.type,
       default_service_id: form.default_service_id || undefined,
     });
-    setCreatedKey(created.key ?? null);
+    onCreatedKey(created.key ?? null);
     setForm({ name: "", type: "webhook", default_service_id: "" });
   }
 
@@ -57,6 +64,9 @@ export function IntegrationsPanel() {
           <p className="text-sm font-medium">接入密钥只显示这一次</p>
           <p className="mt-1 font-data text-sm break-all">{createdKey}</p>
           <p className="mt-1 text-sm text-muted-foreground">请立即复制到告警源。之后页面只显示末尾 4 位。</p>
+          <Button type="button" variant="outline" className="mt-2" onClick={onDismissCreatedKey}>
+            关闭密钥
+          </Button>
         </div>
       ) : null}
 

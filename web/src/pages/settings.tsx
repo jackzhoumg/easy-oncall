@@ -21,6 +21,7 @@ type SectionId = (typeof sections)[number]["id"];
 export function SettingsPage({ user }: { user: SessionUser | null }) {
   const isAdmin = user?.role === "admin";
   const [section, setSection] = useState<SectionId>("integrations");
+  const [createdKey, setCreatedKey] = useState<string | null>(null);
 
   if (!isAdmin) {
     return (
@@ -49,7 +50,13 @@ export function SettingsPage({ user }: { user: SessionUser | null }) {
           </Button>
         ))}
       </div>
-      {section === "integrations" ? <IntegrationsPanel /> : null}
+      {section === "integrations" ? (
+        <IntegrationsPanel
+          createdKey={createdKey}
+          onCreatedKey={setCreatedKey}
+          onDismissCreatedKey={() => setCreatedKey(null)}
+        />
+      ) : null}
       {section === "services" ? <ServicesPanel /> : null}
       {section === "channels" ? <ChannelsPanel /> : null}
       {section === "users" ? <UsersPanel /> : null}
