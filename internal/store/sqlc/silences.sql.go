@@ -94,7 +94,7 @@ func (q *Queries) GetSilence(ctx context.Context, id pgtype.UUID) (Silence, erro
 const listActiveSilences = `-- name: ListActiveSilences :many
 select id, service_id, matchers, starts_at, ends_at, created_by, comment, created_at, updated_at from silences
 where starts_at <= $1
-  and ends_at >= $1
+  and ends_at > $1
 order by created_at desc, id desc
 `
 

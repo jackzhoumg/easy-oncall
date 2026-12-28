@@ -31,5 +31,5 @@ delete from silences where id = $1;
 -- name: ListActiveSilences :many
 select * from silences
 where starts_at <= $1
-  and ends_at >= $1
+  and ends_at > $1
 order by created_at desc, id desc;

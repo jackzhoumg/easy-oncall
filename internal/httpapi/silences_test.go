@@ -163,3 +163,68 @@ func TestSilenceListPaginatesAndOrdersByUpdatedAtDesc(t *testing.T) {
 		t.Fatalf("silences page2 id=%v want %s", page2.Items[0]["id"], newerID)
 	}
 }
+
+func TestSilenceCreateAndUpdateEnqueueLiftSilenceJob(t *testing.T) {
+	srv := newTestServer(t)
+	adminCookie := login(t, srv, "admin", "admin-pass")
+	ctx := context.Background()
+
+	start := time.Now().UTC().Add(-time.Minute)
+	end := time.Now().UTC().Add(time.Hour).Truncate(time.Second)
+	created := doJSON(t, srv, adminCookie, "POST", "/api/v1/silences", map[string]any{
+		"matchers":  map[string]string{"alertname": "HighError"},
+		"starts_at": start.Format(time.RFC3339),
+		"ends_at":   end.Format(time.RFC3339),
+		"comment":   "mute",
+	})
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create got %d body %s", created.Code, created.Body.String())
+	}
+	var body struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(created.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+
+	var kind, uniqueKey string
+	var runAt time.Time
+	if err := srv.DB.QueryRow(ctx, `
+		select kind, unique_key, run_at from jobs where unique_key = $1`,
+		"lift_silence:"+body.ID).Scan(&kind, &uniqueKey, &runAt); err != nil {
+		t.Fatalf("expected lift_silence job after create: %v", err)
+	}
+	if kind != "lift_silence" {
+		t.Fatalf("kind = %s, want lift_silence", kind)
+	}
+	if uniqueKey != "lift_silence:"+body.ID {
+		t.Fatalf("unique_key = %s, want lift_silence:%s", uniqueKey, body.ID)
+	}
+	if !runAt.UTC().Equal(end) && runAt.UTC().Sub(end).Abs() > time.Second {
+		t.Fatalf("run_at = %s, want %s", runAt.UTC(), end)
+	}
+
+	newEnd := end.Add(2 * time.Hour)
+	updated := doJSON(t, srv, adminCookie, "PUT", "/api/v1/silences/"+body.ID, map[string]any{
+		"ends_at": newEnd.Format(time.RFC3339),
+	})
+	if updated.Code != http.StatusOK {
+		t.Fatalf("update got %d body %s", updated.Code, updated.Body.String())
+	}
+
+	var jobCount int
+	if err := srv.DB.QueryRow(ctx, `select count(*) from jobs where kind = 'lift_silence'`).Scan(&jobCount); err != nil {
+		t.Fatal(err)
+	}
+	if jobCount != 1 {
+		t.Fatalf("lift_silence jobs = %d, want 1 after update", jobCount)
+	}
+	if err := srv.DB.QueryRow(ctx, `
+		select run_at from jobs where unique_key = $1`,
+		"lift_silence:"+body.ID).Scan(&runAt); err != nil {
+		t.Fatal(err)
+	}
+	if !runAt.UTC().Equal(newEnd) && runAt.UTC().Sub(newEnd).Abs() > time.Second {
+		t.Fatalf("updated run_at = %s, want %s", runAt.UTC(), newEnd)
+	}
+}

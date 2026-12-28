@@ -41,6 +41,10 @@ func Process(ctx context.Context, db *store.DB, alertID string) (string, error) 
 	return NewProcessor(db).Process(ctx, alertID)
 }
 
+func LiftExpiredSuppressions(ctx context.Context, db *store.DB) error {
+	return NewProcessor(db).LiftExpiredSuppressions(ctx)
+}
+
 func (p *Processor) Process(ctx context.Context, alertID string) (string, error) {
 	id, err := parseUUID(alertID)
 	if err != nil {
@@ -86,6 +90,61 @@ func (p *Processor) Process(ctx context.Context, alertID string) (string, error)
 		return "", err
 	}
 	return formatUUID(incidentID), nil
+}
+
+func (p *Processor) LiftExpiredSuppressions(ctx context.Context) error {
+	now := p.now()
+	tx, err := p.db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	q := p.queries.WithTx(tx)
+
+	incidents, err := q.ListSuppressedIncidents(ctx)
+	if err != nil {
+		return err
+	}
+	for _, inc := range incidents {
+		alerts, err := q.ListAlertsByIncident(ctx, inc.ID)
+		if err != nil {
+			return err
+		}
+		var firingAlert pgtype.UUID
+		stillSilenced := false
+		for _, item := range alerts {
+			if item.Status != "firing" {
+				continue
+			}
+			if !firingAlert.Valid {
+				firingAlert = item.ID
+			}
+			silenced, err := p.matchesSilence(ctx, q, item, decodeLabels(item.Labels), now)
+			if err != nil {
+				return err
+			}
+			if silenced {
+				stillSilenced = true
+				break
+			}
+		}
+		if !firingAlert.Valid || stillSilenced {
+			continue
+		}
+		if _, err := q.LiftSuppressedIncident(ctx, sqlc.LiftSuppressedIncidentParams{
+			ID:        inc.ID,
+			UpdatedAt: pgtype.Timestamptz{Time: now, Valid: true},
+		}); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				continue
+			}
+			return err
+		}
+		if err := p.writeEvent(ctx, q, inc.ID, "unsuppressed", firingAlert); err != nil {
+			return err
+		}
+	}
+	return tx.Commit(ctx)
 }
 
 func (p *Processor) processFiring(ctx context.Context, q *sqlc.Queries, alert sqlc.Alert, now time.Time) (pgtype.UUID, error) {

@@ -92,6 +92,10 @@ func (s *Server) handleCreateSilence(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal_error")
 		return
 	}
+	if err := s.enqueueLiftSilence(r, row); err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error")
+		return
+	}
 	writeJSON(w, http.StatusCreated, silenceDetail(row))
 }
 
@@ -168,7 +172,25 @@ func (s *Server) handleUpdateSilence(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal_error")
 		return
 	}
+	if err := s.enqueueLiftSilence(r, row); err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error")
+		return
+	}
 	writeJSON(w, http.StatusOK, silenceDetail(row))
+}
+
+func (s *Server) enqueueLiftSilence(r *http.Request, silence sqlc.Silence) error {
+	payload, err := json.Marshal(map[string]string{"silence_id": formatUUID(silence.ID)})
+	if err != nil {
+		return err
+	}
+	_, err = s.queries.UpsertJob(r.Context(), sqlc.UpsertJobParams{
+		Kind:      "lift_silence",
+		Payload:   payload,
+		RunAt:     silence.EndsAt,
+		UniqueKey: pgtype.Text{String: "lift_silence:" + formatUUID(silence.ID), Valid: true},
+	})
+	return err
 }
 
 func (s *Server) handleDeleteSilence(w http.ResponseWriter, r *http.Request) {
