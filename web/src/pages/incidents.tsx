@@ -57,8 +57,19 @@ export function IncidentsPage() {
     : null;
 
   useEffect(() => {
-    if (selectedId) setFocusedId(selectedId);
-  }, [selectedId]);
+    if (selectedId) {
+      setFocusedId(selectedId);
+      return;
+    }
+    if (!incidentsQuery.isSuccess) return;
+    if (items.length === 0) {
+      setFocusedId(null);
+      return;
+    }
+    if (!focusedId || !items.some((item) => item.id === focusedId)) {
+      setFocusedId(items[0].id);
+    }
+  }, [focusedId, incidentsQuery.isSuccess, items, selectedId]);
 
   useEffect(() => {
     resetAck();

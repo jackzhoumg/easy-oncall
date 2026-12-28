@@ -382,3 +382,178 @@ test("clears incidents-page action failure when opening another incident", async
     expect(screen.queryByText("处理失败")).not.toBeInTheDocument();
   });
 });
+
+function listQueryParam(url: string, key: string) {
+  const query = url.includes("?") ? url.slice(url.indexOf("?") + 1) : "";
+  return new URLSearchParams(query).get(key);
+}
+
+test("acks the first incident on the new page after paging", async () => {
+  const user = userEvent.setup();
+  mockIncidentsPage(async (url, init) => {
+    if (url.includes("/ack") && init?.method === "POST") {
+      return jsonResponse(200, { id: url.includes("inc-page2") ? "inc-page2" : "inc-page1", status: "Acknowledged", version: 2 });
+    }
+    if (url.includes("/api/v1/incidents") && !url.includes("/incidents/inc-")) {
+      const page = listQueryParam(url, "page") ?? "1";
+      const item =
+        page === "2" ? listIncident("inc-page2", "SecondPageIncident") : listIncident("inc-page1", "FirstPageIncident");
+      return jsonResponse(200, {
+        items: [item],
+        page: Number(page),
+        page_size: 20,
+        total: 21,
+      });
+    }
+    return null;
+  });
+
+  renderIncidents();
+  expect(await screen.findByText("FirstPageIncident")).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "下一页" }));
+  expect(await screen.findByText("SecondPageIncident")).toBeInTheDocument();
+  expect(screen.queryByText("FirstPageIncident")).not.toBeInTheDocument();
+
+  await user.keyboard("a");
+  await waitFor(() => {
+    expect(fetchMock).toHaveBeenCalledWith("/api/v1/incidents/inc-page2/ack", expect.anything());
+  });
+  expect(fetchMock).not.toHaveBeenCalledWith("/api/v1/incidents/inc-page1/ack", expect.anything());
+});
+
+test("acks the first incident on the new list after changing a filter", async () => {
+  const user = userEvent.setup();
+  mockIncidentsPage(async (url, init) => {
+    if (url.includes("/ack") && init?.method === "POST") {
+      return jsonResponse(200, { id: url.includes("inc-p2") ? "inc-p2" : "inc-p1", status: "Acknowledged", version: 2 });
+    }
+    if (url.includes("/api/v1/incidents") && !url.includes("/incidents/inc-")) {
+      const severity = listQueryParam(url, "severity");
+      const item =
+        severity === "P2"
+          ? listIncident("inc-p2", "FilteredP2Incident", { severity: "P2" })
+          : listIncident("inc-p1", "UnfilteredP1Incident");
+      return jsonResponse(200, {
+        items: [item],
+        page: 1,
+        page_size: 20,
+        total: 1,
+      });
+    }
+    return null;
+  });
+
+  renderIncidents();
+  expect(await screen.findByText("UnfilteredP1Incident")).toBeInTheDocument();
+  await user.selectOptions(screen.getByLabelText("级别"), "P2");
+  expect(await screen.findByText("FilteredP2Incident")).toBeInTheDocument();
+  expect(screen.queryByText("UnfilteredP1Incident")).not.toBeInTheDocument();
+  (screen.getByLabelText("级别") as HTMLSelectElement).blur();
+
+  await user.keyboard("a");
+  await waitFor(() => {
+    expect(fetchMock).toHaveBeenCalledWith("/api/v1/incidents/inc-p2/ack", expect.anything());
+  });
+  expect(fetchMock).not.toHaveBeenCalledWith("/api/v1/incidents/inc-p1/ack", expect.anything());
+});
+
+test("acks a current-list incident after closing a drawer whose incident is not on the list", async () => {
+  const user = userEvent.setup();
+  mockIncidentsPage(async (url, init) => {
+    if (url.includes("/ack") && init?.method === "POST") {
+      return jsonResponse(200, {
+        id: url.includes("inc-hidden") ? "inc-hidden" : "inc-visible",
+        status: "Acknowledged",
+        version: 2,
+      });
+    }
+    if (url.includes("/api/v1/incidents/inc-hidden")) {
+      return jsonResponse(200, {
+        ...listIncident("inc-hidden", "HiddenOffPage", { version: 4 }),
+        events: [],
+        alerts: [],
+      });
+    }
+    if (url.includes("/api/v1/incidents/inc-visible")) {
+      return jsonResponse(200, {
+        ...listIncident("inc-visible", "VisibleOnPage"),
+        events: [],
+        alerts: [],
+      });
+    }
+    if (url.includes("/api/v1/incidents")) {
+      return jsonResponse(200, {
+        items: [listIncident("inc-visible", "VisibleOnPage")],
+        page: 1,
+        page_size: 20,
+        total: 1,
+      });
+    }
+    return null;
+  });
+
+  renderIncidents("/incidents?incident=inc-hidden");
+  expect(await screen.findByText("VisibleOnPage")).toBeInTheDocument();
+  const drawer = await screen.findByRole("dialog", { name: "故障详情" });
+  expect(await screen.findByText("HiddenOffPage")).toBeInTheDocument();
+
+  await user.click(within(drawer).getByRole("button", { name: "关闭详情" }));
+  expect(screen.queryByRole("dialog", { name: "故障详情" })).not.toBeInTheDocument();
+
+  await user.keyboard("a");
+  await waitFor(() => {
+    expect(fetchMock).toHaveBeenCalledWith("/api/v1/incidents/inc-visible/ack", expect.anything());
+  });
+  expect(fetchMock).not.toHaveBeenCalledWith("/api/v1/incidents/inc-hidden/ack", expect.anything());
+});
+
+test("keeps A on the open off-list drawer incident after the list changes", async () => {
+  const user = userEvent.setup();
+  mockIncidentsPage(async (url, init) => {
+    if (url.includes("/ack") && init?.method === "POST") {
+      return jsonResponse(200, {
+        id: url.includes("inc-hidden") ? "inc-hidden" : "inc-visible-p2",
+        status: "Acknowledged",
+        version: 2,
+      });
+    }
+    if (url.includes("/api/v1/incidents/inc-hidden")) {
+      return jsonResponse(200, {
+        ...listIncident("inc-hidden", "HiddenOffFilter", { version: 4, severity: "P3" }),
+        events: [],
+        alerts: [],
+      });
+    }
+    if (url.includes("/api/v1/incidents") && !url.includes("/incidents/inc-")) {
+      const severity = listQueryParam(url, "severity");
+      const item =
+        severity === "P2"
+          ? listIncident("inc-visible-p2", "VisibleAfterFilter", { severity: "P2" })
+          : listIncident("inc-visible-p1", "VisibleBeforeFilter");
+      return jsonResponse(200, {
+        items: [item],
+        page: 1,
+        page_size: 20,
+        total: 1,
+      });
+    }
+    return null;
+  });
+
+  renderIncidents("/incidents?incident=inc-hidden");
+  expect(await screen.findByText("VisibleBeforeFilter")).toBeInTheDocument();
+  expect(await screen.findByRole("dialog", { name: "故障详情" })).toBeInTheDocument();
+  expect(await screen.findByText("HiddenOffFilter")).toBeInTheDocument();
+
+  await user.selectOptions(screen.getByLabelText("级别"), "P2");
+  expect(await screen.findByText("VisibleAfterFilter")).toBeInTheDocument();
+  expect(screen.getByRole("dialog", { name: "故障详情" })).toBeInTheDocument();
+  (screen.getByLabelText("级别") as HTMLSelectElement).blur();
+
+  await user.keyboard("a");
+  await waitFor(() => {
+    expect(fetchMock).toHaveBeenCalledWith("/api/v1/incidents/inc-hidden/ack", expect.anything());
+  });
+  expect(fetchMock).not.toHaveBeenCalledWith("/api/v1/incidents/inc-visible-p2/ack", expect.anything());
+  expect(fetchMock).not.toHaveBeenCalledWith("/api/v1/incidents/inc-visible-p1/ack", expect.anything());
+});
