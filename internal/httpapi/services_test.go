@@ -1262,3 +1262,33 @@ func TestDeleteUserConflictRollsBackBuiltinRebind(t *testing.T) {
 		t.Fatalf("builtin policy target = %s %s, want original admin %s after failed delete", targetType, targetID, adminID)
 	}
 }
+
+func TestDeleteUserConflictWhenScheduleParticipantRemains(t *testing.T) {
+	srv := newTestServer(t)
+	adminCookie := login(t, srv, "admin", "admin-pass")
+	created := doJSON(t, srv, adminCookie, "POST", "/api/v1/users", map[string]any{
+		"username": "oncall", "password": "oncall-pass", "display_name": "Oncall", "role": "member",
+	})
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create user got %d body %s", created.Code, created.Body.String())
+	}
+	var user struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(created.Body.Bytes(), &user); err != nil {
+		t.Fatal(err)
+	}
+	sched := doJSON(t, srv, adminCookie, "POST", "/api/v1/schedules", map[string]any{
+		"name":         "primary",
+		"rotation":     "weekly",
+		"participants": []string{user.ID},
+		"starts_at":    "2026-12-28T00:00:00+08:00",
+	})
+	if sched.Code != http.StatusCreated {
+		t.Fatalf("create schedule got %d body %s", sched.Code, sched.Body.String())
+	}
+	del := doJSON(t, srv, adminCookie, "DELETE", "/api/v1/users/"+user.ID, nil)
+	if del.Code != http.StatusConflict {
+		t.Fatalf("delete schedule participant got %d body %s, want 409", del.Code, del.Body.String())
+	}
+}

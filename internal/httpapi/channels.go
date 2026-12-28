@@ -75,6 +75,9 @@ func channelSecretMap(req channelRequest) (map[string]string, string, error) {
 		if strings.TrimSpace(req.CorpID) == "" || strings.TrimSpace(req.AgentID) == "" || strings.TrimSpace(req.Secret) == "" {
 			return nil, "", errors.New("missing wecom app secret")
 		}
+		if strings.TrimSpace(req.Token) == "" || strings.TrimSpace(req.EncodingAESKey) == "" {
+			return nil, "", errors.New("missing wecom callback secret")
+		}
 		secret["corp_id"] = strings.TrimSpace(req.CorpID)
 		secret["agent_id"] = strings.TrimSpace(req.AgentID)
 		secret["secret"] = strings.TrimSpace(req.Secret)
@@ -222,8 +225,18 @@ func (s *Server) handleUpdateChannel(w http.ResponseWriter, r *http.Request) {
 	if req.Type == "" {
 		req.Type = existing.Type
 	}
-	if req.WebhookURL != "" || req.Secret != "" || req.AppSecret != "" || req.CorpID != "" || req.AppID != "" || req.VerificationToken != "" || req.EncryptKey != "" || req.Token != "" {
-		secret, primary, err := channelSecretMap(req)
+	if channelSecretTouched(req) {
+		plain, err := crypto.Decrypt([]byte(s.cfg.MasterKey), existing.SecretCiphertext)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "internal_error")
+			return
+		}
+		existingSecret := map[string]string{}
+		if err := json.Unmarshal([]byte(plain), &existingSecret); err != nil {
+			existingSecret["secret"] = plain
+		}
+		merged := mergeChannelRequest(existing.Type, existingSecret, req)
+		secret, primary, err := channelSecretMap(merged)
 		if err != nil {
 			writeError(w, http.StatusBadRequest, "invalid_channel")
 			return
@@ -321,6 +334,54 @@ func (s *Server) handleTestChannel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func channelSecretTouched(req channelRequest) bool {
+	return req.WebhookURL != "" || req.Secret != "" || req.AppSecret != "" || req.CorpID != "" || req.AgentID != "" || req.AppID != "" || req.VerificationToken != "" || req.EncryptKey != "" || req.Token != "" || req.EncodingAESKey != ""
+}
+
+func mergeChannelRequest(channelType string, existing map[string]string, req channelRequest) channelRequest {
+	req.Type = channelType
+	if strings.TrimSpace(req.WebhookURL) == "" {
+		req.WebhookURL = existing["webhook_url"]
+	}
+	if strings.TrimSpace(req.Secret) == "" {
+		req.Secret = firstNonEmpty(existing["secret"], existing["app_secret"])
+	}
+	if strings.TrimSpace(req.CorpID) == "" {
+		req.CorpID = existing["corp_id"]
+	}
+	if strings.TrimSpace(req.AgentID) == "" {
+		req.AgentID = existing["agent_id"]
+	}
+	if strings.TrimSpace(req.Token) == "" {
+		req.Token = firstNonEmpty(existing["token"], existing["verification_token"])
+	}
+	if strings.TrimSpace(req.EncodingAESKey) == "" {
+		req.EncodingAESKey = existing["encoding_aes_key"]
+	}
+	if strings.TrimSpace(req.AppID) == "" {
+		req.AppID = existing["app_id"]
+	}
+	if strings.TrimSpace(req.AppSecret) == "" {
+		req.AppSecret = firstNonEmpty(existing["app_secret"], existing["secret"])
+	}
+	if strings.TrimSpace(req.VerificationToken) == "" {
+		req.VerificationToken = firstNonEmpty(existing["verification_token"], existing["token"])
+	}
+	if strings.TrimSpace(req.EncryptKey) == "" {
+		req.EncryptKey = existing["encrypt_key"]
+	}
+	return req
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if strings.TrimSpace(v) != "" {
+			return v
+		}
+	}
+	return ""
 }
 
 func parseOptionalChannelID(raw string) (pgtype.UUID, error) {

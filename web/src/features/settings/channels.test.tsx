@@ -43,6 +43,24 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+test("requires wecom app callback secrets and shows callback urls", async () => {
+  fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+    const url = requestUrl(input);
+    if (url.includes("/api/v1/channels")) {
+      return jsonResponse(200, { items: [], page: 1, page_size: 100, total: 0 });
+    }
+    return jsonResponse(401, { error: "unauthorized" });
+  });
+
+  const user = userEvent.setup();
+  renderChannels();
+  expect(await screen.findByText(/\/api\/v1\/callbacks\/wecom\?platform_token=/)).toBeInTheDocument();
+  expect(screen.getByText(/\/api\/v1\/callbacks\/feishu\?platform_token=/)).toBeInTheDocument();
+  await user.selectOptions(screen.getByLabelText("类型"), "wecom_app");
+  expect(screen.getByLabelText("Token")).toBeRequired();
+  expect(screen.getByLabelText("EncodingAESKey")).toBeRequired();
+});
+
 test("shows only the secret suffix in the channel list", async () => {
   fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
     const url = requestUrl(input);

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"strconv"
@@ -24,6 +25,8 @@ const (
 	sessionTTLHours     = 12
 	adminOnlyPolicyName = "admin-only"
 	unroutedServiceName = "unrouted"
+	maxPageSize         = 100
+	maxRequestBodyBytes = 1 << 20
 )
 
 type Server struct {
@@ -377,6 +380,9 @@ func parsePage(r *http.Request) pageParams {
 			pageSize = n
 		}
 	}
+	if pageSize > maxPageSize {
+		pageSize = maxPageSize
+	}
 	return pageParams{
 		Page:     page,
 		PageSize: pageSize,
@@ -404,8 +410,17 @@ func writeError(w http.ResponseWriter, status int, code string) {
 	writeJSON(w, status, map[string]string{"error": code})
 }
 
+var errBodyTooLarge = errors.New("request body too large")
+
 func decodeJSON(r *http.Request, dst any) error {
-	return json.NewDecoder(r.Body).Decode(dst)
+	raw, err := io.ReadAll(io.LimitReader(r.Body, maxRequestBodyBytes+1))
+	if err != nil {
+		return err
+	}
+	if len(raw) > maxRequestBodyBytes {
+		return errBodyTooLarge
+	}
+	return json.Unmarshal(raw, dst)
 }
 
 func formatUUID(id pgtype.UUID) string {

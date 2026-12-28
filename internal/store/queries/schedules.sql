@@ -48,3 +48,9 @@ returning *;
 
 -- name: DeleteScheduleOverride :exec
 delete from schedule_overrides where id = $1 and schedule_id = $2;
+
+-- name: CountSchedulesByParticipant :one
+select count(*) from schedules where $1::uuid = any(participants);
+
+-- name: CountScheduleOverridesByUser :one
+select count(*) from schedule_overrides where user_id = $1;

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -244,8 +245,8 @@ func TestWeComCallbackPersistsResponseCode(t *testing.T) {
 <FromUserName><![CDATA[zhangsan]]></FromUserName>
 <MsgType><![CDATA[event]]></MsgType>
 <Event><![CDATA[template_card_event]]></Event>
-<EventKey><![CDATA[ack]]></EventKey>
-<TaskId><![CDATA[` + inc.ID + `]]></TaskId>
+<EventKey><![CDATA[ack|` + inc.ID + `|` + strconv.Itoa(inc.Version) + `]]></EventKey>
+<TaskId><![CDATA[` + inc.ID + `_v` + strconv.Itoa(inc.Version) + `]]></TaskId>
 <ResponseCode><![CDATA[callback-resp-9]]></ResponseCode>
 </xml>`
 	encrypt, err := wecom.EncryptWeCom("abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG", "corp", plain)
@@ -298,8 +299,8 @@ func TestWeComCallbackAckUsesBoundUser(t *testing.T) {
 <FromUserName><![CDATA[zhangsan]]></FromUserName>
 <MsgType><![CDATA[event]]></MsgType>
 <Event><![CDATA[template_card_event]]></Event>
-<EventKey><![CDATA[ack]]></EventKey>
-<TaskId><![CDATA[` + inc.ID + `]]></TaskId>
+<EventKey><![CDATA[ack|` + inc.ID + `|` + strconv.Itoa(inc.Version) + `]]></EventKey>
+<TaskId><![CDATA[` + inc.ID + `_v` + strconv.Itoa(inc.Version) + `]]></TaskId>
 </xml>`
 	encrypt, err := wecom.EncryptWeCom("abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG", "corp", plain)
 	if err != nil {
@@ -409,8 +410,8 @@ func TestWeComUnboundCallbackReturnsBindPrompt(t *testing.T) {
 <FromUserName><![CDATA[nobody]]></FromUserName>
 <MsgType><![CDATA[event]]></MsgType>
 <Event><![CDATA[template_card_event]]></Event>
-<EventKey><![CDATA[ack|` + inc.ID + `]]></EventKey>
-<TaskId><![CDATA[` + inc.ID + `_nobody]]></TaskId>
+<EventKey><![CDATA[ack|` + inc.ID + `|` + strconv.Itoa(inc.Version) + `]]></EventKey>
+<TaskId><![CDATA[` + inc.ID + `_nobody_v` + strconv.Itoa(inc.Version) + `]]></TaskId>
 </xml>`
 	encrypt, err := wecom.EncryptWeCom("abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG", "corp", plain)
 	if err != nil {

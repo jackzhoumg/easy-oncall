@@ -903,3 +903,34 @@ test("shows drawer-open hotkey ack failure inside the drawer", async () => {
   expect(await within(drawer).findByText("处理失败")).toBeInTheDocument();
   expect(within(drawer).getByText("刷新列表后重试，或打开详情确认当前状态。")).toBeInTheDocument();
 });
+
+test("refreshes the desk so a new incident appears without a manual reload", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  let showNew = false;
+  fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+    const url = requestUrl(input);
+    if (url.includes("/api/v1/me")) return jsonResponse(200, adminUser);
+    if (url.includes("/api/v1/users")) {
+      return jsonResponse(200, { items: [adminUser, alice], page: 1, page_size: 100, total: 2 });
+    }
+    if (url.includes("/oncall")) return jsonResponse(200, { user_id: "user-alice" });
+    if (url.includes("/api/v1/schedules")) {
+      return jsonResponse(200, { items: [{ id: "sch-1", name: "primary" }], page: 1, page_size: 100, total: 1 });
+    }
+    if (url.includes("/api/v1/incidents")) {
+      const status = new URL(url, "http://localhost").searchParams.get("status");
+      const items = showNew && (!status || status === "Triggered")
+        ? [{ id: "inc-new", title: "FreshAlert", status: "Triggered", severity: "P1", version: 1 }]
+        : [];
+      return jsonResponse(200, { items, page: 1, page_size: 100, total: items.length });
+    }
+    return jsonResponse(404, { error: "not_found" });
+  });
+
+  renderDesk();
+  expect(await screen.findByText("没有即将升级的故障")).toBeInTheDocument();
+  showNew = true;
+  await vi.advanceTimersByTimeAsync(5000);
+  expect((await screen.findAllByText("FreshAlert")).length).toBeGreaterThan(0);
+  vi.useRealTimers();
+});

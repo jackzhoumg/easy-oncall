@@ -97,6 +97,10 @@ func (s *Server) handleCreateSilence(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal_error")
 		return
 	}
+	if err := alert.ApplyActiveSilences(r.Context(), s.db); err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error")
+		return
+	}
 	writeJSON(w, http.StatusCreated, silenceDetail(row))
 }
 

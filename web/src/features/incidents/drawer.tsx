@@ -6,12 +6,14 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { ApiError } from "@/lib/api";
 import { formatShanghai } from "@/lib/time";
-import { useIncidentDetailQuery, useIncidentMutations, useUsersQuery } from "@/features/incidents/queries";
+import { useIncidentDetailQuery, useIncidentMutations, useSchedulesQuery, useUsersQuery } from "@/features/incidents/queries";
 import {
   canAck,
   canResolve,
   canSnooze,
+  canUnack,
   eventLabel,
+  incidentAttentionLabels,
   statusLabel,
   type IncidentEvent,
 } from "@/features/incidents/types";
@@ -43,15 +45,18 @@ function drawerError(error: unknown) {
 export function IncidentDrawer({ incidentId, onClose, actionFailed: parentActionFailed = false }: IncidentDrawerProps) {
   const detailQuery = useIncidentDetailQuery(incidentId);
   const usersQuery = useUsersQuery();
+  const schedulesQuery = useSchedulesQuery();
   const mutations = useIncidentMutations();
   const [comment, setComment] = useState("");
   const [assigneeId, setAssigneeId] = useState("");
+  const [scheduleId, setScheduleId] = useState("");
   const actionFailed =
     parentActionFailed ||
     mutations.ack.isError ||
     mutations.resolve.isError ||
     mutations.snooze.isError ||
     mutations.reassign.isError ||
+    mutations.unack.isError ||
     mutations.comment.isError;
   const incident = detailQuery.data
     ? {
@@ -64,12 +69,14 @@ export function IncidentDrawer({ incidentId, onClose, actionFailed: parentAction
   useEffect(() => {
     setComment("");
     setAssigneeId(incident?.assignee_id ?? "");
+    setScheduleId("");
   }, [incident?.assignee_id, incidentId]);
 
   const resetAck = mutations.ack.reset;
   const resetResolve = mutations.resolve.reset;
   const resetSnooze = mutations.snooze.reset;
   const resetReassign = mutations.reassign.reset;
+  const resetUnack = mutations.unack.reset;
   const resetComment = mutations.comment.reset;
 
   useEffect(() => {
@@ -77,8 +84,9 @@ export function IncidentDrawer({ incidentId, onClose, actionFailed: parentAction
     resetResolve();
     resetSnooze();
     resetReassign();
+    resetUnack();
     resetComment();
-  }, [incidentId, resetAck, resetResolve, resetSnooze, resetReassign, resetComment]);
+  }, [incidentId, resetAck, resetResolve, resetSnooze, resetReassign, resetUnack, resetComment]);
 
   useEffect(() => {
     if (!incidentId) return;
@@ -135,6 +143,11 @@ export function IncidentDrawer({ incidentId, onClose, actionFailed: parentAction
                 ) : null}
                 {incident.status === "Triggered" ? <UnackedBadge /> : null}
                 <span className="text-sm">{statusLabel[incident.status] ?? incident.status}</span>
+                {incidentAttentionLabels(incident).map((label) => (
+                  <span key={label} className="text-xs font-medium text-signal">
+                    {label}
+                  </span>
+                ))}
                 {incident.occurrence_count && incident.occurrence_count > 1 ? (
                   <span className="font-data text-xs text-muted-foreground">重复 {incident.occurrence_count}</span>
                 ) : null}
@@ -161,6 +174,11 @@ export function IncidentDrawer({ incidentId, onClose, actionFailed: parentAction
                 {canAck(incident.status) ? (
                   <Button type="button" onClick={() => mutations.ack.mutate(incident)}>
                     认领
+                  </Button>
+                ) : null}
+                {canUnack(incident.status) ? (
+                  <Button type="button" variant="outline" onClick={() => mutations.unack.mutate(incident)}>
+                    取消认领
                   </Button>
                 ) : null}
                 {canSnooze(incident.status)
@@ -215,6 +233,30 @@ export function IncidentDrawer({ incidentId, onClose, actionFailed: parentAction
                     </Button>
                   </div>
                 )}
+                <div className="flex flex-wrap gap-2">
+                  <select
+                    id="reassign-schedule"
+                    aria-label="转交给排班"
+                    className="h-8 min-w-40 rounded-lg border border-input bg-background px-2 text-sm"
+                    value={scheduleId}
+                    onChange={(event) => setScheduleId(event.target.value)}
+                  >
+                    <option value="">选择排班</option>
+                    {(schedulesQuery.data?.items ?? []).map((schedule) => (
+                      <option key={schedule.id} value={schedule.id}>
+                        {schedule.name}
+                      </option>
+                    ))}
+                  </select>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={!scheduleId}
+                    onClick={() => mutations.reassign.mutate({ incident, schedule_id: scheduleId })}
+                  >
+                    转交给排班
+                  </Button>
+                </div>
               </div>
               <section className="space-y-2">
                 <h3 className="text-sm font-medium">时间线</h3>

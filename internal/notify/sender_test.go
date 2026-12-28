@@ -547,7 +547,7 @@ func TestSilenceSuppressAndLiftSyncCards(t *testing.T) {
 		t.Fatal(err)
 	}
 	integrationID := h.insertIntegration()
-	seedID := h.insertAlertLabeled(integrationID, fingerprint, "firing", `{"alertname":"CheckoutDown"}`)
+	seedID := h.insertAlertLabeled(integrationID, fingerprint, "firing", `{"alertname":"HighError"}`)
 	if _, err := h.db.Exec(context.Background(), `insert into incident_alerts (incident_id, alert_id) values ($1, $2)`, id, seedID); err != nil {
 		t.Fatal(err)
 	}

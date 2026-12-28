@@ -34,6 +34,17 @@ select * from incidents
 where status = 'Suppressed'
 order by created_at, id;
 
+-- name: ListOpenIncidents :many
+select * from incidents
+where status <> 'Resolved'
+order by created_at, id;
+
+-- name: GetIncidentByFingerprint :one
+select * from incidents
+where fingerprint = $1
+order by created_at desc, id desc
+limit 1;
+
 -- name: GetOpenIncidentByAlertName :one
 select * from incidents
 where service_id = $1
@@ -98,12 +109,12 @@ returning *;
 -- name: SuppressIncident :one
 update incidents
 set status = 'Suppressed',
-    occurrence_count = occurrence_count + 1,
     title = $2,
     severity = $3,
     updated_at = $4,
     version = version + 1
 where id = $1
+  and status = 'Triggered'
 returning *;
 
 -- name: AutoResolveIncident :one
@@ -136,6 +147,9 @@ returning *;
 -- name: ReopenIncident :one
 update incidents
 set status = 'Triggered',
+    assignee_id = null,
+    acknowledged_at = null,
+    snoozed_until = null,
     resolved_at = null,
     resolve_reason = null,
     monitor_recovered = false,

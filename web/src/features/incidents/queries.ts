@@ -12,6 +12,7 @@ import { incidentVersion } from "@/features/incidents/types";
 
 export const OPEN_INCIDENT_STATUSES = ["Triggered", "Acknowledged", "Snoozed", "Suppressed"] as const;
 const OPEN_INCIDENT_PAGE_SIZE = 100;
+export const INCIDENT_REFETCH_INTERVAL_MS = 5000;
 
 export const incidentKeys = {
   all: ["incidents"] as const,
@@ -77,6 +78,7 @@ export function useIncidentsQuery(params: IncidentListParams) {
   return useQuery({
     queryKey: incidentKeys.list(params),
     queryFn: () => apiJson<ListResponse<Incident>>(`/api/v1/incidents?${toSearch(params)}`),
+    refetchInterval: INCIDENT_REFETCH_INTERVAL_MS,
   });
 }
 
@@ -108,6 +110,7 @@ export function useOpenIncidentsQuery() {
   return useQuery({
     queryKey: [...incidentKeys.all, "open"],
     queryFn: fetchOpenIncidents,
+    refetchInterval: INCIDENT_REFETCH_INTERVAL_MS,
   });
 }
 
@@ -142,6 +145,22 @@ export function useIncidentMutations() {
     onSuccess: (_data, incident) => invalidate(incident.id),
   });
 
+  const unack = useMutation({
+    mutationFn: (incident: Incident) =>
+      postAction(`/api/v1/incidents/${incident.id}/unack`, { version: incidentVersion(incident) }),
+    onSuccess: (_data, incident) => invalidate(incident.id),
+  });
+
+  const create = useMutation({
+    mutationFn: (body: { service_id: string; title: string; severity: string; idempotency_key: string }) =>
+      apiJson<Incident>("/api/v1/incidents", {
+        method: "POST",
+        headers: { "Idempotency-Key": body.idempotency_key },
+        body: JSON.stringify(body),
+      }),
+    onSuccess: () => invalidate(),
+  });
+
   const resolve = useMutation({
     mutationFn: (incident: Incident) =>
       postAction(`/api/v1/incidents/${incident.id}/resolve`, { version: incidentVersion(incident) }),
@@ -158,10 +177,19 @@ export function useIncidentMutations() {
   });
 
   const reassign = useMutation({
-    mutationFn: ({ incident, assignee_id }: { incident: Incident; assignee_id: string }) =>
+    mutationFn: ({
+      incident,
+      assignee_id,
+      schedule_id,
+    }: {
+      incident: Incident;
+      assignee_id?: string;
+      schedule_id?: string;
+    }) =>
       postAction(`/api/v1/incidents/${incident.id}/reassign`, {
         version: incidentVersion(incident),
         assignee_id,
+        schedule_id,
       }),
     onSuccess: (_data, vars) => invalidate(vars.incident.id),
   });
@@ -175,5 +203,5 @@ export function useIncidentMutations() {
     onSuccess: (_data, vars) => invalidate(vars.id),
   });
 
-  return { ack, resolve, snooze, reassign, comment, invalidate };
+  return { ack, unack, create, resolve, snooze, reassign, comment, invalidate };
 }

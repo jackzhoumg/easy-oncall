@@ -34,6 +34,10 @@ func (s *Server) handleIngest(w http.ResponseWriter, r *http.Request, wantType s
 
 	var payload any
 	if err := decodeJSON(r, &payload); err != nil {
+		if errors.Is(err, errBodyTooLarge) {
+			writeError(w, http.StatusRequestEntityTooLarge, "payload_too_large")
+			return
+		}
 		writeError(w, http.StatusBadRequest, "invalid_json")
 		return
 	}

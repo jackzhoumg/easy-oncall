@@ -49,6 +49,11 @@ export function IntegrationsPanel({
       <div>
         <h2 className="text-base font-semibold">接入</h2>
         <p className="mt-1 text-sm text-muted-foreground">接入配置以桌面为主。列表只显示密钥末尾 4 位。</p>
+        <p className="mt-1 text-sm text-muted-foreground">
+          Alertmanager 接入地址：<span className="font-data">POST /api/v1/integrations/{"{key}"}/alertmanager</span>
+          。通用 Webhook：<span className="font-data">POST /api/v1/integrations/{"{key}"}/webhook</span>
+          。创建接入后，一次性密钥只在下方提示里显示一次，请立刻复制到告警源。
+        </p>
       </div>
 
       {integrationsQuery.isLoading ? <p className="text-sm text-muted-foreground">正在加载接入配置</p> : null}
@@ -63,7 +68,10 @@ export function IntegrationsPanel({
         <div className="border border-signal bg-card px-4 py-3">
           <p className="text-sm font-medium">接入密钥只显示这一次</p>
           <p className="mt-1 font-data text-sm break-all">{createdKey}</p>
-          <p className="mt-1 text-sm text-muted-foreground">请立即复制到告警源。之后页面只显示末尾 4 位。</p>
+          <p className="mt-1 text-sm text-muted-foreground">
+            请立即复制到告警源。之后页面只显示末尾 4 位。Alertmanager 请 POST 到
+            <span className="font-data"> /api/v1/integrations/{createdKey}/alertmanager</span>。
+          </p>
           <Button type="button" variant="outline" className="mt-2" onClick={onDismissCreatedKey}>
             关闭密钥
           </Button>

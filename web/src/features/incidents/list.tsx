@@ -9,6 +9,8 @@ import {
   canAck,
   canResolve,
   canSnooze,
+  canUnack,
+  incidentAttentionLabels,
   statusLabel,
   type Incident,
 } from "@/features/incidents/types";
@@ -30,6 +32,7 @@ type ListActions = {
   openIncident: (id: string) => void;
   focusIncident: (id: string) => void;
   ack: (incident: Incident) => void;
+  unack: (incident: Incident) => void;
   resolve: (incident: Incident) => void;
   snooze: (incident: Incident, duration_minutes: number) => void;
   snoozeFor: string | null;
@@ -67,6 +70,7 @@ export function IncidentList({ items, onOpen, focusedId, onFocusId, hotkeys = tr
     openIncident,
     focusIncident,
     ack: (incident) => mutations.ack.mutate(incident),
+    unack: (incident) => mutations.unack.mutate(incident),
     resolve: (incident) => mutations.resolve.mutate(incident),
     snooze: (incident, duration_minutes) => mutations.snooze.mutate({ incident, duration_minutes }),
     snoozeFor,
@@ -157,6 +161,11 @@ export function IncidentList({ items, onOpen, focusedId, onFocusId, hotkeys = tr
                 </button>
                 <div className="flex flex-wrap items-center gap-2">
                   {incident.status === "Triggered" ? <UnackedBadge /> : null}
+                  {incidentAttentionLabels(incident).map((label) => (
+                    <span key={label} className="text-xs font-medium text-signal">
+                      {label}
+                    </span>
+                  ))}
                   {incident.occurrence_count && incident.occurrence_count > 1 ? (
                     <span className="font-data text-xs text-muted-foreground">重复 {incident.occurrence_count}</span>
                   ) : null}
@@ -203,6 +212,19 @@ export function IncidentList({ items, onOpen, focusedId, onFocusId, hotkeys = tr
                     }}
                   >
                     认领
+                  </Button>
+                ) : null}
+                {canUnack(incident.status) ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      actions?.focusIncident(incident.id);
+                      actions?.unack(incident);
+                    }}
+                  >
+                    取消认领
                   </Button>
                 ) : null}
                 {canSnooze(incident.status) ? (

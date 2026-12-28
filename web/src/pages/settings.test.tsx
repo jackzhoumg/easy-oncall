@@ -108,3 +108,24 @@ test("one-time integration key stays visible after switching settings sections u
   expect(screen.queryByText(fullKey)).not.toBeInTheDocument();
   expect(screen.getByText(/密钥 ••••9f3a/)).toBeInTheDocument();
 });
+
+test("shows alertmanager ingest url and one-time key guidance", async () => {
+  fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+    const url = requestUrl(input);
+    if (
+      url.includes("/api/v1/integrations") ||
+      url.includes("/api/v1/services") ||
+      url.includes("/api/v1/channels") ||
+      url.includes("/api/v1/users") ||
+      url.includes("/api/v1/silences") ||
+      url.includes("/api/v1/escalation-policies")
+    ) {
+      return listResponse([]);
+    }
+    return jsonResponse(401, { error: "unauthorized" });
+  });
+
+  renderSettings();
+  expect(await screen.findByText(/POST \/api\/v1\/integrations\/\{key\}\/alertmanager/)).toBeInTheDocument();
+  expect(screen.getByText(/一次性密钥只在下方提示里显示一次/)).toBeInTheDocument();
+});

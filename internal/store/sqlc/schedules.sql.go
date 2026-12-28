@@ -11,12 +11,34 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const countScheduleOverridesByUser = `-- name: CountScheduleOverridesByUser :one
+select count(*) from schedule_overrides where user_id = $1
+`
+
+func (q *Queries) CountScheduleOverridesByUser(ctx context.Context, userID pgtype.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countScheduleOverridesByUser, userID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countSchedules = `-- name: CountSchedules :one
 select count(*) from schedules
 `
 
 func (q *Queries) CountSchedules(ctx context.Context) (int64, error) {
 	row := q.db.QueryRow(ctx, countSchedules)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countSchedulesByParticipant = `-- name: CountSchedulesByParticipant :one
+select count(*) from schedules where $1::uuid = any(participants)
+`
+
+func (q *Queries) CountSchedulesByParticipant(ctx context.Context, dollar_1 pgtype.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countSchedulesByParticipant, dollar_1)
 	var count int64
 	err := row.Scan(&count)
 	return count, err

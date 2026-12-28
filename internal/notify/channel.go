@@ -3,6 +3,7 @@ package notify
 import (
 	"context"
 	"net/http"
+	"time"
 )
 
 var (
@@ -65,9 +66,11 @@ func StatusLabel(status string) string {
 	}
 }
 
+const DefaultHTTPTimeout = 10 * time.Second
+
 func HTTPClient(c *http.Client) *http.Client {
 	if c != nil {
 		return c
 	}
-	return http.DefaultClient
+	return &http.Client{Timeout: DefaultHTTPTimeout}
 }

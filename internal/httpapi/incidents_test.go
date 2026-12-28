@@ -619,6 +619,44 @@ func TestReassignDoesNotCancelIncidentJobs(t *testing.T) {
 	}
 }
 
+func TestManualCreateIdempotencyKeyReturnsSameIncident(t *testing.T) {
+	srv := newTestServer(t)
+	adminCookie := login(t, srv, "admin", "admin-pass")
+	svcID := createTestService(t, srv, adminCookie, "manual-idem")
+	body := map[string]any{
+		"service_id":      svcID,
+		"title":           "retry after start",
+		"severity":        "P2",
+		"idempotency_key": "create-retry-1",
+	}
+	first := doJSON(t, srv, adminCookie, "POST", "/api/v1/incidents", body)
+	if first.Code != http.StatusCreated {
+		t.Fatalf("first create got %d body %s", first.Code, first.Body.String())
+	}
+	var created incidentBody
+	if err := json.Unmarshal(first.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+	second := doJSON(t, srv, adminCookie, "POST", "/api/v1/incidents", body)
+	if second.Code != http.StatusOK && second.Code != http.StatusCreated {
+		t.Fatalf("retry create got %d body %s", second.Code, second.Body.String())
+	}
+	var retried incidentBody
+	if err := json.Unmarshal(second.Body.Bytes(), &retried); err != nil {
+		t.Fatal(err)
+	}
+	if retried.ID != created.ID {
+		t.Fatalf("retry created %s, want original %s", retried.ID, created.ID)
+	}
+	var n int
+	if err := srv.DB.QueryRow(context.Background(), `select count(*) from incidents where fingerprint = $1`, "manual-idem-create-retry-1").Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 {
+		t.Fatalf("incidents with idempotency fingerprint = %d, want 1", n)
+	}
+}
+
 func TestManualIncidentStaysOpenWithoutHumanResolve(t *testing.T) {
 	srv := newTestServer(t)
 	adminCookie := login(t, srv, "admin", "admin-pass")

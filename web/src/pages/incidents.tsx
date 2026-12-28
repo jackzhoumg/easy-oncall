@@ -1,7 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useSearchParams } from "react-router";
 import { emptyCopy, errorCopy, forbiddenCopy, StatusNotice } from "@/components/status-notice";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { IncidentDrawer } from "@/features/incidents/drawer";
 import { IncidentList } from "@/features/incidents/list";
 import {
@@ -32,6 +34,10 @@ export function IncidentsPage() {
   const [severity, setSeverity] = useState("");
   const [status, setStatus] = useState("");
   const [focusedId, setFocusedId] = useState<string | null>(null);
+  const [createTitle, setCreateTitle] = useState("");
+  const [createServiceId, setCreateServiceId] = useState("");
+  const [createSeverity, setCreateSeverity] = useState("P2");
+  const createKeyRef = useRef<string | null>(null);
   const selectedId = searchParams.get("incident");
 
   const servicesQuery = useServicesQuery();
@@ -105,6 +111,23 @@ export function IncidentsPage() {
     setSearchParams(next, { replace: true });
   }
 
+  async function onCreate(event: FormEvent) {
+    event.preventDefault();
+    const title = createTitle.trim();
+    if (!title || !createServiceId) return;
+    if (!createKeyRef.current) {
+      createKeyRef.current = crypto.randomUUID();
+    }
+    await mutations.create.mutateAsync({
+      service_id: createServiceId,
+      title,
+      severity: createSeverity,
+      idempotency_key: createKeyRef.current,
+    });
+    createKeyRef.current = null;
+    setCreateTitle("");
+  }
+
   return (
     <section className="space-y-4">
       <div className="flex flex-wrap items-end justify-between gap-3">
@@ -114,6 +137,52 @@ export function IncidentsPage() {
         </div>
         <p className="font-data text-sm text-muted-foreground">{total} 条</p>
       </div>
+
+      <form className="grid gap-3 border border-border bg-card p-4 md:grid-cols-4" onSubmit={(event) => void onCreate(event)}>
+        <div className="space-y-1">
+          <Label htmlFor="manual-incident-title">手工创建故障</Label>
+          <Input
+            id="manual-incident-title"
+            value={createTitle}
+            onChange={(event) => setCreateTitle(event.target.value)}
+            placeholder="故障标题"
+            required
+          />
+        </div>
+        <label className="space-y-1 text-sm">
+          创建服务
+          <select
+            className="h-8 w-full rounded-lg border border-input bg-background px-2 text-sm"
+            value={createServiceId}
+            onChange={(event) => setCreateServiceId(event.target.value)}
+            required
+          >
+            <option value="">选择服务</option>
+            {(servicesQuery.data?.items ?? []).map((service) => (
+              <option key={service.id} value={service.id}>
+                {service.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="space-y-1 text-sm">
+          创建级别
+          <select
+            className="h-8 w-full rounded-lg border border-input bg-background px-2 text-sm"
+            value={createSeverity}
+            onChange={(event) => setCreateSeverity(event.target.value)}
+          >
+            <option value="P1">P1</option>
+            <option value="P2">P2</option>
+            <option value="P3">P3</option>
+          </select>
+        </label>
+        <div className="flex items-end">
+          <Button type="submit" disabled={mutations.create.isPending}>
+            创建故障
+          </Button>
+        </div>
+      </form>
 
       <div className="flex flex-wrap gap-2">
         <label className="flex items-center gap-2 text-sm">

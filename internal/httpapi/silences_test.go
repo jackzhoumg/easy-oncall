@@ -231,6 +231,58 @@ func TestSilenceCreateAndUpdateEnqueueLiftSilenceJob(t *testing.T) {
 	}
 }
 
+func TestCreateSilenceSuppressesAlreadyOpenMatchingIncident(t *testing.T) {
+	srv := newTestServer(t)
+	adminCookie := login(t, srv, "admin", "admin-pass")
+	svcID := createServiceNamed(t, srv, adminCookie, "checkout")
+	key := createIntegration(t, srv, adminCookie, "webhook", svcID)
+
+	ingested := doJSON(t, srv, "", "POST", "/api/v1/integrations/"+key+"/webhook", map[string]any{
+		"title":    "HighError",
+		"severity": "P2",
+		"status":   "firing",
+		"service":  "checkout",
+		"event_id": "evt-open-silence",
+		"labels":   map[string]any{"alertname": "HighError"},
+	})
+	if ingested.Code != http.StatusOK && ingested.Code != http.StatusAccepted {
+		t.Fatalf("ingest got %d body %s", ingested.Code, ingested.Body.String())
+	}
+	ctx := context.Background()
+	var alertID string
+	if err := srv.DB.QueryRow(ctx, `select id from alerts`).Scan(&alertID); err != nil {
+		t.Fatal(err)
+	}
+	incidentID, err := alert.Process(ctx, srv.DB, alertID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var status string
+	if err := srv.DB.QueryRow(ctx, `select status from incidents where id = $1`, incidentID).Scan(&status); err != nil {
+		t.Fatal(err)
+	}
+	if status != "Triggered" {
+		t.Fatalf("status = %s, want Triggered before silence", status)
+	}
+
+	created := doJSON(t, srv, adminCookie, "POST", "/api/v1/silences", map[string]any{
+		"service_id": svcID,
+		"matchers":   map[string]string{"alertname": "HighError"},
+		"starts_at":  time.Now().UTC().Add(-time.Minute).Format(time.RFC3339),
+		"ends_at":    time.Now().UTC().Add(time.Hour).Format(time.RFC3339),
+		"comment":    "mute open",
+	})
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create silence got %d body %s", created.Code, created.Body.String())
+	}
+	if err := srv.DB.QueryRow(ctx, `select status from incidents where id = $1`, incidentID).Scan(&status); err != nil {
+		t.Fatal(err)
+	}
+	if status != "Suppressed" {
+		t.Fatalf("status = %s, want Suppressed after creating a matching silence", status)
+	}
+}
+
 func TestDeleteSilenceLiftsStillFiringSuppressedIncident(t *testing.T) {
 	srv, adminCookie, silenceID, incidentID := setupSuppressedIncident(t)
 
