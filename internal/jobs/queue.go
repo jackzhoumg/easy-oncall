@@ -51,7 +51,7 @@ func (q *Queue) ClaimDue(ctx context.Context, limit int) ([]Job, error) {
 		set locked_at = now(), attempts = attempts + 1
 		where id in (
 		  select id from jobs
-		  where locked_at is null and run_at <= now()
+		  where locked_at is null and run_at <= now() and kind <> 'notify'
 		  order by run_at
 		  for update skip locked
 		  limit $1
@@ -87,6 +87,11 @@ func (q *Queue) Fail(ctx context.Context, id, lastError string, retryAt time.Tim
 		    run_at = $3
 		where id = $1
 	`, id, lastError, retryAt.UTC())
+	return err
+}
+
+func (q *Queue) Unlock(ctx context.Context, id string) error {
+	_, err := q.db.Exec(ctx, `update jobs set locked_at = null where id = $1`, id)
 	return err
 }
 

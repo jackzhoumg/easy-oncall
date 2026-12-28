@@ -25,6 +25,8 @@ const (
 
 var defaultEngine *Engine
 
+var errLeaveNotifyJob = errors.New("leave notify job")
+
 type Engine struct {
 	db      *store.DB
 	queries *sqlc.Queries
@@ -96,13 +98,13 @@ func (e *Engine) MaybeStart(ctx context.Context, incidentID string) error {
 	if err != nil {
 		return err
 	}
-	if err := e.writeEvent(ctx, inc.ID, "escalation_started", map[string]any{"cycle": cycle}); err != nil {
-		return err
-	}
 	if err := e.notifyStep(ctx, inc, policy, steps, 1, 0, cycle, "triggered"); err != nil {
 		return err
 	}
-	return e.scheduleAfterStep(ctx, inc, policy, steps, 1, 0, cycle)
+	if err := e.scheduleAfterStep(ctx, inc, policy, steps, 1, 0, cycle); err != nil {
+		return err
+	}
+	return e.writeEvent(ctx, inc.ID, "escalation_started", map[string]any{"cycle": cycle})
 }
 
 func (e *Engine) MaybeStartOpen(ctx context.Context) error {
@@ -127,7 +129,68 @@ func (e *Engine) MaybeStartOpen(ctx context.Context) error {
 			return err
 		}
 	}
+	return e.maybeEnqueueMissingAckTimeouts(ctx)
+}
+
+func (e *Engine) maybeEnqueueMissingAckTimeouts(ctx context.Context) error {
+	rows, err := e.db.Query(ctx, `select id from incidents where status = 'Acknowledged'`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id pgtype.UUID
+		if err := rows.Scan(&id); err != nil {
+			return err
+		}
+		ids = append(ids, formatUUID(id))
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if err := e.ensureAckTimeout(ctx, id); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+func (e *Engine) ensureAckTimeout(ctx context.Context, incidentID string) error {
+	inc, _, _, err := e.loadIncidentPolicy(ctx, incidentID)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		return err
+	}
+	if inc.Status != "Acknowledged" {
+		return nil
+	}
+	cycle, err := e.currentCycle(ctx, inc.ID)
+	if err != nil {
+		return err
+	}
+	var pending int
+	if err := e.db.QueryRow(ctx, `
+		select count(*) from jobs
+		where kind in ('ack_timeout', 'ack_escalate')
+		  and payload->>'incident_id' = $1
+	`, incidentID).Scan(&pending); err != nil {
+		return err
+	}
+	if pending > 0 {
+		return nil
+	}
+	already, err := e.alreadyNotified(ctx, inc.ID, 0, 0, cycle, "ack_timeout")
+	if err != nil {
+		return err
+	}
+	if already {
+		return nil
+	}
+	return e.OnAck(ctx, incidentID)
 }
 
 func (e *Engine) OnAck(ctx context.Context, incidentID string) error {
@@ -171,7 +234,15 @@ func (e *Engine) DrainOnce(ctx context.Context, limit int) (int, error) {
 	}
 	for _, job := range claimed {
 		if err := e.HandleJob(ctx, job); err != nil {
+			if errors.Is(err, errLeaveNotifyJob) {
+				_ = e.queue.Unlock(ctx, job.ID)
+				continue
+			}
 			_ = e.queue.Fail(ctx, job.ID, err.Error(), e.now().Add(retryDelay))
+			continue
+		}
+		if job.Kind == "notify" {
+			_ = e.queue.Unlock(ctx, job.ID)
 			continue
 		}
 		if err := e.queue.Complete(ctx, job.ID); err != nil {
@@ -215,7 +286,7 @@ func (e *Engine) HandleJob(ctx context.Context, job jobs.Job) error {
 	case "ack_escalate":
 		return e.handleAckEscalate(ctx, payload)
 	case "notify":
-		return nil
+		return errLeaveNotifyJob
 	default:
 		return fmt.Errorf("unknown job kind %s", job.Kind)
 	}
@@ -230,6 +301,20 @@ func (e *Engine) handleEscalate(ctx context.Context, payload jobPayload) error {
 		return err
 	}
 	if inc.Status != "Triggered" {
+		return nil
+	}
+	cycle, err := e.currentCycle(ctx, inc.ID)
+	if err != nil {
+		return err
+	}
+	if payload.Cycle != cycle {
+		return nil
+	}
+	stale, err := e.cycleInvalidated(ctx, inc.ID)
+	if err != nil {
+		return err
+	}
+	if stale {
 		return nil
 	}
 	step := payload.Step
@@ -250,21 +335,50 @@ func (e *Engine) handleSnooze(ctx context.Context, payload jobPayload) error {
 		}
 		return err
 	}
-	if inc.Status != "Snoozed" {
+	if inc.Status != "Snoozed" && inc.Status != "Triggered" {
 		return nil
 	}
-	now := e.now()
-	if _, err := e.db.Exec(ctx, `
-		update incidents
-		set status = 'Triggered',
-		    snoozed_until = null,
-		    updated_at = $2,
-		    version = version + 1
-		where id = $1 and status = 'Snoozed'
-	`, inc.ID, now); err != nil {
+	if inc.Status == "Snoozed" {
+		now := e.now()
+		if _, err := e.db.Exec(ctx, `
+			update incidents
+			set status = 'Triggered',
+			    snoozed_until = null,
+			    updated_at = $2,
+			    version = version + 1
+			where id = $1 and status = 'Snoozed'
+		`, inc.ID, now); err != nil {
+			return err
+		}
+		if err := e.writeEvent(ctx, inc.ID, "snooze_expired", map[string]any{}); err != nil {
+			return err
+		}
+		inc, err = e.getIncident(ctx, payload.IncidentID)
+		if err != nil {
+			return err
+		}
+	} else {
+		expired, err := e.hasEvent(ctx, inc.ID, "snooze_expired")
+		if err != nil {
+			return err
+		}
+		if !expired {
+			return nil
+		}
+	}
+	_, _, steps, err := e.loadIncidentPolicy(ctx, payload.IncidentID)
+	if err != nil {
 		return err
 	}
-	if err := e.writeEvent(ctx, inc.ID, "snooze_expired", map[string]any{}); err != nil {
+	users, err := e.snoozeExpiryUsers(ctx, inc, steps)
+	if err != nil {
+		return err
+	}
+	cycle, err := e.currentCycle(ctx, inc.ID)
+	if err != nil {
+		return err
+	}
+	if err := e.notifyUsers(ctx, inc, users, 0, 0, cycle, "snooze_expired"); err != nil {
 		return err
 	}
 	return e.MaybeStart(ctx, payload.IncidentID)
@@ -475,6 +589,56 @@ func (e *Engine) getIncident(ctx context.Context, incidentID string) (sqlc.Incid
 		return sqlc.Incident{}, err
 	}
 	return e.queries.GetIncident(ctx, id)
+}
+
+func (e *Engine) snoozeExpiryUsers(ctx context.Context, inc sqlc.Incident, steps []sqlc.EscalationStep) ([]string, error) {
+	var users []string
+	if inc.AssigneeID.Valid {
+		users = append(users, formatUUID(inc.AssigneeID))
+	}
+	for _, step := range steps {
+		if step.TargetType != "schedule" {
+			continue
+		}
+		resolved, err := e.resolveTarget(ctx, step.TargetType, step.TargetID)
+		if err != nil {
+			return nil, err
+		}
+		users = append(users, resolved...)
+	}
+	return dedup(users), nil
+}
+
+func (e *Engine) cycleInvalidated(ctx context.Context, incidentID pgtype.UUID) (bool, error) {
+	var lastStart, lastInvalid pgtype.Timestamptz
+	err := e.db.QueryRow(ctx, `
+		select
+		  (select created_at from incident_events
+		    where incident_id = $1 and action = 'escalation_started'
+		    order by created_at desc, id desc limit 1),
+		  (select created_at from incident_events
+		    where incident_id = $1 and action in ('unack', 'snooze_expired')
+		    order by created_at desc, id desc limit 1)
+	`, incidentID).Scan(&lastStart, &lastInvalid)
+	if err != nil {
+		return false, err
+	}
+	if !lastInvalid.Valid {
+		return false, nil
+	}
+	if !lastStart.Valid {
+		return true, nil
+	}
+	return !lastInvalid.Time.Before(lastStart.Time), nil
+}
+
+func (e *Engine) hasEvent(ctx context.Context, incidentID pgtype.UUID, action string) (bool, error) {
+	var n int
+	err := e.db.QueryRow(ctx, `
+		select count(*) from incident_events
+		where incident_id = $1 and action = $2
+	`, incidentID, action).Scan(&n)
+	return n > 0, err
 }
 
 func (e *Engine) needsStart(ctx context.Context, incidentID pgtype.UUID) (bool, error) {
