@@ -66,6 +66,17 @@ func (q *Queries) CountOpenIncidentsByService(ctx context.Context, serviceID pgt
 	return count, err
 }
 
+const countServices = `-- name: CountServices :one
+select count(*) from services
+`
+
+func (q *Queries) CountServices(ctx context.Context) (int64, error) {
+	row := q.db.QueryRow(ctx, countServices)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countSilencesByService = `-- name: CountSilencesByService :one
 select count(*) from silences where service_id = $1
 `
@@ -80,7 +91,7 @@ func (q *Queries) CountSilencesByService(ctx context.Context, serviceID pgtype.U
 const createService = `-- name: CreateService :one
 insert into services (name, escalation_policy_id, aggregate_window_seconds, ignore_labels)
 values ($1, $2, $3, $4)
-returning id, name, escalation_policy_id, aggregate_window_seconds, ignore_labels, created_at
+returning id, name, escalation_policy_id, aggregate_window_seconds, ignore_labels, created_at, updated_at
 `
 
 type CreateServiceParams struct {
@@ -105,6 +116,7 @@ func (q *Queries) CreateService(ctx context.Context, arg CreateServiceParams) (S
 		&i.AggregateWindowSeconds,
 		&i.IgnoreLabels,
 		&i.CreatedAt,
+		&i.UpdatedAt,
 	)
 	return i, err
 }
@@ -119,7 +131,7 @@ func (q *Queries) DeleteService(ctx context.Context, id pgtype.UUID) error {
 }
 
 const getService = `-- name: GetService :one
-select id, name, escalation_policy_id, aggregate_window_seconds, ignore_labels, created_at from services where id = $1
+select id, name, escalation_policy_id, aggregate_window_seconds, ignore_labels, created_at, updated_at from services where id = $1
 `
 
 func (q *Queries) GetService(ctx context.Context, id pgtype.UUID) (Service, error) {
@@ -132,12 +144,13 @@ func (q *Queries) GetService(ctx context.Context, id pgtype.UUID) (Service, erro
 		&i.AggregateWindowSeconds,
 		&i.IgnoreLabels,
 		&i.CreatedAt,
+		&i.UpdatedAt,
 	)
 	return i, err
 }
 
 const getServiceByName = `-- name: GetServiceByName :one
-select id, name, escalation_policy_id, aggregate_window_seconds, ignore_labels, created_at from services where name = $1
+select id, name, escalation_policy_id, aggregate_window_seconds, ignore_labels, created_at, updated_at from services where name = $1
 `
 
 func (q *Queries) GetServiceByName(ctx context.Context, name string) (Service, error) {
@@ -150,16 +163,23 @@ func (q *Queries) GetServiceByName(ctx context.Context, name string) (Service, e
 		&i.AggregateWindowSeconds,
 		&i.IgnoreLabels,
 		&i.CreatedAt,
+		&i.UpdatedAt,
 	)
 	return i, err
 }
 
 const listServices = `-- name: ListServices :many
-select id, name, escalation_policy_id, aggregate_window_seconds, ignore_labels, created_at from services order by created_at
+select id, name, escalation_policy_id, aggregate_window_seconds, ignore_labels, created_at, updated_at from services order by updated_at desc, id desc
+limit $1 offset $2
 `
 
-func (q *Queries) ListServices(ctx context.Context) ([]Service, error) {
-	rows, err := q.db.Query(ctx, listServices)
+type ListServicesParams struct {
+	Limit  int32
+	Offset int32
+}
+
+func (q *Queries) ListServices(ctx context.Context, arg ListServicesParams) ([]Service, error) {
+	rows, err := q.db.Query(ctx, listServices, arg.Limit, arg.Offset)
 	if err != nil {
 		return nil, err
 	}
@@ -174,6 +194,7 @@ func (q *Queries) ListServices(ctx context.Context) ([]Service, error) {
 			&i.AggregateWindowSeconds,
 			&i.IgnoreLabels,
 			&i.CreatedAt,
+			&i.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -190,9 +211,10 @@ update services
 set name = $2,
     escalation_policy_id = $3,
     aggregate_window_seconds = $4,
-    ignore_labels = $5
+    ignore_labels = $5,
+    updated_at = now()
 where id = $1
-returning id, name, escalation_policy_id, aggregate_window_seconds, ignore_labels, created_at
+returning id, name, escalation_policy_id, aggregate_window_seconds, ignore_labels, created_at, updated_at
 `
 
 type UpdateServiceParams struct {
@@ -219,6 +241,7 @@ func (q *Queries) UpdateService(ctx context.Context, arg UpdateServiceParams) (S
 		&i.AggregateWindowSeconds,
 		&i.IgnoreLabels,
 		&i.CreatedAt,
+		&i.UpdatedAt,
 	)
 	return i, err
 }

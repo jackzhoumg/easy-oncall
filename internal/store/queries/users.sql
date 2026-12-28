@@ -5,7 +5,14 @@ select * from users where username = $1;
 select * from users where id = $1;
 
 -- name: ListUsers :many
-select * from users order by created_at;
+select * from users order by updated_at desc, id desc
+limit $1 offset $2;
+
+-- name: CountUsers :one
+select count(*) from users;
+
+-- name: CountAdmins :one
+select count(*) from users where role = 'admin';
 
 -- name: CreateUser :one
 insert into users (username, password_hash, display_name, role, wecom_userid, feishu_open_id, phone)
@@ -18,12 +25,13 @@ set display_name = $2,
     role = $3,
     wecom_userid = $4,
     feishu_open_id = $5,
-    phone = $6
+    phone = $6,
+    updated_at = now()
 where id = $1
 returning *;
 
 -- name: UpdateUserPassword :exec
-update users set password_hash = $2 where id = $1;
+update users set password_hash = $2, updated_at = now() where id = $1;
 
 -- name: DeleteUserSessions :exec
 delete from sessions where user_id = $1;

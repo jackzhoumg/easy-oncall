@@ -50,6 +50,11 @@ type teamRequest struct {
 	MemberIDs []string `json:"member_ids"`
 }
 
+type teamUpdateRequest struct {
+	Name      string    `json:"name"`
+	MemberIDs *[]string `json:"member_ids"`
+}
+
 func userDetail(u sqlc.User) userDetailResponse {
 	return userDetailResponse{
 		ID:           formatUUID(u.ID),
@@ -67,7 +72,13 @@ func validRole(role string) bool {
 }
 
 func (s *Server) handleListUsers(w http.ResponseWriter, r *http.Request) {
-	users, err := s.queries.ListUsers(r.Context())
+	page := parsePage(r)
+	total, err := s.queries.CountUsers(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error")
+		return
+	}
+	users, err := s.queries.ListUsers(r.Context(), sqlc.ListUsersParams{Limit: page.Limit, Offset: page.Offset})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error")
 		return
@@ -76,7 +87,7 @@ func (s *Server) handleListUsers(w http.ResponseWriter, r *http.Request) {
 	for _, u := range users {
 		out = append(out, userDetail(u))
 	}
-	writeJSON(w, http.StatusOK, out)
+	writeList(w, out, page, total)
 }
 
 func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
@@ -164,6 +175,17 @@ func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_user")
 		return
 	}
+	if existing.Role == "admin" && role != "admin" {
+		admins, err := s.queries.CountAdmins(r.Context())
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "internal_error")
+			return
+		}
+		if admins <= 1 {
+			writeError(w, http.StatusConflict, "conflict")
+			return
+		}
+	}
 	wecom := existing.WecomUserid
 	if req.WecomUserid != "" {
 		wecom = optionalText(req.WecomUserid)
@@ -211,12 +233,36 @@ func (s *Server) handleDeleteUser(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_id")
 		return
 	}
-	if _, err := s.queries.GetUserByID(r.Context(), id); err != nil {
+	user, err := s.queries.GetUserByID(r.Context(), id)
+	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			writeError(w, http.StatusNotFound, "not_found")
 			return
 		}
 		writeError(w, http.StatusInternalServerError, "internal_error")
+		return
+	}
+	if user.Role == "admin" {
+		admins, err := s.queries.CountAdmins(r.Context())
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "internal_error")
+			return
+		}
+		if admins <= 1 {
+			writeError(w, http.StatusConflict, "conflict")
+			return
+		}
+	}
+	refs, err := s.queries.CountEscalationStepsByTarget(r.Context(), sqlc.CountEscalationStepsByTargetParams{
+		TargetType: "user",
+		TargetID:   id,
+	})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error")
+		return
+	}
+	if refs > 0 {
+		writeError(w, http.StatusConflict, "conflict")
 		return
 	}
 	tx, err := s.db.Begin(r.Context())
@@ -287,7 +333,13 @@ func (s *Server) replaceTeamMembers(r *http.Request, q *sqlc.Queries, teamID pgt
 var errInvalidMember = errors.New("invalid member")
 
 func (s *Server) handleListTeams(w http.ResponseWriter, r *http.Request) {
-	teams, err := s.queries.ListTeams(r.Context())
+	page := parsePage(r)
+	total, err := s.queries.CountTeams(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error")
+		return
+	}
+	teams, err := s.queries.ListTeams(r.Context(), sqlc.ListTeamsParams{Limit: page.Limit, Offset: page.Offset})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error")
 		return
@@ -301,7 +353,7 @@ func (s *Server) handleListTeams(w http.ResponseWriter, r *http.Request) {
 		}
 		out = append(out, item)
 	}
-	writeJSON(w, http.StatusOK, out)
+	writeList(w, out, page, total)
 }
 
 func (s *Server) handleCreateTeam(w http.ResponseWriter, r *http.Request) {
@@ -387,7 +439,7 @@ func (s *Server) handleUpdateTeam(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal_error")
 		return
 	}
-	var req teamRequest
+	var req teamUpdateRequest
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_json")
 		return
@@ -412,13 +464,15 @@ func (s *Server) handleUpdateTeam(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal_error")
 		return
 	}
-	if err := s.replaceTeamMembers(r, q, team.ID, req.MemberIDs); err != nil {
-		if errors.Is(err, errInvalidMember) {
-			writeError(w, http.StatusBadRequest, "invalid_member")
+	if req.MemberIDs != nil {
+		if err := s.replaceTeamMembers(r, q, team.ID, *req.MemberIDs); err != nil {
+			if errors.Is(err, errInvalidMember) {
+				writeError(w, http.StatusBadRequest, "invalid_member")
+				return
+			}
+			writeError(w, http.StatusInternalServerError, "internal_error")
 			return
 		}
-		writeError(w, http.StatusInternalServerError, "internal_error")
-		return
 	}
 	if err := tx.Commit(r.Context()); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error")
@@ -444,6 +498,18 @@ func (s *Server) handleDeleteTeam(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeError(w, http.StatusInternalServerError, "internal_error")
+		return
+	}
+	refs, err := s.queries.CountEscalationStepsByTarget(r.Context(), sqlc.CountEscalationStepsByTargetParams{
+		TargetType: "team",
+		TargetID:   id,
+	})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error")
+		return
+	}
+	if refs > 0 {
+		writeError(w, http.StatusConflict, "conflict")
 		return
 	}
 	tx, err := s.db.Begin(r.Context())

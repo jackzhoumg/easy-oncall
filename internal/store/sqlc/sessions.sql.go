@@ -37,7 +37,7 @@ func (q *Queries) CreateSession(ctx context.Context, arg CreateSessionParams) (S
 }
 
 const getUserBySessionTokenHash = `-- name: GetUserBySessionTokenHash :one
-select u.id, u.username, u.password_hash, u.display_name, u.role, u.wecom_userid, u.feishu_open_id, u.phone, u.created_at
+select u.id, u.username, u.password_hash, u.display_name, u.role, u.wecom_userid, u.feishu_open_id, u.phone, u.created_at, u.updated_at
 from sessions s
 join users u on u.id = s.user_id
 where s.token_hash = $1 and s.expires_at > now()
@@ -56,6 +56,7 @@ func (q *Queries) GetUserBySessionTokenHash(ctx context.Context, tokenHash strin
 		&i.FeishuOpenID,
 		&i.Phone,
 		&i.CreatedAt,
+		&i.UpdatedAt,
 	)
 	return i, err
 }

@@ -5,10 +5,17 @@ insert into teams (name) values ($1) returning *;
 select * from teams where id = $1;
 
 -- name: ListTeams :many
-select * from teams order by created_at;
+select * from teams order by updated_at desc, id desc
+limit $1 offset $2;
+
+-- name: CountTeams :one
+select count(*) from teams;
 
 -- name: UpdateTeam :one
-update teams set name = $2 where id = $1 returning *;
+update teams set name = $2, updated_at = now() where id = $1 returning *;
+
+-- name: TouchTeam :exec
+update teams set updated_at = now() where id = $1;
 
 -- name: DeleteTeamMembers :exec
 delete from team_members where team_id = $1;

@@ -10,14 +10,19 @@ select * from escalation_policies where id = $1;
 select * from escalation_policies where name = $1;
 
 -- name: ListEscalationPolicies :many
-select * from escalation_policies order by created_at;
+select * from escalation_policies order by updated_at desc, id desc
+limit $1 offset $2;
+
+-- name: CountEscalationPolicies :one
+select count(*) from escalation_policies;
 
 -- name: UpdateEscalationPolicy :one
 update escalation_policies
 set name = $2,
     ack_timeout_seconds = $3,
     ack_escalate_seconds = $4,
-    loop_last_level = $5
+    loop_last_level = $5,
+    updated_at = now()
 where id = $1
 returning *;
 
@@ -35,5 +40,14 @@ select * from escalation_steps where policy_id = $1 order by step_order;
 -- name: DeleteEscalationSteps :exec
 delete from escalation_steps where policy_id = $1;
 
+-- name: UpdateEscalationStepTarget :exec
+update escalation_steps
+set target_type = $2,
+    target_id = $3
+where id = $1;
+
 -- name: CountServicesByPolicy :one
 select count(*) from services where escalation_policy_id = $1;
+
+-- name: CountEscalationStepsByTarget :one
+select count(*) from escalation_steps where target_type = $1 and target_id = $2;

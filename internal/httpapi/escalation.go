@@ -145,7 +145,13 @@ func policyDefaults(req escalationPolicyRequest) (ackTimeout, ackEscalate int32,
 }
 
 func (s *Server) handleListEscalationPolicies(w http.ResponseWriter, r *http.Request) {
-	policies, err := s.queries.ListEscalationPolicies(r.Context())
+	page := parsePage(r)
+	total, err := s.queries.CountEscalationPolicies(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error")
+		return
+	}
+	policies, err := s.queries.ListEscalationPolicies(r.Context(), sqlc.ListEscalationPoliciesParams{Limit: page.Limit, Offset: page.Offset})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error")
 		return
@@ -159,7 +165,7 @@ func (s *Server) handleListEscalationPolicies(w http.ResponseWriter, r *http.Req
 		}
 		out = append(out, item)
 	}
-	writeJSON(w, http.StatusOK, out)
+	writeList(w, out, page, total)
 }
 
 func (s *Server) handleCreateEscalationPolicy(w http.ResponseWriter, r *http.Request) {
@@ -331,12 +337,17 @@ func (s *Server) handleDeleteEscalationPolicy(w http.ResponseWriter, r *http.Req
 		writeError(w, http.StatusBadRequest, "invalid_id")
 		return
 	}
-	if _, err := s.queries.GetEscalationPolicy(r.Context(), id); err != nil {
+	policy, err := s.queries.GetEscalationPolicy(r.Context(), id)
+	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			writeError(w, http.StatusNotFound, "not_found")
 			return
 		}
 		writeError(w, http.StatusInternalServerError, "internal_error")
+		return
+	}
+	if policy.Name == adminOnlyPolicyName {
+		writeError(w, http.StatusConflict, "conflict")
 		return
 	}
 	n, err := s.queries.CountServicesByPolicy(r.Context(), id)
