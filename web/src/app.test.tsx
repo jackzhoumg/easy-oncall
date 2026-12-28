@@ -47,11 +47,23 @@ function requestUrl(input: RequestInfo | URL) {
   return input.url;
 }
 
+function emptyList() {
+  return jsonResponse(200, { items: [], page: 1, page_size: 20, total: 0 });
+}
+
 function mockLoggedIn(user = adminUser) {
   mockFetch((input) => {
     const url = requestUrl(input);
     if (url.includes("/api/v1/me")) {
       return jsonResponse(200, user);
+    }
+    if (
+      url.includes("/api/v1/incidents") ||
+      url.includes("/api/v1/schedules") ||
+      url.includes("/api/v1/users") ||
+      url.includes("/api/v1/services")
+    ) {
+      return emptyList();
     }
     return jsonResponse(401, { error: "unauthorized" });
   });
