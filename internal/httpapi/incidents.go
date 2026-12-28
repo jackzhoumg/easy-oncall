@@ -253,6 +253,10 @@ func (s *Server) handleCreateIncident(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal_error")
 		return
 	}
+	if err := s.escalate.MaybeStart(r.Context(), formatUUID(row.ID)); err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error")
+		return
+	}
 	writeJSON(w, http.StatusCreated, incidentDetail(row))
 }
 
@@ -393,6 +397,18 @@ func (s *Server) handleIncidentAction(w http.ResponseWriter, r *http.Request, ac
 	if err := tx.Commit(r.Context()); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error")
 		return
+	}
+	if actionType == "ack" {
+		if err := s.escalate.OnAck(r.Context(), formatUUID(updated.ID)); err != nil {
+			writeError(w, http.StatusInternalServerError, "internal_error")
+			return
+		}
+	}
+	if actionType == "unack" {
+		if err := s.escalate.MaybeStart(r.Context(), formatUUID(updated.ID)); err != nil {
+			writeError(w, http.StatusInternalServerError, "internal_error")
+			return
+		}
 	}
 	writeJSON(w, http.StatusOK, incidentDetail(updated))
 }

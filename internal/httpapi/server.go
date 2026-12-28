@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackzhoumg/easy-oncall/internal/auth"
 	"github.com/jackzhoumg/easy-oncall/internal/config"
+	"github.com/jackzhoumg/easy-oncall/internal/escalate"
 	"github.com/jackzhoumg/easy-oncall/internal/store"
 	"github.com/jackzhoumg/easy-oncall/internal/store/sqlc"
 )
@@ -25,16 +26,18 @@ const (
 )
 
 type Server struct {
-	cfg     config.Config
-	db      *store.DB
-	queries *sqlc.Queries
+	cfg      config.Config
+	db       *store.DB
+	queries  *sqlc.Queries
+	escalate *escalate.Engine
 }
 
 func New(cfg config.Config, db *store.DB) *Server {
 	return &Server{
-		cfg:     cfg,
-		db:      db,
-		queries: sqlc.New(db),
+		cfg:      cfg,
+		db:       db,
+		queries:  sqlc.New(db),
+		escalate: escalate.NewEngine(db),
 	}
 }
 

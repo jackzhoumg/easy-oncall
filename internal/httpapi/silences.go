@@ -181,6 +181,10 @@ func (s *Server) handleUpdateSilence(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal_error")
 		return
 	}
+	if err := s.escalate.MaybeStartOpen(r.Context()); err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error")
+		return
+	}
 	writeJSON(w, http.StatusOK, silenceDetail(row))
 }
 
@@ -217,6 +221,10 @@ func (s *Server) handleDeleteSilence(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := alert.LiftExpiredSuppressions(r.Context(), s.db); err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error")
+		return
+	}
+	if err := s.escalate.MaybeStartOpen(r.Context()); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error")
 		return
 	}
