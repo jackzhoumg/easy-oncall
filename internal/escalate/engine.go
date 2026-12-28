@@ -784,7 +784,17 @@ func (e *Engine) needsStart(ctx context.Context, incidentID pgtype.UUID) (bool, 
 		select
 		  (select created_at from incident_events
 		    where incident_id = $1
-		      and action in ('triggered', 'create', 'reopened', 'unsuppressed', 'storm', 'unack', 'snooze_expired')
+		      and (
+		        action in ('triggered', 'create', 'reopened', 'unsuppressed', 'unack', 'snooze_expired')
+		        or (
+		          action = 'storm'
+		          and not exists (
+		            select 1 from incident_events started
+		            where started.incident_id = $1
+		              and started.action = 'escalation_started'
+		          )
+		        )
+		      )
 		    order by created_at desc, id desc limit 1),
 		  (select created_at from incident_events
 		    where incident_id = $1 and action = 'escalation_started'

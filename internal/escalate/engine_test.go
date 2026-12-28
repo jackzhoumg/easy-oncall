@@ -1812,3 +1812,193 @@ func TestDrainOnceUnlockDoesNotOverwriteRescheduledJob(t *testing.T) {
 		t.Fatalf("run_at = %s, want rescheduled %s (unlock must not overwrite)", runAt.UTC(), rescheduleAt)
 	}
 }
+
+func (h *engineHarness) createAlert(fingerprint, alertName string) sqlc.Alert {
+	h.t.Helper()
+	alert, err := h.queries.CreateAlert(context.Background(), sqlc.CreateAlertParams{
+		IntegrationID: h.integrationID,
+		Fingerprint:   fingerprint,
+		ServiceID:     h.serviceID,
+		Title:         alertName,
+		Severity:      "P2",
+		Status:        "firing",
+		Labels:        []byte(`{"alertname":"` + alertName + `"}`),
+		Annotations:   []byte(`{}`),
+		StartsAt:      pgtype.Timestamptz{Time: h.now, Valid: true},
+		LastSeenAt:    pgtype.Timestamptz{Time: h.now, Valid: true},
+	})
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return alert
+}
+
+func (h *engineHarness) processAlert(fingerprint, alertName string) string {
+	h.t.Helper()
+	alert := h.createAlert(fingerprint, alertName)
+	if err := h.queue.Enqueue(context.Background(), "process_alert", "", map[string]any{"alert_id": formatUUID(alert.ID)}, h.now.Add(-time.Second)); err != nil {
+		h.t.Fatal(err)
+	}
+	if err := h.Drain(context.Background()); err != nil {
+		h.t.Fatal(err)
+	}
+	var incidentID string
+	if err := h.db.QueryRow(context.Background(), `
+		select incident_id::text from incident_alerts where alert_id = $1
+	`, alert.ID).Scan(&incidentID); err != nil {
+		h.t.Fatal(err)
+	}
+	return incidentID
+}
+
+func (h *engineHarness) seedRecentIncidents(n int) {
+	h.t.Helper()
+	now := pgtype.Timestamptz{Time: h.now, Valid: true}
+	for i := 0; i < n; i++ {
+		if _, err := h.queries.CreateIncident(context.Background(), sqlc.CreateIncidentParams{
+			ServiceID:       h.serviceID,
+			Fingerprint:     "fp-seed-" + h.now.Format("150405.000") + "-" + string(rune('a'+i)),
+			Title:           "seed",
+			Severity:        "P2",
+			Status:          "Resolved",
+			OccurrenceCount: 1,
+			CreatedAt:       now,
+			UpdatedAt:       now,
+		}); err != nil {
+			h.t.Fatal(err)
+		}
+	}
+}
+
+func (h *engineHarness) firstLevelNotifyCount(id string) int {
+	h.t.Helper()
+	n := 0
+	for _, detail := range h.events(id, "notified") {
+		step, _ := detail["step"].(float64)
+		if int(step) == 1 {
+			n++
+		}
+	}
+	return n
+}
+
+func TestFirstStormIncidentStartsEscalation(t *testing.T) {
+	h := newEngine(t)
+	h.seedRecentIncidents(21)
+	id := h.processAlert("fp-storm", "Alert-storm")
+	inc := h.incident(id)
+	if inc.Title != "告警风暴" {
+		t.Fatalf("title = %q, want 告警风暴", inc.Title)
+	}
+	if got := len(h.events(id, "escalation_started")); got != 1 {
+		t.Fatalf("escalation_started events = %d, want 1 for first storm incident", got)
+	}
+	if got := h.firstLevelNotifyCount(id); got != 1 {
+		t.Fatalf("first-level notify count = %d, want 1 for first storm incident", got)
+	}
+}
+
+func TestStormAttachDoesNotRestartEscalation(t *testing.T) {
+	h := newEngine(t)
+	h.seedRecentIncidents(21)
+	id := h.processAlert("fp-storm", "Alert-storm")
+	if h.incident(id).Title != "告警风暴" {
+		t.Fatalf("title = %q, want 告警风暴", h.incident(id).Title)
+	}
+	cycleBefore := len(h.events(id, "escalation_started"))
+	notifyBefore := h.firstLevelNotifyCount(id)
+	if cycleBefore != 1 {
+		t.Fatalf("cycle = %d, want 1 before storm attach", cycleBefore)
+	}
+	if notifyBefore != 1 {
+		t.Fatalf("first-level notify count = %d, want 1 before storm attach", notifyBefore)
+	}
+
+	again := h.processAlert("fp-storm-2", "Alert-storm-2")
+	if again != id {
+		t.Fatalf("storm attach incident = %s, want %s", again, id)
+	}
+	if got := len(h.events(id, "storm")); got < 2 {
+		t.Fatalf("storm events = %d, want at least 2 after attach", got)
+	}
+	if got := len(h.events(id, "escalation_started")); got != cycleBefore {
+		t.Fatalf("cycle = %d, want %d after storm attach", got, cycleBefore)
+	}
+	if got := h.firstLevelNotifyCount(id); got != notifyBefore {
+		t.Fatalf("first-level notify count = %d, want %d after storm attach", got, notifyBefore)
+	}
+}
+
+func TestStormAttachUnsuppressedStartsEscalation(t *testing.T) {
+	h := newEngine(t)
+	h.seedRecentIncidents(21)
+	now := pgtype.Timestamptz{Time: h.now, Valid: true}
+	inc, err := h.queries.CreateIncident(context.Background(), sqlc.CreateIncidentParams{
+		ServiceID:       h.serviceID,
+		Fingerprint:     "__storm__",
+		Title:           "告警风暴",
+		Severity:        "P2",
+		Status:          "Suppressed",
+		OccurrenceCount: 1,
+		CreatedAt:       now,
+		UpdatedAt:       now,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.queries.CreateIncidentEvent(context.Background(), sqlc.CreateIncidentEventParams{
+		IncidentID: inc.ID,
+		Source:     "system",
+		Action:     "storm",
+		Detail:     []byte(`{}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	id := formatUUID(inc.ID)
+	got := h.processAlert("fp-storm-unsuppress", "Alert-storm-unsuppress")
+	if got != id {
+		t.Fatalf("unsuppress attach incident = %s, want storm %s", got, id)
+	}
+	if h.incident(id).Status != "Triggered" {
+		t.Fatalf("status = %s, want Triggered after unsuppressed storm attach", h.incident(id).Status)
+	}
+	if n := len(h.events(id, "unsuppressed")); n != 1 {
+		t.Fatalf("unsuppressed events = %d, want 1", n)
+	}
+	if n := len(h.events(id, "escalation_started")); n != 1 {
+		t.Fatalf("escalation_started events = %d, want 1 after unsuppressed storm attach", n)
+	}
+	if n := h.firstLevelNotifyCount(id); n != 1 {
+		t.Fatalf("first-level notify count = %d, want 1 after unsuppressed storm attach", n)
+	}
+}
+
+func TestDedupedAndAggregatedAttachDoNotRestartEscalation(t *testing.T) {
+	h := newEngine(t)
+	id := h.processAlert("fp-dedup", "HighError")
+	cycleBefore := len(h.events(id, "escalation_started"))
+	notifyBefore := h.firstLevelNotifyCount(id)
+	if cycleBefore != 1 || notifyBefore != 1 {
+		t.Fatalf("cycle=%d notify=%d, want 1/1 before attach", cycleBefore, notifyBefore)
+	}
+
+	if again := h.processAlert("fp-dedup", "HighError"); again != id {
+		t.Fatalf("deduped incident = %s, want %s", again, id)
+	}
+	if got := len(h.events(id, "escalation_started")); got != cycleBefore {
+		t.Fatalf("cycle = %d, want %d after deduped attach", got, cycleBefore)
+	}
+	if got := h.firstLevelNotifyCount(id); got != notifyBefore {
+		t.Fatalf("first-level notify count = %d, want %d after deduped attach", got, notifyBefore)
+	}
+
+	if again := h.processAlert("fp-agg", "HighError"); again != id {
+		t.Fatalf("aggregated incident = %s, want %s", again, id)
+	}
+	if got := len(h.events(id, "escalation_started")); got != cycleBefore {
+		t.Fatalf("cycle = %d, want %d after aggregated attach", got, cycleBefore)
+	}
+	if got := h.firstLevelNotifyCount(id); got != notifyBefore {
+		t.Fatalf("first-level notify count = %d, want %d after aggregated attach", got, notifyBefore)
+	}
+}
