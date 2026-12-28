@@ -22,6 +22,17 @@ func TestWebhookRejectsBadKey(t *testing.T) {
 	}
 }
 
+func TestWebhookIngestReturns500OnDatabaseError(t *testing.T) {
+	srv := newTestServer(t)
+	srv.DB.Close()
+	res := doJSON(t, srv, "", "POST", "/api/v1/integrations/some-key/webhook", map[string]any{
+		"title": "x", "severity": "P1", "status": "firing",
+	})
+	if res.Code != http.StatusInternalServerError {
+		t.Fatalf("got %d body %s, want 500", res.Code, res.Body.String())
+	}
+}
+
 func TestMemberCannotCreateIntegration(t *testing.T) {
 	srv := newTestServer(t)
 	memberCookie := login(t, srv, "member", "member-pass")
