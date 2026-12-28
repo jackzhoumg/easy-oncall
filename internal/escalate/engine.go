@@ -373,6 +373,13 @@ func (e *Engine) handleSnooze(ctx context.Context, payload jobPayload) error {
 			return err
 		}
 	}
+	already, err := e.snoozeExpiryAlreadyNotified(ctx, inc.ID)
+	if err != nil {
+		return err
+	}
+	if already {
+		return e.MaybeStart(ctx, payload.IncidentID)
+	}
 	_, _, steps, err := e.loadIncidentPolicy(ctx, payload.IncidentID)
 	if err != nil {
 		return err
@@ -680,6 +687,27 @@ func (e *Engine) cycleInvalidated(ctx context.Context, incidentID pgtype.UUID) (
 		return true, nil
 	}
 	return !lastInvalid.Time.Before(lastStart.Time), nil
+}
+
+func (e *Engine) snoozeExpiryAlreadyNotified(ctx context.Context, incidentID pgtype.UUID) (bool, error) {
+	var lastExpired, lastNotified pgtype.Timestamptz
+	err := e.db.QueryRow(ctx, `
+		select
+		  (select created_at from incident_events
+		    where incident_id = $1 and action = 'snooze_expired'
+		    order by created_at desc, id desc limit 1),
+		  (select created_at from incident_events
+		    where incident_id = $1 and action = 'notified'
+		      and coalesce(detail->>'reason', '') = 'snooze_expired'
+		    order by created_at desc, id desc limit 1)
+	`, incidentID).Scan(&lastExpired, &lastNotified)
+	if err != nil {
+		return false, err
+	}
+	if !lastExpired.Valid || !lastNotified.Valid {
+		return false, nil
+	}
+	return !lastNotified.Time.Before(lastExpired.Time), nil
 }
 
 func (e *Engine) hasEvent(ctx context.Context, incidentID pgtype.UUID, action string) (bool, error) {

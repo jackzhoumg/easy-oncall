@@ -98,3 +98,112 @@ func TestEnqueueSameUniqueKeyDoesNotDuplicate(t *testing.T) {
 		t.Fatalf("got %d, want 1 job for the same unique_key", len(jobs))
 	}
 }
+
+func upsertJob(t *testing.T, q *Queue, kind, uniqueKey string, payload []byte, runAt time.Time) {
+	t.Helper()
+	if _, err := q.db.Exec(context.Background(), `
+		insert into jobs (kind, payload, run_at, unique_key)
+		values ($1, $2, $3, $4)
+		on conflict (unique_key) do update
+		set kind = excluded.kind,
+		    payload = excluded.payload,
+		    run_at = excluded.run_at,
+		    locked_at = null,
+		    attempts = 0,
+		    last_error = null
+	`, kind, payload, runAt.UTC(), uniqueKey); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCompleteDeletesClaimedJob(t *testing.T) {
+	q := newQueue(t)
+	ctx := context.Background()
+	if err := q.Enqueue(ctx, "escalate", "inc-1-step-1", map[string]any{"incident_id": "inc-1"}, time.Now().Add(-time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	claimed, err := q.ClaimDue(ctx, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(claimed) != 1 {
+		t.Fatalf("claimed %d, want 1", len(claimed))
+	}
+	if err := q.Complete(ctx, claimed[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := q.db.QueryRow(ctx, `select count(*) from jobs where id = $1`, claimed[0].ID).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 {
+		t.Fatalf("jobs = %d, want 0 after Complete of claimed job", n)
+	}
+}
+
+func TestCompleteDoesNotDeleteRescheduledSnoozeJob(t *testing.T) {
+	q := newQueue(t)
+	ctx := context.Background()
+	if err := q.Enqueue(ctx, "snooze", "snooze:inc-1", map[string]any{"incident_id": "inc-1"}, time.Now().Add(-time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	claimed, err := q.ClaimDue(ctx, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(claimed) != 1 {
+		t.Fatalf("claimed %d, want 1", len(claimed))
+	}
+	rescheduleAt := time.Now().Add(15 * time.Minute).UTC()
+	upsertJob(t, q, "snooze", "snooze:inc-1", []byte(`{"incident_id":"inc-1"}`), rescheduleAt)
+	if err := q.Complete(ctx, claimed[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := q.db.QueryRow(ctx, `select count(*) from jobs where unique_key = $1`, "snooze:inc-1").Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 {
+		t.Fatalf("snooze jobs = %d, want 1 after Complete of rescheduled job", n)
+	}
+	var runAt time.Time
+	var lockedAt *time.Time
+	if err := q.db.QueryRow(ctx, `
+		select run_at, locked_at from jobs where unique_key = $1
+	`, "snooze:inc-1").Scan(&runAt, &lockedAt); err != nil {
+		t.Fatal(err)
+	}
+	if lockedAt != nil {
+		t.Fatal("rescheduled snooze job should stay unlocked")
+	}
+	if runAt.UTC().Sub(rescheduleAt).Abs() > time.Second {
+		t.Fatalf("run_at = %s, want %s", runAt.UTC(), rescheduleAt)
+	}
+}
+
+func TestCompleteDoesNotDeleteRescheduledLiftSilenceJob(t *testing.T) {
+	q := newQueue(t)
+	ctx := context.Background()
+	if err := q.Enqueue(ctx, "lift_silence", "lift_silence:sil-1", map[string]any{"silence_id": "sil-1"}, time.Now().Add(-time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	claimed, err := q.ClaimDue(ctx, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(claimed) != 1 {
+		t.Fatalf("claimed %d, want 1", len(claimed))
+	}
+	rescheduleAt := time.Now().Add(2 * time.Hour).UTC()
+	upsertJob(t, q, "lift_silence", "lift_silence:sil-1", []byte(`{"silence_id":"sil-1"}`), rescheduleAt)
+	if err := q.Complete(ctx, claimed[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := q.db.QueryRow(ctx, `select count(*) from jobs where unique_key = $1`, "lift_silence:sil-1").Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 {
+		t.Fatalf("lift_silence jobs = %d, want 1 after Complete of rescheduled job", n)
+	}
+}

@@ -75,7 +75,7 @@ func (q *Queue) ClaimDue(ctx context.Context, limit int) ([]Job, error) {
 }
 
 func (q *Queue) Complete(ctx context.Context, id string) error {
-	_, err := q.db.Exec(ctx, `delete from jobs where id = $1`, id)
+	_, err := q.db.Exec(ctx, `delete from jobs where id = $1 and locked_at is not null`, id)
 	return err
 }
 
