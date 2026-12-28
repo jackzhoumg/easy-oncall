@@ -345,12 +345,103 @@ func TestResolveCancelsPendingIncidentJobs(t *testing.T) {
 	}
 
 	var n int
-	if err := srv.DB.QueryRow(context.Background(), `select count(*) from jobs where payload->>'incident_id' = $1`, inc.ID).Scan(&n); err != nil {
+	if err := srv.DB.QueryRow(context.Background(), `
+		select count(*) from jobs
+		where payload->>'incident_id' = $1
+		  and kind in ('escalate', 'snooze', 'ack_timeout', 'ack_escalate')
+	`, inc.ID).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
 	if n != 0 {
-		t.Fatalf("pending jobs = %d, want 0 after resolve", n)
+		t.Fatalf("pending escalate/snooze/ack jobs = %d, want 0 after resolve", n)
 	}
+}
+
+func TestAckUnackSnoozeResolveKeepPendingNotifyJobs(t *testing.T) {
+	srv := newTestServer(t)
+	adminCookie := login(t, srv, "admin", "admin-pass")
+
+	assertKeepsNotify := func(t *testing.T, incID, action, escalateKey string) {
+		t.Helper()
+		var notifyJobs, cancelledEscalate int
+		if err := srv.DB.QueryRow(context.Background(), `select count(*) from jobs where payload->>'incident_id' = $1 and kind = 'notify'`, incID).Scan(&notifyJobs); err != nil {
+			t.Fatal(err)
+		}
+		if notifyJobs == 0 {
+			t.Fatalf("%s deleted pending notify jobs", action)
+		}
+		if err := srv.DB.QueryRow(context.Background(), `select count(*) from jobs where unique_key = $1`, escalateKey).Scan(&cancelledEscalate); err != nil {
+			t.Fatal(err)
+		}
+		if cancelledEscalate != 0 {
+			t.Fatalf("%s left inserted escalate job %s", action, escalateKey)
+		}
+	}
+
+	insertNotifyAndEscalate := func(t *testing.T, incID, suffix string) {
+		t.Helper()
+		if _, err := srv.DB.Exec(context.Background(), `
+			insert into jobs (kind, payload, run_at, unique_key)
+			values
+			  ('notify', jsonb_build_object('incident_id', $1::text, 'user_id', 'u1'), now() + interval '1 minute', $2),
+			  ('escalate', jsonb_build_object('incident_id', $1::text), now() + interval '5 minutes', $3)
+		`, incID, "notify:"+incID+":"+suffix, "escalate:"+incID+":"+suffix); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	svcAck := createTestService(t, srv, adminCookie, "keep-notify-ack")
+	incAck := createManualIncident(t, srv, adminCookie, svcAck, "keep notify ack", "P1")
+	insertNotifyAndEscalate(t, incAck.ID, "ack")
+	acked := doJSON(t, srv, adminCookie, "POST", "/api/v1/incidents/"+incAck.ID+"/ack", map[string]any{"version": incAck.Version})
+	if acked.Code != http.StatusOK {
+		t.Fatalf("ack got %d body %s", acked.Code, acked.Body.String())
+	}
+	assertKeepsNotify(t, incAck.ID, "ack", "escalate:"+incAck.ID+":ack")
+
+	svcUnack := createTestService(t, srv, adminCookie, "keep-notify-unack")
+	incUnack := createManualIncident(t, srv, adminCookie, svcUnack, "keep notify unack", "P1")
+	ackedUnack := doJSON(t, srv, adminCookie, "POST", "/api/v1/incidents/"+incUnack.ID+"/ack", map[string]any{"version": incUnack.Version})
+	if ackedUnack.Code != http.StatusOK {
+		t.Fatalf("ack before unack got %d body %s", ackedUnack.Code, ackedUnack.Body.String())
+	}
+	if err := json.Unmarshal(ackedUnack.Body.Bytes(), &incUnack); err != nil {
+		t.Fatal(err)
+	}
+	insertNotifyAndEscalate(t, incUnack.ID, "unack")
+	unacked := doJSON(t, srv, adminCookie, "POST", "/api/v1/incidents/"+incUnack.ID+"/unack", map[string]any{"version": incUnack.Version})
+	if unacked.Code != http.StatusOK {
+		t.Fatalf("unack got %d body %s", unacked.Code, unacked.Body.String())
+	}
+	assertKeepsNotify(t, incUnack.ID, "unack", "escalate:"+incUnack.ID+":unack")
+
+	svcSnooze := createTestService(t, srv, adminCookie, "keep-notify-snooze")
+	incSnooze := createManualIncident(t, srv, adminCookie, svcSnooze, "keep notify snooze", "P1")
+	ackedSnooze := doJSON(t, srv, adminCookie, "POST", "/api/v1/incidents/"+incSnooze.ID+"/ack", map[string]any{"version": incSnooze.Version})
+	if ackedSnooze.Code != http.StatusOK {
+		t.Fatalf("ack before snooze got %d body %s", ackedSnooze.Code, ackedSnooze.Body.String())
+	}
+	if err := json.Unmarshal(ackedSnooze.Body.Bytes(), &incSnooze); err != nil {
+		t.Fatal(err)
+	}
+	insertNotifyAndEscalate(t, incSnooze.ID, "snooze")
+	snoozed := doJSON(t, srv, adminCookie, "POST", "/api/v1/incidents/"+incSnooze.ID+"/snooze", map[string]any{
+		"version":          incSnooze.Version,
+		"duration_minutes": 15,
+	})
+	if snoozed.Code != http.StatusOK {
+		t.Fatalf("snooze got %d body %s", snoozed.Code, snoozed.Body.String())
+	}
+	assertKeepsNotify(t, incSnooze.ID, "snooze", "escalate:"+incSnooze.ID+":snooze")
+
+	svcResolve := createTestService(t, srv, adminCookie, "keep-notify-resolve")
+	incResolve := createManualIncident(t, srv, adminCookie, svcResolve, "keep notify resolve", "P1")
+	insertNotifyAndEscalate(t, incResolve.ID, "resolve")
+	resolved := doJSON(t, srv, adminCookie, "POST", "/api/v1/incidents/"+incResolve.ID+"/resolve", map[string]any{"version": incResolve.Version})
+	if resolved.Code != http.StatusOK {
+		t.Fatalf("resolve got %d body %s", resolved.Code, resolved.Body.String())
+	}
+	assertKeepsNotify(t, incResolve.ID, "resolve", "escalate:"+incResolve.ID+":resolve")
 }
 
 func TestAckResolveSnoozeAreIdempotentIncludingStaleVersion(t *testing.T) {

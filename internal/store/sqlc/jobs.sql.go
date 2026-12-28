@@ -50,6 +50,7 @@ const deleteUnlockedJobsByIncidentID = `-- name: DeleteUnlockedJobsByIncidentID 
 delete from jobs
 where payload->>'incident_id' = $1::text
   and locked_at is null
+  and kind in ('escalate', 'snooze', 'ack_timeout', 'ack_escalate')
 `
 
 func (q *Queries) DeleteUnlockedJobsByIncidentID(ctx context.Context, incidentID string) error {
