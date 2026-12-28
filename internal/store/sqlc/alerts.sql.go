@@ -68,6 +68,31 @@ func (q *Queries) CreateAlert(ctx context.Context, arg CreateAlertParams) (Alert
 	return i, err
 }
 
+const getAlert = `-- name: GetAlert :one
+select id, integration_id, event_id, fingerprint, service_id, title, severity, status, labels, annotations, starts_at, last_seen_at, occurrence_count from alerts where id = $1
+`
+
+func (q *Queries) GetAlert(ctx context.Context, id pgtype.UUID) (Alert, error) {
+	row := q.db.QueryRow(ctx, getAlert, id)
+	var i Alert
+	err := row.Scan(
+		&i.ID,
+		&i.IntegrationID,
+		&i.EventID,
+		&i.Fingerprint,
+		&i.ServiceID,
+		&i.Title,
+		&i.Severity,
+		&i.Status,
+		&i.Labels,
+		&i.Annotations,
+		&i.StartsAt,
+		&i.LastSeenAt,
+		&i.OccurrenceCount,
+	)
+	return i, err
+}
+
 const getAlertByIntegrationEventID = `-- name: GetAlertByIntegrationEventID :one
 select id, integration_id, event_id, fingerprint, service_id, title, severity, status, labels, annotations, starts_at, last_seen_at, occurrence_count from alerts where integration_id = $1 and event_id = $2
 `
@@ -96,4 +121,54 @@ func (q *Queries) GetAlertByIntegrationEventID(ctx context.Context, arg GetAlert
 		&i.OccurrenceCount,
 	)
 	return i, err
+}
+
+const markFiringAlertsResolved = `-- name: MarkFiringAlertsResolved :many
+update alerts
+set status = 'resolved',
+    last_seen_at = $3
+where service_id = $1
+  and fingerprint = $2
+  and status = 'firing'
+returning id, integration_id, event_id, fingerprint, service_id, title, severity, status, labels, annotations, starts_at, last_seen_at, occurrence_count
+`
+
+type MarkFiringAlertsResolvedParams struct {
+	ServiceID   pgtype.UUID
+	Fingerprint string
+	LastSeenAt  pgtype.Timestamptz
+}
+
+func (q *Queries) MarkFiringAlertsResolved(ctx context.Context, arg MarkFiringAlertsResolvedParams) ([]Alert, error) {
+	rows, err := q.db.Query(ctx, markFiringAlertsResolved, arg.ServiceID, arg.Fingerprint, arg.LastSeenAt)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Alert
+	for rows.Next() {
+		var i Alert
+		if err := rows.Scan(
+			&i.ID,
+			&i.IntegrationID,
+			&i.EventID,
+			&i.Fingerprint,
+			&i.ServiceID,
+			&i.Title,
+			&i.Severity,
+			&i.Status,
+			&i.Labels,
+			&i.Annotations,
+			&i.StartsAt,
+			&i.LastSeenAt,
+			&i.OccurrenceCount,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
