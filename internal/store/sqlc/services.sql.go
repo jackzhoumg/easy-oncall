@@ -11,22 +11,15 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const clearServiceIntegrationDefaults = `-- name: ClearServiceIntegrationDefaults :exec
-update integrations set default_service_id = null where default_service_id = $1
+const countAlertsByService = `-- name: CountAlertsByService :one
+select count(*) from alerts where service_id = $1
 `
 
-func (q *Queries) ClearServiceIntegrationDefaults(ctx context.Context, defaultServiceID pgtype.UUID) error {
-	_, err := q.db.Exec(ctx, clearServiceIntegrationDefaults, defaultServiceID)
-	return err
-}
-
-const clearServiceSilences = `-- name: ClearServiceSilences :exec
-update silences set service_id = null where service_id = $1
-`
-
-func (q *Queries) ClearServiceSilences(ctx context.Context, serviceID pgtype.UUID) error {
-	_, err := q.db.Exec(ctx, clearServiceSilences, serviceID)
-	return err
+func (q *Queries) CountAlertsByService(ctx context.Context, serviceID pgtype.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countAlertsByService, serviceID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
 }
 
 const countEnabledIntegrationsByService = `-- name: CountEnabledIntegrationsByService :one
@@ -40,12 +33,45 @@ func (q *Queries) CountEnabledIntegrationsByService(ctx context.Context, default
 	return count, err
 }
 
+const countIncidentsByService = `-- name: CountIncidentsByService :one
+select count(*) from incidents where service_id = $1
+`
+
+func (q *Queries) CountIncidentsByService(ctx context.Context, serviceID pgtype.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countIncidentsByService, serviceID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countIntegrationsByService = `-- name: CountIntegrationsByService :one
+select count(*) from integrations where default_service_id = $1
+`
+
+func (q *Queries) CountIntegrationsByService(ctx context.Context, defaultServiceID pgtype.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countIntegrationsByService, defaultServiceID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countOpenIncidentsByService = `-- name: CountOpenIncidentsByService :one
 select count(*) from incidents where service_id = $1 and status <> 'Resolved'
 `
 
 func (q *Queries) CountOpenIncidentsByService(ctx context.Context, serviceID pgtype.UUID) (int64, error) {
 	row := q.db.QueryRow(ctx, countOpenIncidentsByService, serviceID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countSilencesByService = `-- name: CountSilencesByService :one
+select count(*) from silences where service_id = $1
+`
+
+func (q *Queries) CountSilencesByService(ctx context.Context, serviceID pgtype.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countSilencesByService, serviceID)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -81,24 +107,6 @@ func (q *Queries) CreateService(ctx context.Context, arg CreateServiceParams) (S
 		&i.CreatedAt,
 	)
 	return i, err
-}
-
-const deleteAlertsByService = `-- name: DeleteAlertsByService :exec
-delete from alerts where service_id = $1
-`
-
-func (q *Queries) DeleteAlertsByService(ctx context.Context, serviceID pgtype.UUID) error {
-	_, err := q.db.Exec(ctx, deleteAlertsByService, serviceID)
-	return err
-}
-
-const deleteIncidentsByService = `-- name: DeleteIncidentsByService :exec
-delete from incidents where service_id = $1
-`
-
-func (q *Queries) DeleteIncidentsByService(ctx context.Context, serviceID pgtype.UUID) error {
-	_, err := q.db.Exec(ctx, deleteIncidentsByService, serviceID)
-	return err
 }
 
 const deleteService = `-- name: DeleteService :exec

@@ -279,22 +279,133 @@ func TestDeleteServiceConflictWhenOpenIncidentOrEnabledIntegration(t *testing.T)
 	if _, err := srv.DB.Exec(ctx, `update incidents set status='Resolved' where service_id=$1`, svc.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := srv.DB.Exec(ctx, `
-		insert into integrations (name, type, key_hash, key_suffix, default_service_id, enabled)
-		values ('hook', 'webhook', 'hash-1', 'abcd', $1, true)`, svc.ID); err != nil {
+	conflict = doJSON(t, srv, adminCookie, "DELETE", "/api/v1/services/"+svc.ID, nil)
+	if conflict.Code != http.StatusConflict {
+		t.Fatalf("resolved incident delete got %d body %s", conflict.Code, conflict.Body.String())
+	}
+	var remaining int
+	if err := srv.DB.QueryRow(ctx, `select count(*) from incidents where service_id=$1`, svc.ID).Scan(&remaining); err != nil {
 		t.Fatal(err)
 	}
-	conflict = doJSON(t, srv, adminCookie, "DELETE", "/api/v1/services/"+svc.ID, nil)
+	if remaining != 1 {
+		t.Fatalf("resolved incident history was deleted, remaining=%d", remaining)
+	}
+
+	svc2Res := doJSON(t, srv, adminCookie, "POST", "/api/v1/services", map[string]any{
+		"name":                 "payments",
+		"escalation_policy_id": srv.AdminPolicyID,
+	})
+	if svc2Res.Code != http.StatusCreated {
+		t.Fatalf("create second service got %d body %s", svc2Res.Code, svc2Res.Body.String())
+	}
+	var svc2 struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(svc2Res.Body.Bytes(), &svc2); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := srv.DB.Exec(ctx, `
+		insert into integrations (name, type, key_hash, key_suffix, default_service_id, enabled)
+		values ('hook', 'webhook', 'hash-1', 'abcd', $1, true)`, svc2.ID); err != nil {
+		t.Fatal(err)
+	}
+	conflict = doJSON(t, srv, adminCookie, "DELETE", "/api/v1/services/"+svc2.ID, nil)
 	if conflict.Code != http.StatusConflict {
 		t.Fatalf("enabled integration delete got %d body %s", conflict.Code, conflict.Body.String())
 	}
 
-	if _, err := srv.DB.Exec(ctx, `update integrations set enabled=false where default_service_id=$1`, svc.ID); err != nil {
+	if _, err := srv.DB.Exec(ctx, `update integrations set enabled=false where default_service_id=$1`, svc2.ID); err != nil {
 		t.Fatal(err)
 	}
-	ok := doJSON(t, srv, adminCookie, "DELETE", "/api/v1/services/"+svc.ID, nil)
+	conflict = doJSON(t, srv, adminCookie, "DELETE", "/api/v1/services/"+svc2.ID, nil)
+	if conflict.Code != http.StatusConflict {
+		t.Fatalf("disabled integration still referencing service delete got %d body %s", conflict.Code, conflict.Body.String())
+	}
+
+	svc3Res := doJSON(t, srv, adminCookie, "POST", "/api/v1/services", map[string]any{
+		"name":                 "search",
+		"escalation_policy_id": srv.AdminPolicyID,
+	})
+	if svc3Res.Code != http.StatusCreated {
+		t.Fatalf("create unused service got %d body %s", svc3Res.Code, svc3Res.Body.String())
+	}
+	var svc3 struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(svc3Res.Body.Bytes(), &svc3); err != nil {
+		t.Fatal(err)
+	}
+	ok := doJSON(t, srv, adminCookie, "DELETE", "/api/v1/services/"+svc3.ID, nil)
 	if ok.Code != http.StatusNoContent && ok.Code != http.StatusOK {
-		t.Fatalf("delete after resolving blockers got %d body %s", ok.Code, ok.Body.String())
+		t.Fatalf("delete unused service got %d body %s", ok.Code, ok.Body.String())
+	}
+}
+
+func TestDeleteServiceConflictWhenAlertOrSilenceRemains(t *testing.T) {
+	srv := newTestServer(t)
+	adminCookie := login(t, srv, "admin", "admin-pass")
+	ctx := context.Background()
+
+	svcRes := doJSON(t, srv, adminCookie, "POST", "/api/v1/services", map[string]any{
+		"name":                 "checkout",
+		"escalation_policy_id": srv.AdminPolicyID,
+	})
+	if svcRes.Code != http.StatusCreated {
+		t.Fatalf("create service got %d body %s", svcRes.Code, svcRes.Body.String())
+	}
+	var svc struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(svcRes.Body.Bytes(), &svc); err != nil {
+		t.Fatal(err)
+	}
+
+	var integrationID string
+	if err := srv.DB.QueryRow(ctx, `
+		insert into integrations (name, type, key_hash, key_suffix, enabled)
+		values ('hook-alert', 'webhook', 'hash-alert', 'efgh', false)
+		returning id::text`).Scan(&integrationID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := srv.DB.Exec(ctx, `
+		insert into alerts (integration_id, fingerprint, service_id, title, severity, status, starts_at, last_seen_at)
+		values ($1, 'fp-alert', $2, 'HighError', 'P1', 'resolved', now(), now())`, integrationID, svc.ID); err != nil {
+		t.Fatal(err)
+	}
+	conflict := doJSON(t, srv, adminCookie, "DELETE", "/api/v1/services/"+svc.ID, nil)
+	if conflict.Code != http.StatusConflict {
+		t.Fatalf("alert history delete got %d body %s", conflict.Code, conflict.Body.String())
+	}
+	var alertCount int
+	if err := srv.DB.QueryRow(ctx, `select count(*) from alerts where service_id=$1`, svc.ID).Scan(&alertCount); err != nil {
+		t.Fatal(err)
+	}
+	if alertCount != 1 {
+		t.Fatalf("alert history was deleted, remaining=%d", alertCount)
+	}
+
+	svc2Res := doJSON(t, srv, adminCookie, "POST", "/api/v1/services", map[string]any{
+		"name":                 "payments",
+		"escalation_policy_id": srv.AdminPolicyID,
+	})
+	if svc2Res.Code != http.StatusCreated {
+		t.Fatalf("create second service got %d body %s", svc2Res.Code, svc2Res.Body.String())
+	}
+	var svc2 struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(svc2Res.Body.Bytes(), &svc2); err != nil {
+		t.Fatal(err)
+	}
+	adminID := lookupUserID(t, srv, "admin")
+	if _, err := srv.DB.Exec(ctx, `
+		insert into silences (service_id, starts_at, ends_at, created_by)
+		values ($1, now(), now() + interval '1 hour', $2)`, svc2.ID, adminID); err != nil {
+		t.Fatal(err)
+	}
+	conflict = doJSON(t, srv, adminCookie, "DELETE", "/api/v1/services/"+svc2.ID, nil)
+	if conflict.Code != http.StatusConflict {
+		t.Fatalf("silence still referencing service delete got %d body %s", conflict.Code, conflict.Body.String())
 	}
 }
 

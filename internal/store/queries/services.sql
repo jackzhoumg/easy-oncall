@@ -27,17 +27,17 @@ delete from services where id = $1;
 -- name: CountOpenIncidentsByService :one
 select count(*) from incidents where service_id = $1 and status <> 'Resolved';
 
+-- name: CountIncidentsByService :one
+select count(*) from incidents where service_id = $1;
+
+-- name: CountAlertsByService :one
+select count(*) from alerts where service_id = $1;
+
 -- name: CountEnabledIntegrationsByService :one
 select count(*) from integrations where default_service_id = $1 and enabled = true;
 
--- name: ClearServiceIntegrationDefaults :exec
-update integrations set default_service_id = null where default_service_id = $1;
+-- name: CountIntegrationsByService :one
+select count(*) from integrations where default_service_id = $1;
 
--- name: ClearServiceSilences :exec
-update silences set service_id = null where service_id = $1;
-
--- name: DeleteIncidentsByService :exec
-delete from incidents where service_id = $1;
-
--- name: DeleteAlertsByService :exec
-delete from alerts where service_id = $1;
+-- name: CountSilencesByService :one
+select count(*) from silences where service_id = $1;
