@@ -2,7 +2,9 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { Navigate, Route, Routes, useNavigate } from "react-router";
 import { AppShell } from "@/components/app-shell";
+import { errorCopy } from "@/components/status-notice";
 import { ThemeProvider } from "@/components/theme-provider";
+import { Button } from "@/components/ui/button";
 import { DeskPage } from "@/pages/desk";
 import { IncidentsPage } from "@/pages/incidents";
 import { LoginPage } from "@/pages/login";
@@ -45,34 +47,61 @@ function SessionProbeStatus() {
   );
 }
 
+function SessionProbeError({ onRetry }: { onRetry: () => void }) {
+  return (
+    <div className="flex min-h-svh flex-col items-start justify-center gap-4 bg-background px-6 py-10">
+      <p className="text-sm text-foreground">{errorCopy.session}</p>
+      <Button type="button" onClick={onRetry}>
+        重试
+      </Button>
+    </div>
+  );
+}
+
 function AppRoutes() {
   const navigate = useNavigate();
   const [ready, setReady] = useState(false);
   const [authenticated, setAuthenticated] = useState(false);
+  const [probeFailed, setProbeFailed] = useState(false);
+  const [probeAttempt, setProbeAttempt] = useState(0);
   const [user, setUser] = useState<SessionUser | null>(null);
 
   useEffect(() => {
     let cancelled = false;
-    probeSession().then((nextUser) => {
-      if (cancelled) return;
-      if (nextUser) {
-        storeUser(nextUser);
-        setAuthenticated(true);
-        setUser(nextUser);
-      } else {
-        clearStoredUser();
+    setReady(false);
+    setProbeFailed(false);
+    probeSession()
+      .then((nextUser) => {
+        if (cancelled) return;
+        if (nextUser) {
+          storeUser(nextUser);
+          setAuthenticated(true);
+          setUser(nextUser);
+        } else {
+          clearStoredUser();
+          setAuthenticated(false);
+          setUser(null);
+        }
+        setReady(true);
+      })
+      .catch(() => {
+        if (cancelled) return;
         setAuthenticated(false);
         setUser(null);
-      }
-      setReady(true);
-    });
+        setProbeFailed(true);
+        setReady(true);
+      });
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [probeAttempt]);
 
   if (!ready) {
     return <SessionProbeStatus />;
+  }
+
+  if (probeFailed) {
+    return <SessionProbeError onRetry={() => setProbeAttempt((attempt) => attempt + 1)} />;
   }
 
   if (!authenticated) {

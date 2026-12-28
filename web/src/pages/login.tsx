@@ -2,7 +2,8 @@ import { useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { loginRequest, storeUser, type SessionUser } from "@/lib/session";
+import { errorCopy } from "@/components/status-notice";
+import { loginRequest, RequestError, storeUser, type SessionUser } from "@/lib/session";
 
 type LoginPageProps = {
   onLoggedIn: (user: SessionUser) => void;
@@ -22,8 +23,12 @@ export function LoginPage({ onLoggedIn }: LoginPageProps) {
       const user = await loginRequest(username, password);
       storeUser(user);
       onLoggedIn(user);
-    } catch {
-      setError("用户名或密码不对。请核对后再登录，或请管理员重置密码。");
+    } catch (error) {
+      if (error instanceof RequestError && error.kind === "invalid_credentials") {
+        setError("用户名或密码不对。请核对后再登录，或请管理员重置密码。");
+      } else {
+        setError(errorCopy.login);
+      }
     } finally {
       setPending(false);
     }

@@ -4,6 +4,9 @@ import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, vi } from "vitest";
 import { App } from "./app";
 
+const loginLoadFailure = "登录失败。检查 API 是否可用后重试。";
+const sessionLoadFailure = "登录状态确认失败。检查 API 是否可用后重试。";
+
 const adminUser = {
   id: "user-admin",
   username: "admin",
@@ -28,7 +31,13 @@ function jsonResponse(status: number, body: unknown) {
 function mockFetch(handler: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response> | Response) {
   vi.stubGlobal(
     "fetch",
-    vi.fn((input: RequestInfo | URL, init?: RequestInit) => Promise.resolve(handler(input, init))),
+    vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      try {
+        return Promise.resolve(handler(input, init));
+      } catch (error) {
+        return Promise.reject(error);
+      }
+    }),
   );
 }
 
@@ -152,6 +161,120 @@ test("shows invalid credentials next step", async () => {
   await user.click(screen.getByRole("button", { name: "登录" }));
 
   expect(await screen.findByText("用户名或密码不对。请核对后再登录，或请管理员重置密码。")).toBeInTheDocument();
+  expect(screen.queryByText(loginLoadFailure)).not.toBeInTheDocument();
+});
+
+test("login network failure shows a load-failure next step", async () => {
+  const user = userEvent.setup();
+  mockFetch((input, init) => {
+    const url = requestUrl(input);
+    if (url.includes("/api/v1/login") && init?.method === "POST") {
+      throw new TypeError("Failed to fetch");
+    }
+    return jsonResponse(401, { error: "unauthorized" });
+  });
+
+  render(
+    <MemoryRouter initialEntries={["/login"]}>
+      <App />
+    </MemoryRouter>,
+  );
+
+  await screen.findByRole("heading", { name: "登录 Easy Oncall" });
+  await user.type(screen.getByLabelText("用户名"), "admin");
+  await user.type(screen.getByLabelText("密码"), "admin-pass");
+  await user.click(screen.getByRole("button", { name: "登录" }));
+
+  expect(await screen.findByText(loginLoadFailure)).toBeInTheDocument();
+  expect(screen.queryByText("用户名或密码不对。请核对后再登录，或请管理员重置密码。")).not.toBeInTheDocument();
+});
+
+test("login 5xx shows a load-failure next step", async () => {
+  const user = userEvent.setup();
+  mockFetch((input, init) => {
+    const url = requestUrl(input);
+    if (url.includes("/api/v1/login") && init?.method === "POST") {
+      return jsonResponse(500, { error: "internal_error" });
+    }
+    return jsonResponse(401, { error: "unauthorized" });
+  });
+
+  render(
+    <MemoryRouter initialEntries={["/login"]}>
+      <App />
+    </MemoryRouter>,
+  );
+
+  await screen.findByRole("heading", { name: "登录 Easy Oncall" });
+  await user.type(screen.getByLabelText("用户名"), "admin");
+  await user.type(screen.getByLabelText("密码"), "admin-pass");
+  await user.click(screen.getByRole("button", { name: "登录" }));
+
+  expect(await screen.findByText(loginLoadFailure)).toBeInTheDocument();
+  expect(screen.queryByText("用户名或密码不对。请核对后再登录，或请管理员重置密码。")).not.toBeInTheDocument();
+});
+
+test("session probe network failure shows retry instead of login", async () => {
+  mockFetch(() => {
+    throw new TypeError("Failed to fetch");
+  });
+
+  render(
+    <MemoryRouter initialEntries={["/"]}>
+      <App />
+    </MemoryRouter>,
+  );
+
+  expect(await screen.findByText(sessionLoadFailure)).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "重试" })).toBeInTheDocument();
+  expect(screen.queryByRole("heading", { name: "登录 Easy Oncall" })).not.toBeInTheDocument();
+});
+
+test("session probe 5xx shows retry instead of login", async () => {
+  mockFetch((input) => {
+    const url = requestUrl(input);
+    if (url.includes("/api/v1/me")) {
+      return jsonResponse(500, { error: "internal_error" });
+    }
+    return jsonResponse(401, { error: "unauthorized" });
+  });
+
+  render(
+    <MemoryRouter initialEntries={["/"]}>
+      <App />
+    </MemoryRouter>,
+  );
+
+  expect(await screen.findByText(sessionLoadFailure)).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "重试" })).toBeInTheDocument();
+  expect(screen.queryByRole("heading", { name: "登录 Easy Oncall" })).not.toBeInTheDocument();
+});
+
+test("session probe retry restores an authenticated session", async () => {
+  const user = userEvent.setup();
+  let meCalls = 0;
+  mockFetch((input) => {
+    const url = requestUrl(input);
+    if (url.includes("/api/v1/me")) {
+      meCalls += 1;
+      if (meCalls === 1) {
+        return jsonResponse(500, { error: "internal_error" });
+      }
+      return jsonResponse(200, adminUser);
+    }
+    return jsonResponse(401, { error: "unauthorized" });
+  });
+
+  render(
+    <MemoryRouter initialEntries={["/"]}>
+      <App />
+    </MemoryRouter>,
+  );
+
+  expect(await screen.findByText(sessionLoadFailure)).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "重试" }));
+  expect(await screen.findByRole("heading", { name: "值班台" })).toBeInTheDocument();
+  expect(screen.queryByRole("heading", { name: "登录 Easy Oncall" })).not.toBeInTheDocument();
 });
 
 test("opens command palette with Meta+K", async () => {
