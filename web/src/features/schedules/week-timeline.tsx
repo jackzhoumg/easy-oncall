@@ -5,6 +5,7 @@ export type TimelineSlot = {
   start: string;
   end: string;
   override?: boolean;
+  ended?: boolean;
 };
 
 type WeekTimelineProps = {
@@ -26,11 +27,14 @@ function slotOverlapsDay(slot: TimelineSlot, day: string) {
 }
 
 export function WeekTimeline({ days, slots, onSelect }: WeekTimelineProps) {
+  const compact = days.length === 1;
   return (
-    <div className="overflow-x-auto">
+    <div className={compact ? undefined : "overflow-x-auto"}>
       <div
-        className="grid min-w-[56rem] gap-2"
-        style={{ gridTemplateColumns: `repeat(${Math.max(days.length, 1)}, minmax(7.5rem, 1fr))` }}
+        className={compact ? "grid gap-2" : "grid min-w-[56rem] gap-2"}
+        style={{
+          gridTemplateColumns: `repeat(${Math.max(days.length, 1)}, minmax(${compact ? "0" : "7.5rem"}, 1fr))`,
+        }}
       >
         {days.map((day) => {
           const daySlots = slots.filter((slot) => slotOverlapsDay(slot, day));
@@ -51,10 +55,11 @@ export function WeekTimeline({ days, slots, onSelect }: WeekTimelineProps) {
                       {slot.override ? <span className="mt-1 block text-xs text-signal">临时覆盖</span> : null}
                     </>
                   );
-                  if (!onSelect) {
+                  if (!onSelect || slot.ended) {
                     return (
                       <div key={`${slot.start}-${slot.end}-${slot.user}`} className="border-b border-border px-2 py-2 last:border-b-0">
                         {content}
+                        {slot.ended ? <span className="mt-1 block text-xs text-muted-foreground">已结束，只读</span> : null}
                       </div>
                     );
                   }

@@ -147,3 +147,29 @@ export function usePolicyMutations() {
 
   return { createPolicy, updatePolicy, deletePolicy };
 }
+
+export function useTeamMutations() {
+  const queryClient = useQueryClient();
+
+  async function invalidate() {
+    await queryClient.invalidateQueries({ queryKey: ["teams"] });
+  }
+
+  const createTeam = useMutation({
+    mutationFn: (body: unknown) => apiJson<TeamItem>("/api/v1/teams", { method: "POST", body: JSON.stringify(body) }),
+    onSuccess: invalidate,
+  });
+
+  const updateTeam = useMutation({
+    mutationFn: ({ id, body }: { id: string; body: unknown }) =>
+      apiJson<TeamItem>(`/api/v1/teams/${id}`, { method: "PUT", body: JSON.stringify(body) }),
+    onSuccess: invalidate,
+  });
+
+  const deleteTeam = useMutation({
+    mutationFn: (id: string) => apiJson<void>(`/api/v1/teams/${id}`, { method: "DELETE" }),
+    onSuccess: invalidate,
+  });
+
+  return { createTeam, updateTeam, deleteTeam };
+}
