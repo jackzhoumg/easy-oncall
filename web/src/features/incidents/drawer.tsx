@@ -181,29 +181,38 @@ export function IncidentDrawer({ incidentId, onClose }: IncidentDrawerProps) {
               </div>
               <div className="space-y-2">
                 <Label htmlFor="reassign-user">转交</Label>
-                <div className="flex flex-wrap gap-2">
-                  <select
-                    id="reassign-user"
-                    className="h-8 min-w-40 rounded-lg border border-input bg-background px-2 text-sm"
-                    value={assigneeId}
-                    onChange={(event) => setAssigneeId(event.target.value)}
-                  >
-                    <option value="">选择处理人</option>
-                    {(usersQuery.data?.items ?? []).map((user) => (
-                      <option key={user.id} value={user.id}>
-                        {user.display_name}
-                      </option>
-                    ))}
-                  </select>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    disabled={!assigneeId}
-                    onClick={() => mutations.reassign.mutate({ incident, assignee_id: assigneeId })}
-                  >
-                    转交
-                  </Button>
-                </div>
+                {usersQuery.isError ? (
+                  <div className="space-y-2">
+                    <StatusNotice title="用户列表加载失败" nextStep={errorCopy.users} />
+                    <Button type="button" variant="outline" onClick={() => void usersQuery.refetch()}>
+                      重试
+                    </Button>
+                  </div>
+                ) : (
+                  <div className="flex flex-wrap gap-2">
+                    <select
+                      id="reassign-user"
+                      className="h-8 min-w-40 rounded-lg border border-input bg-background px-2 text-sm"
+                      value={assigneeId}
+                      onChange={(event) => setAssigneeId(event.target.value)}
+                    >
+                      <option value="">选择处理人</option>
+                      {(usersQuery.data?.items ?? []).map((user) => (
+                        <option key={user.id} value={user.id}>
+                          {user.display_name}
+                        </option>
+                      ))}
+                    </select>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      disabled={!assigneeId}
+                      onClick={() => mutations.reassign.mutate({ incident, assignee_id: assigneeId })}
+                    >
+                      转交
+                    </Button>
+                  </div>
+                )}
               </div>
               <section className="space-y-2">
                 <h3 className="text-sm font-medium">时间线</h3>

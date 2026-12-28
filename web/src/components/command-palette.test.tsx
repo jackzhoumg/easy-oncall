@@ -155,3 +155,69 @@ test("finds an open incident beyond a 100-row unfiltered window", async () => {
   await userEvent.type(screen.getByPlaceholderText("搜索故障或跳转页面"), "HiddenUnacked");
   expect(await screen.findByText("HiddenUnacked")).toBeInTheDocument();
 });
+
+test("shows search in progress before open incidents finish loading", async () => {
+  let releaseIncidents: () => void = () => {};
+  const incidentsGate = new Promise<void>((resolve) => {
+    releaseIncidents = resolve;
+  });
+  fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+    const url = requestUrl(input);
+    if (!url.includes("/api/v1/incidents")) return jsonResponse(404, { error: "not_found" });
+    await incidentsGate;
+    const parsed = new URL(url, "http://localhost");
+    const status = parsed.searchParams.get("status");
+    if (status && status !== "Triggered") {
+      return jsonResponse(200, { items: [], page: 1, page_size: 100, total: 0 });
+    }
+    return jsonResponse(200, {
+      items: [
+        {
+          id: "inc-9",
+          title: "DiskFull",
+          alert_name: "VolumeUsage",
+          status: "Triggered",
+          severity: "P1",
+        },
+      ],
+      page: 1,
+      page_size: 100,
+      total: 1,
+    });
+  });
+
+  renderPalette();
+  await openPalette();
+  await userEvent.type(screen.getByPlaceholderText("搜索故障或跳转页面"), "DiskFull");
+  expect(await screen.findByText("正在搜索故障")).toBeInTheDocument();
+  expect(screen.queryByText("没有匹配结果。换个关键词，或从左侧入口进入对应页面。")).not.toBeInTheDocument();
+
+  releaseIncidents();
+  expect(await screen.findByText("DiskFull")).toBeInTheDocument();
+  expect(screen.queryByText("正在搜索故障")).not.toBeInTheDocument();
+});
+
+test("shows empty-result copy only after a successful search with no matches", async () => {
+  let releaseIncidents: () => void = () => {};
+  const incidentsGate = new Promise<void>((resolve) => {
+    releaseIncidents = resolve;
+  });
+  fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+    const url = requestUrl(input);
+    if (!url.includes("/api/v1/incidents")) return jsonResponse(404, { error: "not_found" });
+    await incidentsGate;
+    return jsonResponse(200, { items: [], page: 1, page_size: 100, total: 0 });
+  });
+
+  renderPalette();
+  await openPalette();
+  await userEvent.type(screen.getByPlaceholderText("搜索故障或跳转页面"), "NoSuchIncident");
+  expect(await screen.findByText("正在搜索故障")).toBeInTheDocument();
+  expect(screen.queryByText("没有匹配结果。换个关键词，或从左侧入口进入对应页面。")).not.toBeInTheDocument();
+
+  releaseIncidents();
+  expect(await screen.findByText("没有匹配结果。换个关键词，或从左侧入口进入对应页面。")).toBeInTheDocument();
+  expect(screen.queryByText("正在搜索故障")).not.toBeInTheDocument();
+});
+
+
