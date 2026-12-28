@@ -52,6 +52,54 @@ func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) (User, e
 	return i, err
 }
 
+const deleteUser = `-- name: DeleteUser :exec
+delete from users where id = $1
+`
+
+func (q *Queries) DeleteUser(ctx context.Context, id pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, deleteUser, id)
+	return err
+}
+
+const deleteUserSessions = `-- name: DeleteUserSessions :exec
+delete from sessions where user_id = $1
+`
+
+func (q *Queries) DeleteUserSessions(ctx context.Context, userID pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, deleteUserSessions, userID)
+	return err
+}
+
+const deleteUserTeamMemberships = `-- name: DeleteUserTeamMemberships :exec
+delete from team_members where user_id = $1
+`
+
+func (q *Queries) DeleteUserTeamMemberships(ctx context.Context, userID pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, deleteUserTeamMemberships, userID)
+	return err
+}
+
+const getUserByID = `-- name: GetUserByID :one
+select id, username, password_hash, display_name, role, wecom_userid, feishu_open_id, phone, created_at from users where id = $1
+`
+
+func (q *Queries) GetUserByID(ctx context.Context, id pgtype.UUID) (User, error) {
+	row := q.db.QueryRow(ctx, getUserByID, id)
+	var i User
+	err := row.Scan(
+		&i.ID,
+		&i.Username,
+		&i.PasswordHash,
+		&i.DisplayName,
+		&i.Role,
+		&i.WecomUserid,
+		&i.FeishuOpenID,
+		&i.Phone,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
 const getUserByUsername = `-- name: GetUserByUsername :one
 select id, username, password_hash, display_name, role, wecom_userid, feishu_open_id, phone, created_at from users where username = $1
 `
@@ -71,4 +119,96 @@ func (q *Queries) GetUserByUsername(ctx context.Context, username string) (User,
 		&i.CreatedAt,
 	)
 	return i, err
+}
+
+const listUsers = `-- name: ListUsers :many
+select id, username, password_hash, display_name, role, wecom_userid, feishu_open_id, phone, created_at from users order by created_at
+`
+
+func (q *Queries) ListUsers(ctx context.Context) ([]User, error) {
+	rows, err := q.db.Query(ctx, listUsers)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []User
+	for rows.Next() {
+		var i User
+		if err := rows.Scan(
+			&i.ID,
+			&i.Username,
+			&i.PasswordHash,
+			&i.DisplayName,
+			&i.Role,
+			&i.WecomUserid,
+			&i.FeishuOpenID,
+			&i.Phone,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const updateUser = `-- name: UpdateUser :one
+update users
+set display_name = $2,
+    role = $3,
+    wecom_userid = $4,
+    feishu_open_id = $5,
+    phone = $6
+where id = $1
+returning id, username, password_hash, display_name, role, wecom_userid, feishu_open_id, phone, created_at
+`
+
+type UpdateUserParams struct {
+	ID           pgtype.UUID
+	DisplayName  string
+	Role         string
+	WecomUserid  pgtype.Text
+	FeishuOpenID pgtype.Text
+	Phone        pgtype.Text
+}
+
+func (q *Queries) UpdateUser(ctx context.Context, arg UpdateUserParams) (User, error) {
+	row := q.db.QueryRow(ctx, updateUser,
+		arg.ID,
+		arg.DisplayName,
+		arg.Role,
+		arg.WecomUserid,
+		arg.FeishuOpenID,
+		arg.Phone,
+	)
+	var i User
+	err := row.Scan(
+		&i.ID,
+		&i.Username,
+		&i.PasswordHash,
+		&i.DisplayName,
+		&i.Role,
+		&i.WecomUserid,
+		&i.FeishuOpenID,
+		&i.Phone,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const updateUserPassword = `-- name: UpdateUserPassword :exec
+update users set password_hash = $2 where id = $1
+`
+
+type UpdateUserPasswordParams struct {
+	ID           pgtype.UUID
+	PasswordHash string
+}
+
+func (q *Queries) UpdateUserPassword(ctx context.Context, arg UpdateUserPasswordParams) error {
+	_, err := q.db.Exec(ctx, updateUserPassword, arg.ID, arg.PasswordHash)
+	return err
 }

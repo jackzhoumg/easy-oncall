@@ -20,9 +20,10 @@ import (
 const testDSNEnv = "EASYONCALL_DATABASE_URL"
 
 type testServer struct {
-	Handler    http.Handler
-	DB         *store.DB
-	CookieName string
+	Handler       http.Handler
+	DB            *store.DB
+	CookieName    string
+	AdminPolicyID string
 }
 
 type jsonResult struct {
@@ -47,7 +48,13 @@ func newTestServer(t *testing.T) *testServer {
 	t.Cleanup(db.Close)
 
 	ctx := context.Background()
-	if _, err := db.Exec(ctx, `truncate table sessions, users restart identity cascade`); err != nil {
+	if _, err := db.Exec(ctx, `
+		truncate table
+			notification_deliveries, jobs, silences, incident_events, incident_alerts,
+			incidents, alerts, schedule_overrides, schedules, notification_channels,
+			integrations, services, escalation_steps, escalation_policies,
+			team_members, teams, sessions, users
+		restart identity cascade`); err != nil {
 		t.Fatal(err)
 	}
 
@@ -68,6 +75,22 @@ func newTestServer(t *testing.T) *testServer {
 		t.Fatal(err)
 	}
 
+	memberHash, err := auth.HashPassword("member-pass")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.CreateUser(ctx, sqlc.CreateUserParams{
+		Username:     "member",
+		PasswordHash: memberHash,
+		DisplayName:  "Member",
+		Role:         "member",
+		WecomUserid:  pgtype.Text{},
+		FeishuOpenID: pgtype.Text{},
+		Phone:        pgtype.Text{},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
 	cfg := config.Config{
 		HTTPAddr:          ":0",
 		DatabaseURL:       dsn,
@@ -75,7 +98,20 @@ func newTestServer(t *testing.T) *testServer {
 		SessionCookieName: "easy_oncall_session",
 	}
 	srv := New(cfg, db)
-	return &testServer{Handler: srv.Handler(), DB: db, CookieName: cfg.SessionCookieName}
+	if err := srv.BootstrapDefaults(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	var policyID pgtype.UUID
+	if err := db.QueryRow(ctx, `select escalation_policy_id from services where name = 'unrouted'`).Scan(&policyID); err != nil {
+		t.Fatal(err)
+	}
+	return &testServer{
+		Handler:       srv.Handler(),
+		DB:            db,
+		CookieName:    cfg.SessionCookieName,
+		AdminPolicyID: formatUUID(policyID),
+	}
 }
 
 func doJSON(t *testing.T, srv *testServer, cookie, method, path string, body any) jsonResult {
@@ -257,7 +293,13 @@ func TestBootstrapAdminCreatesAdminWhenMissing(t *testing.T) {
 	t.Cleanup(db.Close)
 
 	ctx := context.Background()
-	if _, err := db.Exec(ctx, `truncate table sessions, users restart identity cascade`); err != nil {
+	if _, err := db.Exec(ctx, `
+		truncate table
+			notification_deliveries, jobs, silences, incident_events, incident_alerts,
+			incidents, alerts, schedule_overrides, schedules, notification_channels,
+			integrations, services, escalation_steps, escalation_policies,
+			team_members, teams, sessions, users
+		restart identity cascade`); err != nil {
 		t.Fatal(err)
 	}
 

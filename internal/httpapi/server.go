@@ -9,6 +9,7 @@ import (
 	"os"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackzhoumg/easy-oncall/internal/auth"
 	"github.com/jackzhoumg/easy-oncall/internal/config"
@@ -16,7 +17,11 @@ import (
 	"github.com/jackzhoumg/easy-oncall/internal/store/sqlc"
 )
 
-const sessionTTLHours = 12
+const (
+	sessionTTLHours     = 12
+	adminOnlyPolicyName = "admin-only"
+	unroutedServiceName = "unrouted"
+)
 
 type Server struct {
 	cfg     config.Config
@@ -35,6 +40,31 @@ func New(cfg config.Config, db *store.DB) *Server {
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/v1/login", s.handleLogin)
+
+	mux.Handle("GET /api/v1/users", s.requireAuth(http.HandlerFunc(s.handleListUsers)))
+	mux.Handle("POST /api/v1/users", s.requireAdmin(http.HandlerFunc(s.handleCreateUser)))
+	mux.Handle("GET /api/v1/users/{id}", s.requireAuth(http.HandlerFunc(s.handleGetUser)))
+	mux.Handle("PUT /api/v1/users/{id}", s.requireAdmin(http.HandlerFunc(s.handleUpdateUser)))
+	mux.Handle("DELETE /api/v1/users/{id}", s.requireAdmin(http.HandlerFunc(s.handleDeleteUser)))
+
+	mux.Handle("GET /api/v1/teams", s.requireAuth(http.HandlerFunc(s.handleListTeams)))
+	mux.Handle("POST /api/v1/teams", s.requireAdmin(http.HandlerFunc(s.handleCreateTeam)))
+	mux.Handle("GET /api/v1/teams/{id}", s.requireAuth(http.HandlerFunc(s.handleGetTeam)))
+	mux.Handle("PUT /api/v1/teams/{id}", s.requireAdmin(http.HandlerFunc(s.handleUpdateTeam)))
+	mux.Handle("DELETE /api/v1/teams/{id}", s.requireAdmin(http.HandlerFunc(s.handleDeleteTeam)))
+
+	mux.Handle("GET /api/v1/services", s.requireAuth(http.HandlerFunc(s.handleListServices)))
+	mux.Handle("POST /api/v1/services", s.requireAdmin(http.HandlerFunc(s.handleCreateService)))
+	mux.Handle("GET /api/v1/services/{id}", s.requireAuth(http.HandlerFunc(s.handleGetService)))
+	mux.Handle("PUT /api/v1/services/{id}", s.requireAdmin(http.HandlerFunc(s.handleUpdateService)))
+	mux.Handle("DELETE /api/v1/services/{id}", s.requireAdmin(http.HandlerFunc(s.handleDeleteService)))
+
+	mux.Handle("GET /api/v1/escalation-policies", s.requireAuth(http.HandlerFunc(s.handleListEscalationPolicies)))
+	mux.Handle("POST /api/v1/escalation-policies", s.requireAdmin(http.HandlerFunc(s.handleCreateEscalationPolicy)))
+	mux.Handle("GET /api/v1/escalation-policies/{id}", s.requireAuth(http.HandlerFunc(s.handleGetEscalationPolicy)))
+	mux.Handle("PUT /api/v1/escalation-policies/{id}", s.requireAdmin(http.HandlerFunc(s.handleUpdateEscalationPolicy)))
+	mux.Handle("DELETE /api/v1/escalation-policies/{id}", s.requireAdmin(http.HandlerFunc(s.handleDeleteEscalationPolicy)))
+
 	return s.withSession(mux)
 }
 
@@ -66,10 +96,72 @@ func (s *Server) BootstrapAdmin(ctx context.Context) error {
 	return err
 }
 
+func (s *Server) BootstrapDefaults(ctx context.Context) error {
+	admin, err := s.queries.GetUserByUsername(ctx, "admin")
+	if err != nil {
+		return fmt.Errorf("bootstrap defaults requires admin user: %w", err)
+	}
+
+	policy, err := s.queries.GetEscalationPolicyByName(ctx, adminOnlyPolicyName)
+	if err != nil {
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		policy, err = s.queries.CreateEscalationPolicy(ctx, sqlc.CreateEscalationPolicyParams{
+			Name:               adminOnlyPolicyName,
+			AckTimeoutSeconds:  1800,
+			AckEscalateSeconds: 900,
+			LoopLastLevel:      true,
+		})
+		if err != nil {
+			return err
+		}
+	}
+
+	steps, err := s.queries.ListEscalationSteps(ctx, policy.ID)
+	if err != nil {
+		return err
+	}
+	if len(steps) == 0 {
+		if _, err := s.queries.CreateEscalationStep(ctx, sqlc.CreateEscalationStepParams{
+			PolicyID:    policy.ID,
+			StepOrder:   1,
+			WaitSeconds: 300,
+			TargetType:  "user",
+			TargetID:    admin.ID,
+		}); err != nil {
+			return err
+		}
+	}
+
+	_, err = s.queries.GetServiceByName(ctx, unroutedServiceName)
+	if err == nil {
+		return nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	_, err = s.queries.CreateService(ctx, sqlc.CreateServiceParams{
+		Name:                   unroutedServiceName,
+		EscalationPolicyID:     policy.ID,
+		AggregateWindowSeconds: 300,
+		IgnoreLabels:           []string{},
+	})
+	return err
+}
+
 func writeJSON(w http.ResponseWriter, status int, body any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(body)
+}
+
+func writeError(w http.ResponseWriter, status int, code string) {
+	writeJSON(w, status, map[string]string{"error": code})
+}
+
+func decodeJSON(r *http.Request, dst any) error {
+	return json.NewDecoder(r.Body).Decode(dst)
 }
 
 func formatUUID(id pgtype.UUID) string {
@@ -78,4 +170,40 @@ func formatUUID(id pgtype.UUID) string {
 	}
 	b := id.Bytes
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
+}
+
+func parseUUID(s string) (pgtype.UUID, error) {
+	var id pgtype.UUID
+	if err := id.Scan(s); err != nil {
+		return pgtype.UUID{}, err
+	}
+	return id, nil
+}
+
+func optionalText(v string) pgtype.Text {
+	if v == "" {
+		return pgtype.Text{}
+	}
+	return pgtype.Text{String: v, Valid: true}
+}
+
+func textOrEmpty(v pgtype.Text) string {
+	if !v.Valid {
+		return ""
+	}
+	return v.String
+}
+
+func isUniqueViolation(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23505"
+}
+
+func isForeignKeyViolation(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23503"
+}
+
+func pathID(r *http.Request) (pgtype.UUID, error) {
+	return parseUUID(r.PathValue("id"))
 }
