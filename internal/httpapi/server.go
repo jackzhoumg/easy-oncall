@@ -123,6 +123,8 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /api/v1/incidents/{id}/resolve", s.requireAuth(http.HandlerFunc(s.handleResolveIncident)))
 	mux.Handle("POST /api/v1/incidents/{id}/comments", s.requireAuth(http.HandlerFunc(s.handleCommentIncident)))
 
+	mux.Handle("GET /api/v1/stats/overview", s.requireAuth(http.HandlerFunc(s.handleStatsOverview)))
+
 	return s.withSession(mux)
 }
 
