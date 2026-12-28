@@ -1,6 +1,7 @@
 import { createColumnHelper, tableFeatures, useTable } from "@tanstack/react-table";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { SeverityBadge, UnackedBadge } from "@/components/severity-badge";
+import { errorCopy, StatusNotice } from "@/components/status-notice";
 import { Button } from "@/components/ui/button";
 import { IncidentDrawer } from "@/features/incidents/drawer";
 import { useIncidentMutations } from "@/features/incidents/queries";
@@ -72,6 +73,7 @@ export function IncidentList({ items, onOpen, focusedId, onFocusId, hotkeys = tr
   };
 
   const focused = items.find((item) => item.id === activeId) ?? items[0] ?? null;
+  const actionFailed = mutations.ack.isError || mutations.resolve.isError || mutations.snooze.isError;
 
   useEffect(() => {
     if (!items.length) {
@@ -237,8 +239,10 @@ export function IncidentList({ items, onOpen, focusedId, onFocusId, hotkeys = tr
   });
 
   return (
-    <div className="overflow-x-auto border border-border bg-card">
-      <table className="w-full border-collapse text-left">
+    <div className="space-y-2">
+      {actionFailed ? <StatusNotice title="处理失败" nextStep={errorCopy.action} /> : null}
+      <div className="overflow-x-auto border border-border bg-card">
+        <table className="w-full border-collapse text-left">
         <thead className="border-b border-border bg-muted/60">
           {table.getHeaderGroups().map((headerGroup) => (
             <tr key={headerGroup.id}>
@@ -284,7 +288,8 @@ export function IncidentList({ items, onOpen, focusedId, onFocusId, hotkeys = tr
           })}
         </tbody>
       </table>
-      {onOpen ? null : <IncidentDrawer incidentId={internalOpenId} onClose={() => setInternalOpenId(null)} />}
+        {onOpen ? null : <IncidentDrawer incidentId={internalOpenId} onClose={() => setInternalOpenId(null)} />}
+      </div>
     </div>
   );
 }

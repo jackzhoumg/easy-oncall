@@ -9,8 +9,7 @@ import {
   CommandItem,
   CommandList,
 } from "@/components/ui/command";
-import type { Incident } from "@/features/incidents/types";
-import { apiJson, type ListResponse } from "@/lib/api";
+import { fetchOpenIncidents, incidentKeys } from "@/features/incidents/queries";
 
 const pages = [
   { to: "/", label: "值班台" },
@@ -25,9 +24,9 @@ export function CommandPalette() {
   const [query, setQuery] = useState("");
   const navigate = useNavigate();
   const incidentsQuery = useQuery({
-    queryKey: ["incidents", "palette"],
+    queryKey: [...incidentKeys.all, "open"],
     enabled: open,
-    queryFn: () => apiJson<ListResponse<Incident>>("/api/v1/incidents?page=1&page_size=100"),
+    queryFn: fetchOpenIncidents,
   });
 
   useEffect(() => {
@@ -41,9 +40,14 @@ export function CommandPalette() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
+  const needle = query.trim().toLowerCase();
+  const pageMatches = useMemo(() => {
+    if (!needle) return pages;
+    return pages.filter((page) => page.label.toLowerCase().includes(needle));
+  }, [needle]);
+
   const matches = useMemo(() => {
-    const items = incidentsQuery.data?.items ?? [];
-    const needle = query.trim().toLowerCase();
+    const items = incidentsQuery.data ?? [];
     if (!needle) return items.slice(0, 8);
     return items
       .filter((item) => {
@@ -51,15 +55,21 @@ export function CommandPalette() {
         return haystack.includes(needle);
       })
       .slice(0, 8);
-  }, [incidentsQuery.data, query]);
+  }, [incidentsQuery.data, needle]);
 
   return (
-    <CommandDialog open={open} onOpenChange={setOpen} title="命令面板" description="搜索故障或跳转页面">
+    <CommandDialog
+      open={open}
+      onOpenChange={setOpen}
+      title="命令面板"
+      description="搜索故障或跳转页面"
+      shouldFilter={false}
+    >
       <CommandInput placeholder="搜索故障或跳转页面" value={query} onValueChange={setQuery} />
       <CommandList>
         <CommandEmpty>没有匹配结果。换个关键词，或从左侧入口进入对应页面。</CommandEmpty>
         <CommandGroup heading="页面">
-          {pages.map((page) => (
+          {pageMatches.map((page) => (
             <CommandItem
               key={page.to}
               value={page.label}
@@ -81,7 +91,7 @@ export function CommandPalette() {
           {matches.map((incident) => (
             <CommandItem
               key={incident.id}
-              value={`${incident.title} ${incident.id}`}
+              value={`${incident.title} ${incident.id} ${incident.alert_name ?? ""} ${incident.severity} ${incident.status}`}
               onSelect={() => {
                 navigate(`/incidents?incident=${encodeURIComponent(incident.id)}`);
                 setOpen(false);

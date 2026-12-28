@@ -6,8 +6,8 @@ import { IncidentDrawer } from "@/features/incidents/drawer";
 import { DeskPanels } from "@/features/incidents/desk-panels";
 import {
   useIncidentMutations,
-  useIncidentsQuery,
   useMeQuery,
+  useOpenIncidentsQuery,
   useSchedulesQuery,
   useUsersQuery,
 } from "@/features/incidents/queries";
@@ -38,7 +38,7 @@ export function DeskPage() {
   const meQuery = useMeQuery();
   const usersQuery = useUsersQuery();
   const schedulesQuery = useSchedulesQuery();
-  const incidentsQuery = useIncidentsQuery({ page: 1, page_size: 100 });
+  const incidentsQuery = useOpenIncidentsQuery();
   const mutations = useIncidentMutations();
   const [openId, setOpenId] = useState<string | null>(null);
   const [focusedId, setFocusedId] = useState<string | null>(null);
@@ -64,7 +64,7 @@ export function DeskPage() {
     .filter((id): id is string => Boolean(id))
     .map((id) => usersById.get(id) ?? id);
 
-  const incidents = incidentsQuery.data?.items ?? [];
+  const incidents = incidentsQuery.data ?? [];
   const currentUserId = meQuery.data?.id;
   const mine = incidents.filter((item) => item.assignee_id === currentUserId && isOpenIncident(item.status));
   const escalating = sortOldest(incidents.filter((item) => item.status === "Triggered"));
@@ -92,8 +92,13 @@ export function DeskPage() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [focused, incidents, mutations.ack, mutations.resolve, openId]);
 
+  const oncallPending =
+    scheduleIds.length > 0 &&
+    (oncallQueries.length < scheduleIds.length || oncallQueries.some((query) => query.isPending));
+  const oncallError = oncallQueries.find((query) => query.error)?.error;
   const loadError = meQuery.error ?? incidentsQuery.error ?? schedulesQuery.error ?? usersQuery.error;
   const loading = meQuery.isLoading || incidentsQuery.isLoading || schedulesQuery.isLoading;
+  const actionFailed = mutations.ack.isError || mutations.resolve.isError || mutations.snooze.isError;
 
   return (
     <section className="space-y-5">
@@ -114,6 +119,21 @@ export function DeskPage() {
             title="当前没有值班人"
             nextStep="请管理员创建排班。创建后这里会显示当前值班人，你也可以先处理下方故障。"
           />
+        ) : oncallPending ? (
+          <p className="mt-1 text-sm text-muted-foreground">正在读取值班人</p>
+        ) : oncallError ? (
+          <div className="mt-2 space-y-2">
+            <StatusNotice title="值班人加载失败" nextStep={errorCopy.oncall} />
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => {
+                for (const query of oncallQueries) void query.refetch();
+              }}
+            >
+              重试
+            </Button>
+          </div>
         ) : oncallNames.length === 0 ? (
           <StatusNotice
             title="当前没有值班人"
@@ -125,6 +145,7 @@ export function DeskPage() {
       </div>
 
       {loading ? <p className="text-sm text-muted-foreground">正在加载值班台</p> : null}
+      {actionFailed ? <StatusNotice title="处理失败" nextStep={errorCopy.action} /> : null}
       {loadError ? (
         <div className="space-y-2">
           <StatusNotice title={deskError(loadError).title} nextStep={deskError(loadError).nextStep} />

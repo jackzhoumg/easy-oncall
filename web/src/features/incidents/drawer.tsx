@@ -45,6 +45,12 @@ export function IncidentDrawer({ incidentId, onClose }: IncidentDrawerProps) {
   const mutations = useIncidentMutations();
   const [comment, setComment] = useState("");
   const [assigneeId, setAssigneeId] = useState("");
+  const actionFailed =
+    mutations.ack.isError ||
+    mutations.resolve.isError ||
+    mutations.snooze.isError ||
+    mutations.reassign.isError ||
+    mutations.comment.isError;
   const incident = detailQuery.data
     ? {
         ...detailQuery.data,
@@ -255,8 +261,10 @@ export function IncidentDrawer({ incidentId, onClose }: IncidentDrawerProps) {
             <StatusNotice title="找不到这条故障" nextStep="回到列表刷新后再打开，或确认故障是否已被关闭。" />
           ) : null}
         </div>
-        {mutations.ack.isError || mutations.resolve.isError || mutations.snooze.isError || mutations.reassign.isError ? (
-          <p className="border-t border-border px-4 py-2 text-sm text-destructive">{errorCopy.incidents}</p>
+        {actionFailed ? (
+          <div className="border-t border-border px-4 py-2">
+            <StatusNotice title="处理失败" nextStep={errorCopy.action} />
+          </div>
         ) : null}
       </aside>
     </div>
