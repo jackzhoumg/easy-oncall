@@ -88,6 +88,7 @@ type Integration struct {
 	DefaultServiceID pgtype.UUID
 	Enabled          bool
 	CreatedAt        pgtype.Timestamptz
+	UpdatedAt        pgtype.Timestamptz
 }
 
 type Job struct {

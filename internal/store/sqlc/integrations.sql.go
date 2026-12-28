@@ -36,7 +36,7 @@ func (q *Queries) CountIntegrations(ctx context.Context) (int64, error) {
 const createIntegration = `-- name: CreateIntegration :one
 insert into integrations (name, type, key_hash, key_suffix, default_service_id, enabled)
 values ($1, $2, $3, $4, $5, $6)
-returning id, name, type, key_hash, key_suffix, default_service_id, enabled, created_at
+returning id, name, type, key_hash, key_suffix, default_service_id, enabled, created_at, updated_at
 `
 
 type CreateIntegrationParams struct {
@@ -67,6 +67,7 @@ func (q *Queries) CreateIntegration(ctx context.Context, arg CreateIntegrationPa
 		&i.DefaultServiceID,
 		&i.Enabled,
 		&i.CreatedAt,
+		&i.UpdatedAt,
 	)
 	return i, err
 }
@@ -81,7 +82,7 @@ func (q *Queries) DeleteIntegration(ctx context.Context, id pgtype.UUID) error {
 }
 
 const getIntegration = `-- name: GetIntegration :one
-select id, name, type, key_hash, key_suffix, default_service_id, enabled, created_at from integrations where id = $1
+select id, name, type, key_hash, key_suffix, default_service_id, enabled, created_at, updated_at from integrations where id = $1
 `
 
 func (q *Queries) GetIntegration(ctx context.Context, id pgtype.UUID) (Integration, error) {
@@ -96,12 +97,13 @@ func (q *Queries) GetIntegration(ctx context.Context, id pgtype.UUID) (Integrati
 		&i.DefaultServiceID,
 		&i.Enabled,
 		&i.CreatedAt,
+		&i.UpdatedAt,
 	)
 	return i, err
 }
 
 const getIntegrationByKeyHash = `-- name: GetIntegrationByKeyHash :one
-select id, name, type, key_hash, key_suffix, default_service_id, enabled, created_at from integrations where key_hash = $1
+select id, name, type, key_hash, key_suffix, default_service_id, enabled, created_at, updated_at from integrations where key_hash = $1
 `
 
 func (q *Queries) GetIntegrationByKeyHash(ctx context.Context, keyHash string) (Integration, error) {
@@ -116,12 +118,13 @@ func (q *Queries) GetIntegrationByKeyHash(ctx context.Context, keyHash string) (
 		&i.DefaultServiceID,
 		&i.Enabled,
 		&i.CreatedAt,
+		&i.UpdatedAt,
 	)
 	return i, err
 }
 
 const listIntegrations = `-- name: ListIntegrations :many
-select id, name, type, key_hash, key_suffix, default_service_id, enabled, created_at from integrations order by created_at desc, id desc
+select id, name, type, key_hash, key_suffix, default_service_id, enabled, created_at, updated_at from integrations order by updated_at desc, id desc
 limit $1 offset $2
 `
 
@@ -148,6 +151,7 @@ func (q *Queries) ListIntegrations(ctx context.Context, arg ListIntegrationsPara
 			&i.DefaultServiceID,
 			&i.Enabled,
 			&i.CreatedAt,
+			&i.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -163,9 +167,10 @@ const updateIntegration = `-- name: UpdateIntegration :one
 update integrations
 set name = $2,
     default_service_id = $3,
-    enabled = $4
+    enabled = $4,
+    updated_at = now()
 where id = $1
-returning id, name, type, key_hash, key_suffix, default_service_id, enabled, created_at
+returning id, name, type, key_hash, key_suffix, default_service_id, enabled, created_at, updated_at
 `
 
 type UpdateIntegrationParams struct {
@@ -192,6 +197,7 @@ func (q *Queries) UpdateIntegration(ctx context.Context, arg UpdateIntegrationPa
 		&i.DefaultServiceID,
 		&i.Enabled,
 		&i.CreatedAt,
+		&i.UpdatedAt,
 	)
 	return i, err
 }

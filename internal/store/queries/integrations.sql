@@ -10,7 +10,7 @@ select * from integrations where id = $1;
 select * from integrations where key_hash = $1;
 
 -- name: ListIntegrations :many
-select * from integrations order by created_at desc, id desc
+select * from integrations order by updated_at desc, id desc
 limit $1 offset $2;
 
 -- name: CountIntegrations :one
@@ -20,7 +20,8 @@ select count(*) from integrations;
 update integrations
 set name = $2,
     default_service_id = $3,
-    enabled = $4
+    enabled = $4,
+    updated_at = now()
 where id = $1
 returning *;
 

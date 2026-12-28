@@ -124,6 +124,52 @@ func TestAdminIntegrationCRUDStoresHashAndSuffix(t *testing.T) {
 	}
 }
 
+func TestListIntegrationsOrdersByUpdatedAtDesc(t *testing.T) {
+	srv := newTestServer(t)
+	adminCookie := login(t, srv, "admin", "admin-pass")
+	ctx := context.Background()
+
+	olderRes := doJSON(t, srv, adminCookie, "POST", "/api/v1/integrations", map[string]any{
+		"name": "older-hook",
+		"type": "webhook",
+	})
+	if olderRes.Code != http.StatusCreated {
+		t.Fatalf("create older integration got %d body %s", olderRes.Code, olderRes.Body.String())
+	}
+	var older struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(olderRes.Body.Bytes(), &older); err != nil {
+		t.Fatal(err)
+	}
+
+	newerRes := doJSON(t, srv, adminCookie, "POST", "/api/v1/integrations", map[string]any{
+		"name": "newer-hook",
+		"type": "webhook",
+	})
+	if newerRes.Code != http.StatusCreated {
+		t.Fatalf("create newer integration got %d body %s", newerRes.Code, newerRes.Body.String())
+	}
+
+	if _, err := srv.DB.Exec(ctx, `update integrations set updated_at = now() - interval '2 minutes' where id = $1`, older.ID); err != nil {
+		t.Fatalf("integrations.updated_at missing: %v", err)
+	}
+	updated := doJSON(t, srv, adminCookie, "PUT", "/api/v1/integrations/"+older.ID, map[string]any{
+		"name": "older-hook-updated",
+	})
+	if updated.Code != http.StatusOK {
+		t.Fatalf("update older integration got %d body %s", updated.Code, updated.Body.String())
+	}
+
+	listed := decodePaginatedList(t, doJSON(t, srv, adminCookie, "GET", "/api/v1/integrations?page_size=1", nil))
+	if listed.Page != 1 || listed.PageSize != 1 || listed.Total < 2 || len(listed.Items) != 1 {
+		t.Fatalf("integrations page = %+v", listed)
+	}
+	if listed.Items[0]["id"] != older.ID {
+		t.Fatalf("integrations not ordered by updated_at desc: first=%v want %s", listed.Items[0]["id"], older.ID)
+	}
+}
+
 func TestWebhookIngestCreatesAlertAndProcessJob(t *testing.T) {
 	srv := newTestServer(t)
 	adminCookie := login(t, srv, "admin", "admin-pass")
