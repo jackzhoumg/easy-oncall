@@ -113,6 +113,19 @@ test("acks the focused incident with keyboard A", async () => {
   });
 });
 
+test("does not ack the first row when focusedId is missing from the current list", async () => {
+  const user = userEvent.setup();
+  renderWithQuery(
+    <IncidentList
+      items={[{ id: "inc-1", title: "HighError", status: "Triggered", severity: "P1", version: 1 }]}
+      focusedId="inc-missing"
+      onFocusId={() => {}}
+    />,
+  );
+  await user.keyboard("a");
+  expect(fetchMock).not.toHaveBeenCalledWith("/api/v1/incidents/inc-1/ack", expect.anything());
+});
+
 test("shows action failure and retry next step when row ack fails", async () => {
   fetchMock.mockImplementation(async () => jsonResponse(500, { error: "internal_error" }));
   renderWithQuery(

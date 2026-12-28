@@ -4,8 +4,16 @@ import { emptyCopy, errorCopy, forbiddenCopy, StatusNotice } from "@/components/
 import { Button } from "@/components/ui/button";
 import { IncidentDrawer } from "@/features/incidents/drawer";
 import { IncidentList } from "@/features/incidents/list";
-import { useIncidentsQuery, useServicesQuery, useUsersQuery } from "@/features/incidents/queries";
+import {
+  useIncidentDetailQuery,
+  useIncidentMutations,
+  useIncidentsQuery,
+  useServicesQuery,
+  useUsersQuery,
+} from "@/features/incidents/queries";
+import { canAck, canResolve } from "@/features/incidents/types";
 import { ApiError } from "@/lib/api";
+import { isTypingTarget } from "@/lib/time";
 
 function incidentsError(error: unknown) {
   if (error instanceof ApiError && error.kind === "unauthorized") {
@@ -35,14 +43,36 @@ export function IncidentsPage() {
     severity: severity || undefined,
     status: status || undefined,
   });
+  const detailQuery = useIncidentDetailQuery(selectedId);
+  const mutations = useIncidentMutations();
 
   const items = incidentsQuery.data?.items ?? [];
   const total = incidentsQuery.data?.total ?? 0;
   const pageCount = Math.max(1, Math.ceil(total / 20));
+  const actionFailed = mutations.ack.isError || mutations.resolve.isError;
+  const drawerIncident = selectedId
+    ? (items.find((item) => item.id === selectedId) ?? detailQuery.data ?? null)
+    : null;
 
   useEffect(() => {
     if (selectedId) setFocusedId(selectedId);
   }, [selectedId]);
+
+  useEffect(() => {
+    if (!selectedId) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (isTypingTarget(event.target)) return;
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      const key = event.key.toLowerCase();
+      if (key !== "a" && key !== "r") return;
+      if (!drawerIncident) return;
+      event.preventDefault();
+      if (key === "a" && canAck(drawerIncident.status)) mutations.ack.mutate(drawerIncident);
+      if (key === "r" && canResolve(drawerIncident.status)) mutations.resolve.mutate(drawerIncident);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [drawerIncident, mutations.ack, mutations.resolve, selectedId]);
 
   function openIncident(id: string) {
     const next = new URLSearchParams(searchParams);
@@ -123,10 +153,20 @@ export function IncidentsPage() {
       </div>
 
       {incidentsQuery.isLoading ? <p className="text-sm text-muted-foreground">正在加载故障列表</p> : null}
+      {actionFailed ? <StatusNotice title="处理失败" nextStep={errorCopy.action} /> : null}
       {incidentsQuery.isError ? (
         <div className="space-y-2">
           <StatusNotice title={incidentsError(incidentsQuery.error).title} nextStep={incidentsError(incidentsQuery.error).nextStep} />
           <Button type="button" variant="outline" onClick={() => incidentsQuery.refetch()}>
+            重试
+          </Button>
+        </div>
+      ) : null}
+
+      {servicesQuery.isError ? (
+        <div className="space-y-2">
+          <StatusNotice title="服务列表加载失败" nextStep={errorCopy.services} />
+          <Button type="button" variant="outline" onClick={() => void servicesQuery.refetch()}>
             重试
           </Button>
         </div>
@@ -147,7 +187,13 @@ export function IncidentsPage() {
 
       {!incidentsQuery.isError && items.length > 0 ? (
         <>
-          <IncidentList items={items} onOpen={openIncident} focusedId={focusedId} onFocusId={setFocusedId} />
+          <IncidentList
+            items={items}
+            onOpen={openIncident}
+            focusedId={focusedId}
+            onFocusId={setFocusedId}
+            hotkeys={!selectedId}
+          />
           <div className="flex items-center gap-2">
             <Button type="button" variant="outline" disabled={page <= 1} onClick={() => setPage((current) => current - 1)}>
               上一页
