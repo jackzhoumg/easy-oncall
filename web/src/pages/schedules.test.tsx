@@ -30,6 +30,14 @@ const schedule = {
   starts_at: "2026-12-01T00:00:00+08:00",
 };
 
+const scheduleB = {
+  id: "sched-2",
+  name: "secondary",
+  rotation: "weekly",
+  participants: ["user-member"],
+  starts_at: "2026-12-15T00:00:00+08:00",
+};
+
 function jsonResponse(status: number, body: unknown) {
   return new Response(JSON.stringify(body), {
     status,
@@ -61,9 +69,11 @@ function renderSchedules() {
 }
 
 function mockScheduleApis(options?: {
+  schedules?: unknown[];
   overrides?: unknown[];
   overridesFail?: boolean;
   teams?: unknown[];
+  onScheduleWrite?: (input: RequestInfo | URL, init?: RequestInit) => Response;
   onOverrideWrite?: (input: RequestInfo | URL, init?: RequestInit) => Response;
 }) {
   fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -83,8 +93,11 @@ function mockScheduleApis(options?: {
     if (url.includes("/oncall")) {
       return jsonResponse(200, { user_id: "user-admin" });
     }
+    if (url.includes("/api/v1/schedules") && init?.method && init.method !== "GET") {
+      return options?.onScheduleWrite?.(input, init) ?? jsonResponse(200, {});
+    }
     if (url.includes("/api/v1/schedules")) {
-      return listResponse([schedule]);
+      return listResponse(options?.schedules ?? [schedule]);
     }
     if (url.includes("/api/v1/users")) {
       return listResponse([adminUser, memberUser]);
@@ -274,6 +287,92 @@ test("override list failure still shows current on-call and the rotation timelin
   expect(screen.getByRole("heading", { name: today })).toBeInTheDocument();
   expect(screen.getByRole("heading", { name: addShanghaiDays(today, 13) })).toBeInTheDocument();
   expect(screen.queryByText("还没有覆盖")).not.toBeInTheDocument();
+});
+
+test("switching schedules while editing does not write the previous form onto the newly selected schedule", async () => {
+  const user = userEvent.setup();
+  const scheduleWrites: { url: string; method: string; body: unknown }[] = [];
+  mockScheduleApis({
+    schedules: [schedule, scheduleB],
+    onScheduleWrite: (input, init) => {
+      scheduleWrites.push({
+        url: requestUrl(input),
+        method: init?.method ?? "GET",
+        body: init?.body ? JSON.parse(String(init.body)) : null,
+      });
+      return jsonResponse(200, scheduleB);
+    },
+  });
+
+  renderSchedules();
+  expect(await screen.findByRole("button", { name: "primary" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "secondary" })).toBeInTheDocument();
+
+  await user.click(screen.getByRole("button", { name: "编辑当前排班" }));
+  const editForm = screen.getByRole("heading", { name: "编辑排班" }).closest("form");
+  expect(editForm).toBeTruthy();
+  const nameInput = within(editForm as HTMLElement).getByLabelText("名称");
+  expect(nameInput).toHaveValue("primary");
+
+  await user.clear(nameInput);
+  await user.type(nameInput, "primary-edited");
+  await user.click(screen.getByRole("button", { name: "secondary" }));
+
+  const saveButton = screen.queryByRole("button", { name: "保存排班" });
+  if (saveButton) {
+    await user.click(saveButton);
+  }
+
+  const wroteScheduleB = scheduleWrites.some(
+    (write) =>
+      write.method === "PUT" &&
+      write.url.includes(`/api/v1/schedules/${scheduleB.id}`) &&
+      typeof write.body === "object" &&
+      write.body !== null &&
+      "name" in write.body &&
+      (write.body as { name: string }).name === "primary-edited",
+  );
+  expect(wroteScheduleB).toBe(false);
+  expect(scheduleWrites.filter((write) => write.method === "PUT" && write.url.includes(`/api/v1/schedules/${scheduleB.id}`))).toEqual(
+    [],
+  );
+});
+
+test("switching schedules closes an open override draft so it cannot be saved against the new schedule", async () => {
+  const user = userEvent.setup();
+  const today = shanghaiDate();
+  const overrideWrites: { url: string; method: string }[] = [];
+  mockScheduleApis({
+    schedules: [schedule, scheduleB],
+    overrides: [
+      {
+        id: "ov-a",
+        schedule_id: schedule.id,
+        user_id: memberUser.id,
+        starts_at: `${today}T08:00:00+08:00`,
+        ends_at: `${today}T18:00:00+08:00`,
+      },
+    ],
+    onOverrideWrite: (input, init) => {
+      overrideWrites.push({ url: requestUrl(input), method: init?.method ?? "GET" });
+      return jsonResponse(200, {});
+    },
+  });
+
+  renderSchedules();
+  expect(await screen.findByRole("button", { name: "primary" })).toBeInTheDocument();
+  await user.click(await screen.findByRole("button", { name: "修改" }));
+  expect(await screen.findByRole("heading", { name: "修改临时覆盖" })).toBeInTheDocument();
+
+  await user.click(screen.getByRole("button", { name: "secondary" }));
+
+  expect(screen.queryByRole("heading", { name: "修改临时覆盖" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "保存覆盖" })).not.toBeInTheDocument();
+  const saveOverride = screen.queryByRole("button", { name: "保存覆盖" });
+  if (saveOverride) {
+    await user.click(saveOverride);
+  }
+  expect(overrideWrites.filter((write) => write.url.includes(`/api/v1/schedules/${scheduleB.id}/overrides`))).toEqual([]);
 });
 
 test("team management is reachable and empty list explains the next step", async () => {

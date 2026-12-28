@@ -125,6 +125,7 @@ export function SchedulesPage() {
     participants: [] as string[],
   });
   const [editingSchedule, setEditingSchedule] = useState(false);
+  const [editingScheduleId, setEditingScheduleId] = useState<string | null>(null);
   const [overrideDraft, setOverrideDraft] = useState<{
     user_id: string;
     starts_at: string;
@@ -153,6 +154,7 @@ export function SchedulesPage() {
       participants: schedule.participants,
     });
     setEditingSchedule(true);
+    setEditingScheduleId(schedule.id);
   }
 
   function resetScheduleForm() {
@@ -164,6 +166,15 @@ export function SchedulesPage() {
       participants: [],
     });
     setEditingSchedule(false);
+    setEditingScheduleId(null);
+  }
+
+  function selectSchedule(id: string) {
+    if (id === activeId) return;
+    setSelectedId(id);
+    resetScheduleForm();
+    setOverrideDraft(null);
+    setOverrideNotice(null);
   }
 
   async function submitSchedule(event: FormEvent) {
@@ -175,8 +186,8 @@ export function SchedulesPage() {
       participants: scheduleForm.participants,
       starts_at: fromShanghaiInput(scheduleForm.starts_at),
     };
-    if (editingSchedule && selected) {
-      await mutations.updateSchedule.mutateAsync({ id: selected.id, body });
+    if (editingSchedule && editingScheduleId) {
+      await mutations.updateSchedule.mutateAsync({ id: editingScheduleId, body });
     } else {
       const created = await mutations.createSchedule.mutateAsync(body);
       setSelectedId(created.id);
@@ -373,7 +384,7 @@ export function SchedulesPage() {
               key={schedule.id}
               type="button"
               variant={schedule.id === activeId ? "default" : "outline"}
-              onClick={() => setSelectedId(schedule.id)}
+              onClick={() => selectSchedule(schedule.id)}
             >
               {schedule.name}
             </Button>
