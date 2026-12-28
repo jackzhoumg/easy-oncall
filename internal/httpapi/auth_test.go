@@ -393,3 +393,18 @@ func TestMeUnauthorizedWithInvalidCookie(t *testing.T) {
 		t.Fatalf("got %d body %s", res.Code, res.Body.String())
 	}
 }
+
+func TestMeSessionLookupFailureIsNotUnauthorized(t *testing.T) {
+	srv := newTestServer(t)
+	cookie := login(t, srv, "admin", "admin-pass")
+
+	srv.DB.Close()
+
+	res := doJSON(t, srv, cookie, http.MethodGet, "/api/v1/me", nil)
+	if res.Code == http.StatusUnauthorized {
+		t.Fatalf("session lookup failure must not look like logout, got 401 body %s", res.Body.String())
+	}
+	if res.Code < 500 {
+		t.Fatalf("got %d body %s, want 5xx", res.Code, res.Body.String())
+	}
+}

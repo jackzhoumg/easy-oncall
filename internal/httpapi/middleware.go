@@ -2,8 +2,10 @@ package httpapi
 
 import (
 	"context"
+	"errors"
 	"net/http"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackzhoumg/easy-oncall/internal/auth"
 	"github.com/jackzhoumg/easy-oncall/internal/store/sqlc"
 )
@@ -19,6 +21,9 @@ func (s *Server) withSession(next http.Handler) http.Handler {
 			user, lookupErr := s.queries.GetUserBySessionTokenHash(r.Context(), auth.HashToken(c.Value))
 			if lookupErr == nil {
 				r = r.WithContext(context.WithValue(r.Context(), userCtxKey, user))
+			} else if !errors.Is(lookupErr, pgx.ErrNoRows) {
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal_error"})
+				return
 			}
 		}
 		next.ServeHTTP(w, r)
