@@ -248,8 +248,16 @@ func (s *Server) handleDeleteUser(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal_error")
 		return
 	}
+	tx, err := s.db.Begin(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error")
+		return
+	}
+	defer tx.Rollback(r.Context())
+	q := s.queries.WithTx(tx)
+
 	if user.Role == "admin" {
-		admins, err := s.queries.CountAdmins(r.Context())
+		admins, err := q.CountAdmins(r.Context())
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "internal_error")
 			return
@@ -259,11 +267,11 @@ func (s *Server) handleDeleteUser(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if err := s.repairBuiltinPolicyReferencesExcluding(r.Context(), id); err != nil {
+	if err := s.repairBuiltinPolicyReferencesWith(r.Context(), q, id); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error")
 		return
 	}
-	refs, err := s.queries.CountEscalationStepsByTarget(r.Context(), sqlc.CountEscalationStepsByTargetParams{
+	refs, err := q.CountEscalationStepsByTarget(r.Context(), sqlc.CountEscalationStepsByTargetParams{
 		TargetType: "user",
 		TargetID:   id,
 	})
@@ -275,13 +283,6 @@ func (s *Server) handleDeleteUser(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "conflict")
 		return
 	}
-	tx, err := s.db.Begin(r.Context())
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error")
-		return
-	}
-	defer tx.Rollback(r.Context())
-	q := s.queries.WithTx(tx)
 	if err := q.DeleteUserSessions(r.Context(), id); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error")
 		return

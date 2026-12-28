@@ -1220,3 +1220,45 @@ func TestDeleteNotifyAdminRebindsBuiltinPolicy(t *testing.T) {
 		t.Fatalf("builtin step target = %s %s, want remaining admin %s", targetType, targetID, admin2.ID)
 	}
 }
+
+func TestDeleteUserConflictRollsBackBuiltinRebind(t *testing.T) {
+	srv := newTestServer(t)
+	adminCookie := login(t, srv, "admin", "admin-pass")
+	ctx := context.Background()
+	adminID := lookupUserID(t, srv, "admin")
+
+	second := doJSON(t, srv, adminCookie, "POST", "/api/v1/users", map[string]any{
+		"username": "admin2", "password": "admin2-pass", "display_name": "Admin Two", "role": "admin",
+	})
+	if second.Code != http.StatusCreated {
+		t.Fatalf("create second admin got %d body %s", second.Code, second.Body.String())
+	}
+
+	policy := doJSON(t, srv, adminCookie, "POST", "/api/v1/escalation-policies", map[string]any{
+		"name": "still-notifies-admin",
+		"steps": []map[string]any{
+			{"step_order": 1, "wait_seconds": 300, "target_type": "user", "target_id": adminID},
+		},
+	})
+	if policy.Code != http.StatusCreated {
+		t.Fatalf("create non-builtin policy got %d body %s", policy.Code, policy.Body.String())
+	}
+
+	del := doJSON(t, srv, adminCookie, "DELETE", "/api/v1/users/"+adminID, nil)
+	if del.Code != http.StatusConflict {
+		t.Fatalf("delete referenced admin got %d body %s", del.Code, del.Body.String())
+	}
+
+	var targetType, targetID string
+	if err := srv.DB.QueryRow(ctx, `
+		select target_type, target_id::text
+		from escalation_steps
+		where policy_id=$1
+		order by step_order
+		limit 1`, srv.AdminPolicyID).Scan(&targetType, &targetID); err != nil {
+		t.Fatal(err)
+	}
+	if targetType != "user" || targetID != adminID {
+		t.Fatalf("builtin policy target = %s %s, want original admin %s after failed delete", targetType, targetID, adminID)
+	}
+}
