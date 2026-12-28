@@ -1,0 +1,34 @@
+type StatusNoticeProps = {
+  title: string;
+  nextStep: string;
+};
+
+export function StatusNotice({ title, nextStep }: StatusNoticeProps) {
+  return (
+    <div className="border border-border bg-card px-4 py-3">
+      <p className="text-sm font-medium text-foreground">{title}</p>
+      <p className="mt-1 text-sm text-muted-foreground">{nextStep}</p>
+    </div>
+  );
+}
+
+export const emptyCopy = {
+  desk: "当前没有待办。新故障进来后会出现在这里，先确认顶部值班人是否正确。",
+  incidents: "还没有故障。接入告警后，新故障会出现在这里，回到值班台即可处理。",
+  schedules: "还没有排班。请管理员创建值班表，创建后值班台顶部会显示当前值班人。",
+  stats: "还没有统计数据。处理几条故障后，这里会显示最近 7 天的 MTTA 和 MTTR。",
+  settings: "还没有接入配置。管理员可在这里添加告警接入、通知渠道和用户。",
+};
+
+export const errorCopy = {
+  desk: "值班台加载失败。检查网络后重试，或打开故障页查看列表。",
+  incidents: "故障列表加载失败。检查网络后重试，或回到值班台看待办。",
+  schedules: "排班加载失败。检查网络后重试，或请管理员确认排班服务可用。",
+  stats: "统计加载失败。检查网络后重试，值班处理不受影响。",
+  settings: "设置加载失败。检查网络后重试，或请管理员确认配置接口可用。",
+};
+
+export const forbiddenCopy = {
+  settings: "你没有权限改设置。请联系管理员完成接入、渠道或用户配置。",
+  generic: "你没有权限查看这项内容。请联系管理员开通，或回到值班台继续处理。",
+};
