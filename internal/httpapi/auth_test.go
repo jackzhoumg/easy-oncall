@@ -35,7 +35,7 @@ func newTestServer(t *testing.T) *testServer {
 	t.Helper()
 	dsn := os.Getenv(testDSNEnv)
 	if dsn == "" {
-		t.Skip("EASYONCALL_DATABASE_URL not set")
+		t.Fatal("EASYONCALL_DATABASE_URL not set")
 	}
 	if err := store.Migrate(dsn); err != nil {
 		t.Fatal(err)
@@ -192,10 +192,60 @@ func TestLoginInvalidCredentials(t *testing.T) {
 	}
 }
 
+func TestLoginUnknownUsername(t *testing.T) {
+	srv := newTestServer(t)
+	res := doJSON(t, srv, "", http.MethodPost, "/api/v1/login", map[string]any{
+		"username": "nobody",
+		"password": "admin-pass",
+	})
+	if res.Code != http.StatusUnauthorized {
+		t.Fatalf("got %d", res.Code)
+	}
+	var body struct {
+		Error string `json:"error"`
+	}
+	if err := json.Unmarshal(res.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body.Error != "invalid_credentials" {
+		t.Fatalf("error = %q", body.Error)
+	}
+}
+
+func TestLoginUnknownUsernameRunsBcrypt(t *testing.T) {
+	srv := newTestServer(t)
+
+	start := time.Now()
+	wrongPass := doJSON(t, srv, "", http.MethodPost, "/api/v1/login", map[string]any{
+		"username": "admin",
+		"password": "wrong",
+	})
+	wrongPassElapsed := time.Since(start)
+	if wrongPass.Code != http.StatusUnauthorized {
+		t.Fatalf("wrong password got %d", wrongPass.Code)
+	}
+
+	start = time.Now()
+	unknown := doJSON(t, srv, "", http.MethodPost, "/api/v1/login", map[string]any{
+		"username": "nobody",
+		"password": "wrong",
+	})
+	unknownElapsed := time.Since(start)
+	if unknown.Code != http.StatusUnauthorized {
+		t.Fatalf("unknown username got %d", unknown.Code)
+	}
+
+	// bcrypt cost 12 is hundreds of milliseconds; skipping it makes unknown-user
+	// login orders of magnitude faster and leaks whether the username exists.
+	if unknownElapsed < wrongPassElapsed/3 {
+		t.Fatalf("unknown username login too fast (%v vs wrong password %v); bcrypt likely skipped", unknownElapsed, wrongPassElapsed)
+	}
+}
+
 func TestBootstrapAdminCreatesAdminWhenMissing(t *testing.T) {
 	dsn := os.Getenv(testDSNEnv)
 	if dsn == "" {
-		t.Skip("EASYONCALL_DATABASE_URL not set")
+		t.Fatal("EASYONCALL_DATABASE_URL not set")
 	}
 	if err := store.Migrate(dsn); err != nil {
 		t.Fatal(err)
