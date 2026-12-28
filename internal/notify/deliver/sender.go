@@ -103,6 +103,9 @@ func (s *Sender) sendToUser(ctx context.Context, payload NotifyPayload) error {
 		}
 		return err
 	}
+	if inc.Status == "Suppressed" || inc.Status == "Resolved" {
+		return nil
+	}
 	user, err := s.queries.GetUserByID(ctx, userID)
 	if err != nil {
 		return err
@@ -119,6 +122,18 @@ func (s *Sender) sendToUser(ctx context.Context, payload NotifyPayload) error {
 	appCh, groupCh, err := s.policyChannels(ctx, policy)
 	if err != nil {
 		return err
+	}
+	if payload.Reason == "no_notify_target" && appCh == nil && groupCh == nil {
+		builtin, berr := s.queries.GetBuiltinEscalationPolicy(ctx)
+		if berr != nil && berr != pgx.ErrNoRows {
+			return berr
+		}
+		if berr == nil {
+			appCh, groupCh, err = s.policyChannels(ctx, builtin)
+			if err != nil {
+				return err
+			}
+		}
 	}
 	if appCh == nil && groupCh == nil {
 		return nil
