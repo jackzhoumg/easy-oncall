@@ -208,38 +208,36 @@ func (s *Server) handleDeleteService(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	tx, err := s.db.Begin(r.Context())
+	incidentCount, err := s.queries.CountIncidentsByService(r.Context(), id)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error")
 		return
 	}
-	defer tx.Rollback(r.Context())
-	q := s.queries.WithTx(tx)
-	if err := q.ClearServiceIntegrationDefaults(r.Context(), id); err != nil {
+	alertCount, err := s.queries.CountAlertsByService(r.Context(), id)
+	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error")
 		return
 	}
-	if err := q.ClearServiceSilences(r.Context(), id); err != nil {
+	integrationCount, err := s.queries.CountIntegrationsByService(r.Context(), id)
+	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error")
 		return
 	}
-	if err := q.DeleteIncidentsByService(r.Context(), id); err != nil {
+	silenceCount, err := s.queries.CountSilencesByService(r.Context(), id)
+	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error")
 		return
 	}
-	if err := q.DeleteAlertsByService(r.Context(), id); err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error")
+	if incidentCount > 0 || alertCount > 0 || integrationCount > 0 || silenceCount > 0 {
+		writeError(w, http.StatusConflict, "conflict")
 		return
 	}
-	if err := q.DeleteService(r.Context(), id); err != nil {
+
+	if err := s.queries.DeleteService(r.Context(), id); err != nil {
 		if isForeignKeyViolation(err) {
 			writeError(w, http.StatusConflict, "conflict")
 			return
 		}
-		writeError(w, http.StatusInternalServerError, "internal_error")
-		return
-	}
-	if err := tx.Commit(r.Context()); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error")
 		return
 	}
