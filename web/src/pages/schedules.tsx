@@ -66,7 +66,11 @@ function slotOverlapsOverride(slot: TimelineSlot, override: ScheduleOverride) {
 
 function findOverrideForSlot(overrides: ScheduleOverride[], slot: TimelineSlot) {
   if (!slot.override) return undefined;
-  return overrides.find((item) => slotOverlapsOverride(slot, item));
+  for (let index = overrides.length - 1; index >= 0; index -= 1) {
+    const item = overrides[index];
+    if (slotOverlapsOverride(slot, item)) return item;
+  }
+  return undefined;
 }
 
 function markEndedSlots(slots: TimelineSlot[], overrides: ScheduleOverride[]) {

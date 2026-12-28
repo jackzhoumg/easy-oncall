@@ -143,6 +143,81 @@ test("opening an existing multi-day override keeps the original start and end", 
   expect(screen.getByLabelText("结束")).toHaveValue(toShanghaiInput(endsAt));
 });
 
+test("clicking an overlapping override opens the later in-effect record", async () => {
+  const user = userEvent.setup();
+  const today = shanghaiDate();
+  const earlierStart = `${today}T08:00:00+08:00`;
+  const earlierEnd = `${today}T16:00:00+08:00`;
+  const laterStart = `${today}T10:00:00+08:00`;
+  const laterEnd = `${today}T18:00:00+08:00`;
+  mockScheduleApis({
+    overrides: [
+      {
+        id: "ov-earlier",
+        schedule_id: schedule.id,
+        user_id: adminUser.id,
+        starts_at: earlierStart,
+        ends_at: earlierEnd,
+      },
+      {
+        id: "ov-later",
+        schedule_id: schedule.id,
+        user_id: memberUser.id,
+        starts_at: laterStart,
+        ends_at: laterEnd,
+      },
+    ],
+  });
+
+  renderSchedules();
+  expect(await screen.findByRole("heading", { name: today })).toBeInTheDocument();
+  const todaySection = (await screen.findByRole("heading", { name: today })).closest("section");
+  expect(todaySection).toBeTruthy();
+  const laterSlot = within(todaySection as HTMLElement).getByRole("button", { name: /Member.*临时覆盖/ });
+  await user.click(laterSlot);
+
+  expect(await screen.findByRole("heading", { name: "修改临时覆盖" })).toBeInTheDocument();
+  expect(screen.getByLabelText("开始")).toHaveValue(toShanghaiInput(laterStart));
+  expect(screen.getByLabelText("结束")).toHaveValue(toShanghaiInput(laterEnd));
+  expect(screen.getByLabelText("替班人")).toHaveValue(memberUser.id);
+});
+
+test("ended earlier overlap does not mark the still-active later override read-only", async () => {
+  const user = userEvent.setup();
+  const today = shanghaiDate();
+  mockScheduleApis({
+    overrides: [
+      {
+        id: "ov-ended-earlier",
+        schedule_id: schedule.id,
+        user_id: adminUser.id,
+        starts_at: `${today}T00:00:00+08:00`,
+        ends_at: `${today}T10:00:00+08:00`,
+      },
+      {
+        id: "ov-active-later",
+        schedule_id: schedule.id,
+        user_id: memberUser.id,
+        starts_at: `${today}T08:00:00+08:00`,
+        ends_at: `${today}T18:00:00+08:00`,
+      },
+    ],
+  });
+
+  renderSchedules();
+  expect(await screen.findByRole("heading", { name: today })).toBeInTheDocument();
+  const todaySection = (await screen.findByRole("heading", { name: today })).closest("section");
+  expect(todaySection).toBeTruthy();
+  const overlapSlot = within(todaySection as HTMLElement).getByRole("button", { name: /Member.*临时覆盖/ });
+  expect(within(overlapSlot).queryByText("已结束，只读")).not.toBeInTheDocument();
+  await user.click(overlapSlot);
+
+  expect(await screen.findByRole("heading", { name: "修改临时覆盖" })).toBeInTheDocument();
+  expect(screen.getByLabelText("开始")).toHaveValue(toShanghaiInput(`${today}T08:00:00+08:00`));
+  expect(screen.getByLabelText("结束")).toHaveValue(toShanghaiInput(`${today}T18:00:00+08:00`));
+  expect(screen.queryByText("历史覆盖只读")).not.toBeInTheDocument();
+});
+
 test("ended override is not editable from the timeline", async () => {
   const user = userEvent.setup();
   const today = shanghaiDate();

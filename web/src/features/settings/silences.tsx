@@ -27,18 +27,27 @@ function formatMatchers(matchers: Record<string, string>) {
     .join("\n");
 }
 
-export function SilencesPanel() {
-  const silencesQuery = useSilencesQuery();
-  const servicesQuery = useServiceDetailsQuery();
-  const mutations = useSettingsMutations();
-  const [editing, setEditing] = useState<SilenceItem | null>(null);
-  const [form, setForm] = useState({
+function defaultSilenceForm() {
+  return {
     service_id: "",
     matchers: "",
     starts_at: toShanghaiInput(new Date().toISOString()),
     ends_at: toShanghaiInput(new Date(Date.now() + 60 * 60 * 1000).toISOString()),
     comment: "",
-  });
+  };
+}
+
+export function SilencesPanel() {
+  const silencesQuery = useSilencesQuery();
+  const servicesQuery = useServiceDetailsQuery();
+  const mutations = useSettingsMutations();
+  const [editing, setEditing] = useState<SilenceItem | null>(null);
+  const [form, setForm] = useState(defaultSilenceForm);
+
+  function resetForm() {
+    setEditing(null);
+    setForm(defaultSilenceForm());
+  }
 
   function fill(item: SilenceItem) {
     setEditing(item);
@@ -65,7 +74,7 @@ export function SilencesPanel() {
     } else {
       await mutations.createSilence.mutateAsync(body);
     }
-    setEditing(null);
+    resetForm();
   }
 
   const items = silencesQuery.data?.items ?? [];
@@ -162,7 +171,7 @@ export function SilencesPanel() {
         <div className="flex gap-2">
           <Button type="submit">{editing ? "保存静默" : "创建静默"}</Button>
           {editing ? (
-            <Button type="button" variant="outline" onClick={() => setEditing(null)}>
+            <Button type="button" variant="outline" onClick={resetForm}>
               取消编辑
             </Button>
           ) : null}
