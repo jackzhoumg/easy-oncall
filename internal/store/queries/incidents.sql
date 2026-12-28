@@ -152,5 +152,38 @@ insert into incident_events (incident_id, actor_id, source, action, detail)
 values ($1, $2, $3, $4, $5)
 returning *;
 
+-- name: ListIncidentEvents :many
+select * from incident_events
+where incident_id = $1
+order by created_at, id;
+
+-- name: ListIncidents :many
+select * from incidents
+where (sqlc.narg(service_id)::uuid is null or service_id = sqlc.narg(service_id))
+  and (sqlc.narg(severity)::text is null or severity = sqlc.narg(severity))
+  and (sqlc.narg(status)::text is null or status = sqlc.narg(status))
+order by updated_at desc, id desc
+limit sqlc.arg(limit_count) offset sqlc.arg(offset_count);
+
+-- name: CountIncidents :one
+select count(*) from incidents
+where (sqlc.narg(service_id)::uuid is null or service_id = sqlc.narg(service_id))
+  and (sqlc.narg(severity)::text is null or severity = sqlc.narg(severity))
+  and (sqlc.narg(status)::text is null or status = sqlc.narg(status));
+
+-- name: UpdateIncidentLocked :one
+update incidents
+set status = $3,
+    assignee_id = $4,
+    acknowledged_at = $5,
+    resolved_at = $6,
+    snoozed_until = $7,
+    resolve_reason = $8,
+    updated_at = $9,
+    version = version + 1
+where id = $1
+  and version = $2
+returning *;
+
 -- name: LockService :one
 select * from services where id = $1 for update;

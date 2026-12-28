@@ -68,6 +68,26 @@ func (q *Queries) AutoResolveIncident(ctx context.Context, arg AutoResolveIncide
 	return i, err
 }
 
+const countIncidents = `-- name: CountIncidents :one
+select count(*) from incidents
+where ($1::uuid is null or service_id = $1)
+  and ($2::text is null or severity = $2)
+  and ($3::text is null or status = $3)
+`
+
+type CountIncidentsParams struct {
+	ServiceID pgtype.UUID
+	Severity  pgtype.Text
+	Status    pgtype.Text
+}
+
+func (q *Queries) CountIncidents(ctx context.Context, arg CountIncidentsParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countIncidents, arg.ServiceID, arg.Severity, arg.Status)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countRecentIncidentsByService = `-- name: CountRecentIncidentsByService :one
 select count(*) from incidents
 where service_id = $1
@@ -502,6 +522,101 @@ func (q *Queries) ListAlertsByIncident(ctx context.Context, incidentID pgtype.UU
 	return items, nil
 }
 
+const listIncidentEvents = `-- name: ListIncidentEvents :many
+select id, incident_id, actor_id, source, action, detail, created_at from incident_events
+where incident_id = $1
+order by created_at, id
+`
+
+func (q *Queries) ListIncidentEvents(ctx context.Context, incidentID pgtype.UUID) ([]IncidentEvent, error) {
+	rows, err := q.db.Query(ctx, listIncidentEvents, incidentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []IncidentEvent
+	for rows.Next() {
+		var i IncidentEvent
+		if err := rows.Scan(
+			&i.ID,
+			&i.IncidentID,
+			&i.ActorID,
+			&i.Source,
+			&i.Action,
+			&i.Detail,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listIncidents = `-- name: ListIncidents :many
+select id, service_id, fingerprint, alert_name, title, severity, status, assignee_id, acknowledged_at, resolved_at, snoozed_until, monitor_recovered, resolve_reason, occurrence_count, version, created_at, updated_at from incidents
+where ($1::uuid is null or service_id = $1)
+  and ($2::text is null or severity = $2)
+  and ($3::text is null or status = $3)
+order by updated_at desc, id desc
+limit $4 offset $5
+`
+
+type ListIncidentsParams struct {
+	ServiceID   pgtype.UUID
+	Severity    pgtype.Text
+	Status      pgtype.Text
+	LimitCount  int32
+	OffsetCount int32
+}
+
+func (q *Queries) ListIncidents(ctx context.Context, arg ListIncidentsParams) ([]Incident, error) {
+	rows, err := q.db.Query(ctx, listIncidents,
+		arg.ServiceID,
+		arg.Severity,
+		arg.Status,
+		arg.LimitCount,
+		arg.OffsetCount,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Incident
+	for rows.Next() {
+		var i Incident
+		if err := rows.Scan(
+			&i.ID,
+			&i.ServiceID,
+			&i.Fingerprint,
+			&i.AlertName,
+			&i.Title,
+			&i.Severity,
+			&i.Status,
+			&i.AssigneeID,
+			&i.AcknowledgedAt,
+			&i.ResolvedAt,
+			&i.SnoozedUntil,
+			&i.MonitorRecovered,
+			&i.ResolveReason,
+			&i.OccurrenceCount,
+			&i.Version,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listSuppressedIncidents = `-- name: ListSuppressedIncidents :many
 select id, service_id, fingerprint, alert_name, title, severity, status, assignee_id, acknowledged_at, resolved_at, snoozed_until, monitor_recovered, resolve_reason, occurrence_count, version, created_at, updated_at from incidents
 where status = 'Suppressed'
@@ -728,6 +843,68 @@ func (q *Queries) TouchIncidentOccurrence(ctx context.Context, arg TouchIncident
 		arg.ID,
 		arg.Title,
 		arg.Severity,
+		arg.UpdatedAt,
+	)
+	var i Incident
+	err := row.Scan(
+		&i.ID,
+		&i.ServiceID,
+		&i.Fingerprint,
+		&i.AlertName,
+		&i.Title,
+		&i.Severity,
+		&i.Status,
+		&i.AssigneeID,
+		&i.AcknowledgedAt,
+		&i.ResolvedAt,
+		&i.SnoozedUntil,
+		&i.MonitorRecovered,
+		&i.ResolveReason,
+		&i.OccurrenceCount,
+		&i.Version,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const updateIncidentLocked = `-- name: UpdateIncidentLocked :one
+update incidents
+set status = $3,
+    assignee_id = $4,
+    acknowledged_at = $5,
+    resolved_at = $6,
+    snoozed_until = $7,
+    resolve_reason = $8,
+    updated_at = $9,
+    version = version + 1
+where id = $1
+  and version = $2
+returning id, service_id, fingerprint, alert_name, title, severity, status, assignee_id, acknowledged_at, resolved_at, snoozed_until, monitor_recovered, resolve_reason, occurrence_count, version, created_at, updated_at
+`
+
+type UpdateIncidentLockedParams struct {
+	ID             pgtype.UUID
+	Version        int32
+	Status         string
+	AssigneeID     pgtype.UUID
+	AcknowledgedAt pgtype.Timestamptz
+	ResolvedAt     pgtype.Timestamptz
+	SnoozedUntil   pgtype.Timestamptz
+	ResolveReason  pgtype.Text
+	UpdatedAt      pgtype.Timestamptz
+}
+
+func (q *Queries) UpdateIncidentLocked(ctx context.Context, arg UpdateIncidentLockedParams) (Incident, error) {
+	row := q.db.QueryRow(ctx, updateIncidentLocked,
+		arg.ID,
+		arg.Version,
+		arg.Status,
+		arg.AssigneeID,
+		arg.AcknowledgedAt,
+		arg.ResolvedAt,
+		arg.SnoozedUntil,
+		arg.ResolveReason,
 		arg.UpdatedAt,
 	)
 	var i Incident
