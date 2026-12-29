@@ -68,3 +68,13 @@ set credential_hash = $2,
 where probe_id = $1
   and registered_at is null
 returning *;
+
+-- name: GetProbeCredential :one
+select * from probe_credentials where probe_id = $1;
+
+-- name: RotateProbeRegisterToken :one
+update probe_credentials
+set register_token_hash = $2
+where probe_id = $1
+  and registered_at is null
+returning *;

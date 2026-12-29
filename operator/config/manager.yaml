@@ -1,0 +1,62 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: easy-oncall-operator
+  namespace: easy-oncall
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: easy-oncall-operator
+  template:
+    metadata:
+      labels:
+        app: easy-oncall-operator
+    spec:
+      serviceAccountName: easy-oncall-operator
+      automountServiceAccountToken: true
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: manager
+          image: easy-oncall-operator:0.3.0
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: EASYONCALL_API_URL
+              value: http://easy-oncall-api.easy-oncall.svc:8080
+            - name: EASYONCALL_API_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: easy-oncall-api
+                  key: token
+            - name: EASYONCALL_PROBE_IMAGE
+              value: easy-oncall-probe:0.3.0
+            - name: EASYONCALL_PROBE_NAMESPACE
+              value: easy-oncall
+          ports:
+            - containerPort: 8082
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: 8082
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8082
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 300m
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 65532
+            capabilities:
+              drop: ["ALL"]

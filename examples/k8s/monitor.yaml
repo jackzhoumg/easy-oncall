@@ -1,0 +1,38 @@
+apiVersion: oncall.easy.dev/v1alpha1
+kind: Probe
+metadata:
+  name: in-cluster
+spec:
+  location: internal
+  allowPrivateTargets: true
+---
+apiVersion: oncall.easy.dev/v1alpha1
+kind: Monitor
+metadata:
+  name: checkout-api
+  namespace: prod
+spec:
+  type: http
+  interval: 30s
+  timeout: 5s
+  probes: ["in-cluster"]
+  http:
+    url: http://checkout.prod.svc:8080/healthz
+    method: GET
+    expectedStatus: [200]
+  alert:
+    service: checkout
+    severity: P2
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: checkout
+  namespace: prod
+  annotations:
+    oncall.easy.dev/enabled: "true"
+spec:
+  selector:
+    app: checkout
+  ports:
+    - port: 8080

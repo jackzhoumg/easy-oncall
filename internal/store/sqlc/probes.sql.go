@@ -153,6 +153,22 @@ func (q *Queries) GetProbeByName(ctx context.Context, name string) (Probe, error
 	return i, err
 }
 
+const getProbeCredential = `-- name: GetProbeCredential :one
+select probe_id, register_token_hash, credential_hash, registered_at from probe_credentials where probe_id = $1
+`
+
+func (q *Queries) GetProbeCredential(ctx context.Context, probeID pgtype.UUID) (ProbeCredential, error) {
+	row := q.db.QueryRow(ctx, getProbeCredential, probeID)
+	var i ProbeCredential
+	err := row.Scan(
+		&i.ProbeID,
+		&i.RegisterTokenHash,
+		&i.CredentialHash,
+		&i.RegisteredAt,
+	)
+	return i, err
+}
+
 const getProbeCredentialByHash = `-- name: GetProbeCredentialByHash :one
 select probe_id, register_token_hash, credential_hash, registered_at from probe_credentials where credential_hash = $1
 `
@@ -323,6 +339,31 @@ func (q *Queries) MarkStaleProbesOffline(ctx context.Context, lastHeartbeatAt pg
 		return nil, err
 	}
 	return items, nil
+}
+
+const rotateProbeRegisterToken = `-- name: RotateProbeRegisterToken :one
+update probe_credentials
+set register_token_hash = $2
+where probe_id = $1
+  and registered_at is null
+returning probe_id, register_token_hash, credential_hash, registered_at
+`
+
+type RotateProbeRegisterTokenParams struct {
+	ProbeID           pgtype.UUID
+	RegisterTokenHash string
+}
+
+func (q *Queries) RotateProbeRegisterToken(ctx context.Context, arg RotateProbeRegisterTokenParams) (ProbeCredential, error) {
+	row := q.db.QueryRow(ctx, rotateProbeRegisterToken, arg.ProbeID, arg.RegisterTokenHash)
+	var i ProbeCredential
+	err := row.Scan(
+		&i.ProbeID,
+		&i.RegisterTokenHash,
+		&i.CredentialHash,
+		&i.RegisteredAt,
+	)
+	return i, err
 }
 
 const updateProbe = `-- name: UpdateProbe :one

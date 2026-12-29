@@ -24,6 +24,15 @@ type Alert struct {
 	OccurrenceCount int32
 }
 
+type ApiToken struct {
+	ID          pgtype.UUID
+	UserID      pgtype.UUID
+	Name        string
+	TokenHash   string
+	TokenSuffix string
+	CreatedAt   pgtype.Timestamptz
+}
+
 type EscalationPolicy struct {
 	ID                 pgtype.UUID
 	Name               string

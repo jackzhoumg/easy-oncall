@@ -185,6 +185,45 @@ func (s *Server) createProbeWithToken(r *http.Request, name, location string, al
 	return probe, plain, nil
 }
 
+// handleRotateProbeRegisterToken 给尚未注册的 Probe 换发一次性注册令牌。
+// Operator 重启后如果 Secret 丢了，可以重新拿到令牌，而不必删掉平台上的 Probe。
+func (s *Server) handleRotateProbeRegisterToken(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_id")
+		return
+	}
+	probe, err := s.queries.GetProbe(r.Context(), id)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "not_found")
+		return
+	}
+	cred, err := s.queries.GetProbeCredential(r.Context(), id)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "not_found")
+		return
+	}
+	if cred.RegisteredAt.Valid {
+		writeError(w, http.StatusConflict, "already_registered")
+		return
+	}
+	plain, hash, err := auth.NewToken()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error")
+		return
+	}
+	if _, err := s.queries.RotateProbeRegisterToken(r.Context(), sqlc.RotateProbeRegisterTokenParams{
+		ProbeID: id, RegisterTokenHash: hash,
+	}); err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error")
+		return
+	}
+	resp := probeDetail(probe, 0)
+	resp.RegisterToken = plain
+	resp.InstallCommand = probeInstallCommand(plain)
+	writeJSON(w, http.StatusOK, resp)
+}
+
 func probeInstallCommand(token string) string {
 	base := os.Getenv("EASYONCALL_PUBLIC_URL")
 	if base == "" {

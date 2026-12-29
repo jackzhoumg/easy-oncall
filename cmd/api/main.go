@@ -41,6 +41,10 @@ func main() {
 	if err := srv.BootstrapProbeDefaults(context.Background()); err != nil {
 		log.Fatal(err)
 	}
+	// Terraform / Operator 用机器令牌调管理 API。环境变量有值时登记成 admin 的 bootstrap 令牌。
+	if err := srv.BootstrapAPIToken(context.Background()); err != nil {
+		log.Fatal(err)
+	}
 
 	log.Printf("listening on %s", cfg.HTTPAddr)
 	if err := http.ListenAndServe(cfg.HTTPAddr, srv.Handler()); err != nil {
