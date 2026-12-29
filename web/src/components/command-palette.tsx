@@ -29,7 +29,7 @@ const pages = [
  * 故障列表只在面板打开时请求（enabled: open），避免壳层一挂载就打接口。
  * queryKey 复用 incidentKeys，这样认领后 invalidate 也能刷新面板里的结果。
  */
-export function CommandPalette() {
+export function CommandPalette({ onLogout }: { onLogout?: () => void }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const navigate = useNavigate();
@@ -56,6 +56,13 @@ export function CommandPalette() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  // 顶栏搜索框点一下也打开面板，不必先记住快捷键。
+  useEffect(() => {
+    const openPalette = () => setOpen(true);
+    window.addEventListener("easy-oncall-open-palette", openPalette);
+    return () => window.removeEventListener("easy-oncall-open-palette", openPalette);
   }, []);
 
   const needle = query.trim().toLowerCase();
@@ -159,6 +166,20 @@ export function CommandPalette() {
             </CommandItem>
           ))}
         </CommandGroup>
+        {onLogout ? (
+          <CommandGroup heading="账号">
+            <CommandItem
+              value="退出登录"
+              onSelect={() => {
+                setOpen(false);
+                setQuery("");
+                onLogout();
+              }}
+            >
+              退出登录
+            </CommandItem>
+          </CommandGroup>
+        ) : null}
       </CommandList>
     </CommandDialog>
   );

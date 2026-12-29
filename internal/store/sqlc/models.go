@@ -224,6 +224,36 @@ type NotificationDelivery struct {
 	ResponseCode pgtype.Text
 }
 
+type OidcLoginState struct {
+	State        string
+	Nonce        string
+	CodeVerifier string
+	RedirectUri  string
+	ExpiresAt    pgtype.Timestamptz
+}
+
+type OidcSetting struct {
+	ID                     bool
+	Enabled                bool
+	Issuer                 string
+	ClientID               string
+	ClientSecretCiphertext []byte
+	EmailClaim             string
+	UsernameClaim          string
+	PhoneClaim             string
+	SubjectClaim           string
+	Scopes                 []string
+	AutoCreate             bool
+	ForceSso               bool
+	SyncRoles              bool
+	RoleClaim              string
+	DefaultRoles           []string
+	SyncTeams              bool
+	TeamClaim              string
+	DefaultTeamIds         []pgtype.UUID
+	UpdatedAt              pgtype.Timestamptz
+}
+
 type Probe struct {
 	ID                  pgtype.UUID
 	Name                string
@@ -342,6 +372,14 @@ type User struct {
 	Phone        pgtype.Text
 	CreatedAt    pgtype.Timestamptz
 	UpdatedAt    pgtype.Timestamptz
+	Email        pgtype.Text
+}
+
+type UserOidcIdentity struct {
+	Issuer    string
+	Subject   string
+	UserID    pgtype.UUID
+	CreatedAt pgtype.Timestamptz
 }
 
 type WeeklyReport struct {

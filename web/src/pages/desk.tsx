@@ -1,4 +1,5 @@
 import { useQueries } from "@tanstack/react-query";
+import { Bell, Inbox, UserRound } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { errorCopy, forbiddenCopy, StatusNotice } from "@/components/status-notice";
 import { Button } from "@/components/ui/button";
@@ -138,55 +139,82 @@ export function DeskPage() {
   const actionFailed = mutations.ack.isError || mutations.resolve.isError || mutations.snooze.isError;
 
   return (
-    <section className="space-y-5">
+    <section className="space-y-4">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h1 className="text-2xl font-semibold">值班台</h1>
-          <p className="mt-1 text-sm text-muted-foreground">先看待认领和即将升级，行内即可认领或关闭。</p>
+          <p className="mt-1 max-w-xl text-sm text-muted-foreground">先看待认领和即将升级，行内即可认领或关闭。</p>
         </div>
-        <p className="font-data text-sm text-muted-foreground">Asia/Shanghai</p>
+        <p className="font-data text-xs text-muted-foreground">快捷键 A 认领，R 关闭</p>
       </div>
 
-      {/* 当前值班人：对每张排班并行请求 /oncall。400 表示此刻算不出人，不是网络失败。 */}
-      <div className="border border-border bg-card px-4 py-3">
-        <p className="text-xs text-muted-foreground">当前值班人</p>
-        {schedulesQuery.isLoading ? (
-          <p className="mt-1 text-sm text-muted-foreground">正在读取排班</p>
-        ) : schedulesQuery.isError ? (
-          <div className="mt-2 space-y-2">
-            <StatusNotice title="排班加载失败" nextStep={errorCopy.schedules} />
-            <Button type="button" variant="outline" onClick={() => void schedulesQuery.refetch()}>
-              重试
-            </Button>
-          </div>
-        ) : scheduleIds.length === 0 ? (
-          <StatusNotice
-            title="当前没有值班人"
-            nextStep="请管理员创建排班。创建后这里会显示当前值班人，你也可以先处理下方故障。"
-          />
-        ) : oncallPending ? (
-          <p className="mt-1 text-sm text-muted-foreground">正在读取值班人</p>
-        ) : oncallError ? (
-          <div className="mt-2 space-y-2">
-            <StatusNotice title="值班人加载失败" nextStep={errorCopy.oncall} />
-            <Button
+      {/* 状态卡：值班人和未关闭计数分开，点计数会滚到对应队列。 */}
+      <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
+        <div className="surface px-4 py-3">
+          <p className="text-xs font-medium text-muted-foreground">当前值班人</p>
+          {schedulesQuery.isLoading ? (
+            <p className="mt-1 text-sm text-muted-foreground">正在读取排班</p>
+          ) : schedulesQuery.isError ? (
+            <div className="mt-2 space-y-2">
+              <StatusNotice title="排班加载失败" nextStep={errorCopy.schedules} />
+              <Button type="button" variant="outline" onClick={() => void schedulesQuery.refetch()}>
+                重试
+              </Button>
+            </div>
+          ) : scheduleIds.length === 0 ? (
+            <StatusNotice
+              compact
+              title="当前没有值班人"
+              nextStep="请管理员创建排班。创建后这里会显示当前值班人，你也可以先处理下方故障。"
+            />
+          ) : oncallPending ? (
+            <p className="mt-1 text-sm text-muted-foreground">正在读取值班人</p>
+          ) : oncallError ? (
+            <div className="mt-2 space-y-2">
+              <StatusNotice title="值班人加载失败" nextStep={errorCopy.oncall} />
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => {
+                  for (const query of oncallQueries) void query.refetch();
+                }}
+              >
+                重试
+              </Button>
+            </div>
+          ) : oncallNames.length === 0 ? (
+            <StatusNotice
+              compact
+              title="当前没有值班人"
+              nextStep="排班已存在，但此刻算不出值班人。请管理员检查参与人和开始时间，或先处理未认领故障。"
+            />
+          ) : (
+            <p className="mt-1 text-lg font-semibold tracking-tight">{oncallNames.join("、")}</p>
+          )}
+        </div>
+        {[
+          { label: "未认领", count: escalating.length, target: "desk-escalating", icon: Bell, tone: "text-unacked" },
+          { label: "分给我", count: mine.length, target: "desk-mine", icon: UserRound, tone: "text-signal" },
+          { label: "未关闭", count: open.length, target: "desk-open", icon: Inbox, tone: "text-p3" },
+        ].map((item) => {
+          const Icon = item.icon;
+          return (
+            <button
+              key={item.label}
               type="button"
-              variant="outline"
-              onClick={() => {
-                for (const query of oncallQueries) void query.refetch();
-              }}
+              className="surface flex items-center justify-between px-4 py-3.5 text-left hover:border-signal/40"
+              onClick={() => document.getElementById(item.target)?.scrollIntoView({ behavior: "smooth", block: "start" })}
             >
-              重试
-            </Button>
-          </div>
-        ) : oncallNames.length === 0 ? (
-          <StatusNotice
-            title="当前没有值班人"
-            nextStep="排班已存在，但此刻算不出值班人。请管理员检查参与人和开始时间，或先处理未认领故障。"
-          />
-        ) : (
-          <p className="mt-1 text-lg font-semibold">{oncallNames.join("、")}</p>
-        )}
+              <span>
+                <span className="block text-xs text-muted-foreground">{item.label}</span>
+                <span className="mt-1 block font-data text-3xl tabular-nums">{item.count}</span>
+              </span>
+              <span className={`grid size-10 place-items-center rounded-lg bg-muted ${item.tone}`}>
+                <Icon className="size-4" aria-hidden="true" />
+              </span>
+            </button>
+          );
+        })}
       </div>
 
       {loading ? <p className="text-sm text-muted-foreground">正在加载值班台</p> : null}

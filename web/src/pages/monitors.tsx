@@ -23,12 +23,12 @@ export function MonitorsPage() {
   return (
     <section className="space-y-4">
       <div>
-        <h1 className="text-2xl font-semibold">拨测</h1>
+        <h1 className="text-xl font-semibold">拨测</h1>
         <p className="mt-1 text-sm text-muted-foreground">从指定 Probe 检查服务是否可用。失败后会进入值班台。</p>
       </div>
-      <div className="flex flex-wrap gap-2">
+      <div className="flex flex-wrap gap-1">
         {sections.map((item) => (
-          <Button key={item.id} type="button" variant={section === item.id ? "default" : "outline"} onClick={() => setSection(item.id)}>
+          <Button key={item.id} type="button" variant={section === item.id ? "default" : "ghost"} onClick={() => setSection(item.id)}>
             {item.label}
           </Button>
         ))}
@@ -91,6 +91,7 @@ function MonitorPanel() {
       {items.length === 0 && !monitorsQuery.isLoading ? (
         <StatusNotice title="还没有 Monitor" nextStep={isAdmin ? "先创建 Probe，再添加一项 HTTP 或 Heartbeat 检查。" : "请管理员创建拨测后再查看。"} />
       ) : null}
+      {items.length > 0 ? (
       <div className="overflow-x-auto rounded-md border border-border bg-card">
         <table className="w-full text-left text-sm">
           <thead className="border-b border-border text-muted-foreground">
@@ -132,6 +133,7 @@ function MonitorPanel() {
           </tbody>
         </table>
       </div>
+      ) : null}
       {mutations.test.data ? (
         <p className="text-sm">{mutations.test.data.ok ? "本次检查成功" : `本次检查失败：${mutations.test.data.error ?? "unknown"}`}</p>
       ) : null}

@@ -65,24 +65,42 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid_credentials"})
 		return
 	}
+	// 强制 SSO 只限制普通成员。管理员仍可用本地密码登录，避免身份源故障时没人能改配置。
+	if user.Role != "admin" {
+		settings, err := s.queries.GetOIDCSettings(r.Context())
+		if err == nil && settings.Enabled && settings.ForceSso {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "sso_required"})
+			return
+		}
+	}
 
-	// 会话：明文 token 放 cookie，库里只存 SHA-256 哈希。
-	plain, hash, err := auth.NewToken()
-	if err != nil {
+	if err := s.issueSession(w, r, user); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal_error"})
 		return
 	}
 
+	writeJSON(w, http.StatusOK, userResponse{
+		ID:          formatUUID(user.ID),
+		Username:    user.Username,
+		Role:        user.Role,
+		DisplayName: user.DisplayName,
+	})
+}
+
+// issueSession 创建服务端会话并写入 HttpOnly Cookie。本地登录和 OIDC 登录共用这一步。
+func (s *Server) issueSession(w http.ResponseWriter, r *http.Request, user sqlc.User) error {
+	plain, hash, err := auth.NewToken()
+	if err != nil {
+		return err
+	}
 	expires := time.Now().Add(sessionTTLHours * time.Hour)
 	if _, err := s.queries.CreateSession(r.Context(), sqlc.CreateSessionParams{
 		UserID:    user.ID,
 		TokenHash: hash,
 		ExpiresAt: pgtype.Timestamptz{Time: expires, Valid: true},
 	}); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal_error"})
-		return
+		return err
 	}
-
 	http.SetCookie(w, &http.Cookie{
 		Name:     s.cfg.SessionCookieName,
 		Value:    plain,
@@ -92,13 +110,29 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		MaxAge:   int((sessionTTLHours * time.Hour).Seconds()),
 		Expires:  expires,
 	})
+	return nil
+}
 
-	writeJSON(w, http.StatusOK, userResponse{
-		ID:          formatUUID(user.ID),
-		Username:    user.Username,
-		Role:        user.Role,
-		DisplayName: user.DisplayName,
+// handleLogout 作废当前会话并清掉浏览器 Cookie。
+// 没有 Cookie 也返回成功，方便前端在会话已经失效时仍能回到登录页。
+func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
+	if c, err := r.Cookie(s.cfg.SessionCookieName); err == nil && c.Value != "" {
+		if err := s.queries.DeleteSessionByTokenHash(r.Context(), auth.HashToken(c.Value)); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal_error"})
+			return
+		}
+	}
+
+	http.SetCookie(w, &http.Cookie{
+		Name:     s.cfg.SessionCookieName,
+		Value:    "",
+		Path:     "/",
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+		MaxAge:   -1,
+		Expires:  time.Unix(0, 0),
 	})
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // handleMe 返回当前登录用户。requireAuth 已保证 context 里有用户。

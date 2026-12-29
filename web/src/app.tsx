@@ -13,7 +13,7 @@ import { PublicStatusPage } from "@/pages/public-status";
 import { SchedulesPage } from "@/pages/schedules";
 import { SettingsPage } from "@/pages/settings";
 import { StatsPage } from "@/pages/stats";
-import { clearStoredUser, probeSession, storeUser, type SessionUser } from "@/lib/session";
+import { clearStoredUser, logoutRequest, probeSession, storeUser, type SessionUser } from "@/lib/session";
 
 // 全局 React Query 客户端。retry: false 表示失败立刻交给页面展示，避免值班台在网络抖动时反复打接口。
 const queryClient = new QueryClient({
@@ -25,12 +25,14 @@ const queryClient = new QueryClient({
 /** 已登录后的路由表。AppShell 提供侧栏，子路由通过 Outlet 渲染到主内容区。 */
 function AuthenticatedApp({
   user,
+  onLogout,
 }: {
   user: SessionUser | null;
+  onLogout: () => Promise<void>;
 }) {
   return (
     <Routes>
-      <Route element={<AppShell user={user} />}>
+      <Route element={<AppShell user={user} onLogout={onLogout} />}>
         <Route index element={<DeskPage />} />
         <Route path="incidents" element={<IncidentsPage />} />
         <Route path="monitors" element={<MonitorsPage />} />
@@ -147,7 +149,20 @@ function AuthenticatedGate() {
     );
   }
 
-  return <AuthenticatedApp user={user} />;
+  return (
+    <AuthenticatedApp
+      user={user}
+      onLogout={async () => {
+        // 先让服务端作废 Cookie 会话，再清本地缓存和查询结果，避免退出后还能看到上一任的值班台。
+        await logoutRequest();
+        clearStoredUser();
+        queryClient.clear();
+        setAuthenticated(false);
+        setUser(null);
+        navigate("/");
+      }}
+    />
+  );
 }
 
 /** 应用根组件：先提供 React Query 缓存，再套主题，最后做会话门禁。 */

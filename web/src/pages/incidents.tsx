@@ -149,14 +149,14 @@ export function IncidentsPage() {
     <section className="space-y-4">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-semibold">故障</h1>
+          <h1 className="text-xl font-semibold">故障</h1>
           <p className="mt-1 text-sm text-muted-foreground">高密度列表。行内可认领、延时、关闭，详情从右侧打开。</p>
         </div>
         <p className="font-data text-sm text-muted-foreground">{total} 条</p>
       </div>
 
       {/* 手工创建：告警源没接上时，值班人也可以先开一条故障跟进。 */}
-      <form className="grid gap-3 border border-border bg-card p-4 md:grid-cols-4" onSubmit={(event) => void onCreate(event)}>
+      <form className="surface grid gap-3 p-4 md:grid-cols-4" onSubmit={(event) => void onCreate(event)}>
         <div className="space-y-1">
           <Label htmlFor="manual-incident-title">手工创建故障</Label>
           <Input
@@ -203,7 +203,7 @@ export function IncidentsPage() {
       </form>
 
       {/* 筛选：改服务/级别/状态会回到第 1 页，因为 queryKey 变了，React Query 会重新请求。 */}
-      <div className="flex flex-wrap gap-2">
+      <div className="surface flex flex-wrap gap-3 px-3 py-2">
         <label className="flex items-center gap-2 text-sm">
           服务
           <select

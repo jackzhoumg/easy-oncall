@@ -17,6 +17,7 @@ function defaultUserForm() {
     wecom_userid: "",
     feishu_open_id: "",
     phone: "",
+    email: "",
   };
 }
 
@@ -51,6 +52,7 @@ export function UsersPanel() {
       wecom_userid: user.wecom_userid ?? "",
       feishu_open_id: user.feishu_open_id ?? "",
       phone: user.phone ?? "",
+      email: user.email ?? "",
     });
   }
 
@@ -82,6 +84,7 @@ export function UsersPanel() {
           wecom_userid: form.wecom_userid,
           feishu_open_id: form.feishu_open_id,
           phone: form.phone,
+          email: form.email,
         },
       });
     } else {
@@ -93,6 +96,7 @@ export function UsersPanel() {
         wecom_userid: form.wecom_userid,
         feishu_open_id: form.feishu_open_id,
         phone: form.phone,
+        email: form.email,
       });
     }
     resetForm();
@@ -104,13 +108,13 @@ export function UsersPanel() {
     <section className="space-y-3">
       <div>
         <h2 className="text-base font-semibold">用户绑定</h2>
-        <p className="mt-1 text-sm text-muted-foreground">绑定企业微信 userid、飞书 open_id 和手机号后，才能收到应用私聊或被群机器人 @。</p>
+        <p className="mt-1 text-sm text-muted-foreground">绑定邮箱、企业微信 userid、飞书 open_id 和手机号后，才能匹配公司账号并收到应用私聊或被群机器人 @。</p>
       </div>
       {usersQuery.isLoading ? <p className="text-sm text-muted-foreground">正在加载用户</p> : null}
       {usersQuery.isError ? <StatusNotice title="用户加载失败" nextStep="检查网络后重试，或确认用户接口可用。" /> : null}
       {/* 用户列表：一眼能看出企微 / 飞书 / 手机是否已绑定，没绑就收不到对应通知。 */}
       {items.length > 0 ? (
-        <ul className="divide-y divide-border border border-border bg-card">
+        <ul className="divide-y divide-border rounded-md border border-border bg-card">
           {items.map((item) => (
             <li key={item.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-sm">
               <div>
@@ -119,7 +123,7 @@ export function UsersPanel() {
                   <span className="ml-2 font-data text-xs text-muted-foreground">{item.role}</span>
                 </p>
                 <p className="font-data text-xs text-muted-foreground">
-                  {item.username} · 企微 {item.wecom_userid || "未绑定"} · 飞书 {item.feishu_open_id || "未绑定"} · 手机{" "}
+                  {item.username} · 邮箱 {item.email || "未绑定"} · 企微 {item.wecom_userid || "未绑定"} · 飞书 {item.feishu_open_id || "未绑定"} · 手机{" "}
                   {item.phone || "未绑定"}
                 </p>
               </div>
@@ -133,7 +137,7 @@ export function UsersPanel() {
         <StatusNotice title="还没有用户" nextStep="先创建管理员和值班成员，再绑定 IM 身份。" />
       ) : null}
       {/* 用户表单：新建要填用户名和密码；编辑时用户名不可改。 */}
-      <form className="grid gap-3 border border-border bg-card p-4 md:grid-cols-2" onSubmit={(event) => void submit(event)}>
+      <form className="grid gap-3 rounded-md border border-border bg-card p-4 md:grid-cols-2" onSubmit={(event) => void submit(event)}>
         {!editing ? (
           <div className="space-y-1">
             <Label htmlFor="user-username">用户名</Label>
@@ -190,6 +194,15 @@ export function UsersPanel() {
         <div className="space-y-1">
           <Label htmlFor="user-phone">手机号</Label>
           <Input id="user-phone" className="font-data" value={form.phone} onChange={(event) => setForm({ ...form, phone: event.target.value })} />
+        </div>
+        <div className="space-y-1">
+          <Label htmlFor="user-email">邮箱</Label>
+          <Input
+            id="user-email"
+            className="font-data"
+            value={form.email}
+            onChange={(event) => setForm({ ...form, email: event.target.value })}
+          />
         </div>
         <div className="flex gap-2 md:col-span-2">
           <Button type="submit">{editing ? "保存绑定" : "创建用户"}</Button>

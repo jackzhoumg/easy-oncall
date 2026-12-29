@@ -1,17 +1,27 @@
 type StatusNoticeProps = {
   title: string;
   nextStep: string;
+  /** 值班台空面板用紧凑样式，避免三块空提示把真正的故障表挤下去。 */
+  compact?: boolean;
 };
 
 /**
  * 空状态 / 错误 / 无权限的统一提示。
  * title 说明发生了什么，nextStep 告诉值班人下一步该做什么，避免只丢一句“失败了”。
  */
-export function StatusNotice({ title, nextStep }: StatusNoticeProps) {
+export function StatusNotice({ title, nextStep, compact = false }: StatusNoticeProps) {
+  if (compact) {
+    return (
+      <div className="px-1 py-1">
+        <p className="text-sm text-foreground">{title}</p>
+        <p className="mt-0.5 text-xs leading-5 text-muted-foreground">{nextStep}</p>
+      </div>
+    );
+  }
   return (
-    <div className="border border-border bg-card px-4 py-3">
+    <div className="rounded-md border border-border border-l-2 border-l-signal bg-card px-3 py-2.5">
       <p className="text-sm font-medium text-foreground">{title}</p>
-      <p className="mt-1 text-sm text-muted-foreground">{nextStep}</p>
+      <p className="mt-0.5 text-sm leading-5 text-muted-foreground">{nextStep}</p>
     </div>
   );
 }

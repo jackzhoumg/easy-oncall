@@ -98,7 +98,7 @@ export function StatsPage() {
     <section className="space-y-5">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-semibold">统计</h1>
+          <h1 className="text-xl font-semibold">统计</h1>
           <p className="mt-1 text-sm text-muted-foreground">默认最近 7 天，可改时间范围并按服务过滤。</p>
         </div>
         <p className="font-data text-sm text-muted-foreground">Asia/Shanghai</p>
@@ -131,7 +131,7 @@ export function StatsPage() {
         </label>
       </div>
 
-      <section className="border border-border bg-card p-4">
+      <section className="surface p-4">
         <h2 className="text-base font-semibold">周报</h2>
         <p className="mt-1 text-sm text-muted-foreground">按 Asia/Shanghai 的自然周汇总上一周。打开本页时如果还没有，会自动补生成。</p>
         {weeklyQuery.isLoading ? <p className="mt-3 text-sm text-muted-foreground">正在加载周报</p> : null}
@@ -180,7 +180,7 @@ export function StatsPage() {
               ["升级率", formatPercent(data.escalate_rate)],
               ["自动关闭率", formatPercent(data.auto_resolve_rate)],
             ].map(([label, value]) => (
-              <div key={label} className="border border-border bg-card px-4 py-3">
+              <div key={label} className="surface px-4 py-3">
                 <p className="text-xs text-muted-foreground">{label}</p>
                 <p className="mt-1 font-data text-xl">{value}</p>
               </div>
@@ -189,7 +189,7 @@ export function StatsPage() {
 
           <div className="grid gap-4 xl:grid-cols-2">
             {/* fingerprint 是告警去重键。次数高说明同类告警反复进来，可回头看聚合窗口和忽略标签。 */}
-            <div className="border border-border bg-card p-4">
+            <div className="surface p-4">
               <h2 className="text-base font-semibold">最吵的 10 个 fingerprint</h2>
               {data.top_fingerprints.length === 0 ? (
                 <p className="mt-2 text-sm text-muted-foreground">这个窗口没有重复告警。换个时间范围或服务再看。</p>
@@ -217,7 +217,7 @@ export function StatsPage() {
             </div>
 
             {/* 按人统计认领次数和平均处理时长，用来看值班负荷是否集中在少数人身上。 */}
-            <div className="border border-border bg-card p-4">
+            <div className="surface p-4">
               <h2 className="text-base font-semibold">每人认领数</h2>
               {data.user_stats.length === 0 ? (
                 <p className="mt-2 text-sm text-muted-foreground">这个窗口还没有认领记录。处理故障后会出现在这里。</p>
@@ -239,24 +239,26 @@ export function StatsPage() {
                   </ResponsiveContainer>
                 </div>
               )}
-              <table className="mt-3 w-full text-sm">
-                <thead>
-                  <tr className="text-left text-muted-foreground">
-                    <th className="py-1 font-medium">处理人</th>
-                    <th className="py-1 font-medium">认领数</th>
-                    <th className="py-1 font-medium">平均处理时长</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {data.user_stats.map((item) => (
-                    <tr key={item.user_id} className="border-t border-border">
-                      <td className="py-1">{usersById.get(item.user_id) ?? item.user_id}</td>
-                      <td className="py-1 font-data">{item.ack_count}</td>
-                      <td className="py-1 font-data">{formatDuration(item.avg_handle_seconds)}</td>
+              {data.user_stats.length > 0 ? (
+                <table className="mt-3 w-full text-sm">
+                  <thead>
+                    <tr className="text-left text-muted-foreground">
+                      <th className="py-1 font-medium">处理人</th>
+                      <th className="py-1 font-medium">认领数</th>
+                      <th className="py-1 font-medium">平均处理时长</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody>
+                    {data.user_stats.map((item) => (
+                      <tr key={item.user_id} className="border-t border-border">
+                        <td className="py-1">{usersById.get(item.user_id) ?? item.user_id}</td>
+                        <td className="py-1 font-data">{item.ack_count}</td>
+                        <td className="py-1 font-data">{formatDuration(item.avg_handle_seconds)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              ) : null}
             </div>
           </div>
         </>

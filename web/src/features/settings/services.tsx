@@ -81,7 +81,7 @@ export function ServicesPanel() {
       ) : null}
       {/* 服务列表：展示聚合窗口和绑定的策略名，方便核对路由是否配对。 */}
       {items.length > 0 ? (
-        <ul className="divide-y divide-border border border-border bg-card">
+        <ul className="divide-y divide-border rounded-md border border-border bg-card">
           {items.map((item) => (
             <li key={item.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-sm">
               <div>
@@ -106,7 +106,7 @@ export function ServicesPanel() {
         </ul>
       ) : null}
       {/* 服务表单：策略决定通知谁；聚合窗口和忽略标签决定同类告警如何合成一条故障。 */}
-      <form className="grid gap-3 border border-border bg-card p-4 md:grid-cols-2" onSubmit={(event) => void submit(event)}>
+      <form className="grid gap-3 rounded-md border border-border bg-card p-4 md:grid-cols-2" onSubmit={(event) => void submit(event)}>
         <div className="space-y-1">
           <Label htmlFor="service-name">名称</Label>
           <Input id="service-name" value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} required />

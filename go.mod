@@ -3,10 +3,13 @@ module github.com/jackzhoumg/easy-oncall
 go 1.27.5
 
 require (
+	github.com/coreos/go-oidc/v3 v3.22.0
+	github.com/go-jose/go-jose/v4 v4.1.9
 	github.com/golang-migrate/migrate/v4 v4.20.1
 	github.com/jackc/pgx/v5 v5.14.1
 	golang.org/x/crypto v0.62.0
 	golang.org/x/net v0.65.0
+	golang.org/x/oauth2 v0.38.0
 )
 
 require (

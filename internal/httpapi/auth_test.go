@@ -79,8 +79,12 @@ func newTestServer(t *testing.T) *testServer {
 			notification_deliveries, jobs, silences, incident_events, incident_alerts,
 			incidents, alerts, schedule_overrides, schedules, notification_channels,
 			integrations, services, escalation_steps, escalation_policies,
-			team_members, teams, sessions, users
+			team_members, teams, sessions, users,
+			oidc_login_states, user_oidc_identities
 		restart identity cascade`); err != nil {
+		t.Fatal(err)
+	}
+	if err := resetOIDCSettings(ctx, db); err != nil {
 		t.Fatal(err)
 	}
 
@@ -333,8 +337,12 @@ func TestBootstrapAdminCreatesAdminWhenMissing(t *testing.T) {
 			notification_deliveries, jobs, silences, incident_events, incident_alerts,
 			incidents, alerts, schedule_overrides, schedules, notification_channels,
 			integrations, services, escalation_steps, escalation_policies,
-			team_members, teams, sessions, users
+			team_members, teams, sessions, users,
+			oidc_login_states, user_oidc_identities
 		restart identity cascade`); err != nil {
+		t.Fatal(err)
+	}
+	if err := resetOIDCSettings(ctx, db); err != nil {
 		t.Fatal(err)
 	}
 
@@ -405,6 +413,60 @@ func TestMeUnauthorizedWithInvalidCookie(t *testing.T) {
 	if res.Code != http.StatusUnauthorized {
 		t.Fatalf("got %d body %s", res.Code, res.Body.String())
 	}
+}
+
+func TestLogoutClearsSessionAndCookie(t *testing.T) {
+	srv := newTestServer(t)
+	cookie := login(t, srv, "admin", "admin-pass")
+
+	res := doJSON(t, srv, cookie, http.MethodPost, "/api/v1/logout", nil)
+	if res.Code != http.StatusNoContent {
+		t.Fatalf("logout got %d body %s", res.Code, res.Body.String())
+	}
+
+	cleared := sessionCookie(t, res, srv.CookieName)
+	if cleared.Value != "" || cleared.MaxAge >= 0 {
+		t.Fatalf("logout must expire the session cookie, got value=%q maxAge=%d", cleared.Value, cleared.MaxAge)
+	}
+
+	me := doJSON(t, srv, cookie, http.MethodGet, "/api/v1/me", nil)
+	if me.Code != http.StatusUnauthorized {
+		t.Fatalf("old session must stop working after logout, got %d body %s", me.Code, me.Body.String())
+	}
+}
+
+func TestLogoutWithoutCookieStillSucceeds(t *testing.T) {
+	srv := newTestServer(t)
+	res := doJSON(t, srv, "", http.MethodPost, "/api/v1/logout", nil)
+	if res.Code != http.StatusNoContent {
+		t.Fatalf("logout without cookie got %d body %s", res.Code, res.Body.String())
+	}
+}
+
+// resetOIDCSettings 把单点登录配置恢复成迁移默认值。oidc_settings 是单行表，truncate users 不会清掉它。
+func resetOIDCSettings(ctx context.Context, db *store.DB) error {
+	_, err := db.Exec(ctx, `
+		insert into oidc_settings (id) values (true)
+		on conflict (id) do update set
+		  enabled = false,
+		  issuer = '',
+		  client_id = '',
+		  client_secret_ciphertext = null,
+		  email_claim = 'email',
+		  username_claim = 'preferred_username',
+		  phone_claim = 'phone_number',
+		  subject_claim = 'sub',
+		  scopes = array['openid', 'profile', 'email', 'phone'],
+		  auto_create = false,
+		  force_sso = false,
+		  sync_roles = false,
+		  role_claim = 'roles',
+		  default_roles = '{}',
+		  sync_teams = false,
+		  team_claim = 'teams',
+		  default_team_ids = '{}',
+		  updated_at = now()`)
+	return err
 }
 
 func TestMeSessionLookupFailureIsNotUnauthorized(t *testing.T) {

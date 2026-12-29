@@ -368,7 +368,7 @@ export function SchedulesPage() {
     <section className="space-y-5">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-semibold">排班</h1>
+          <h1 className="text-xl font-semibold">排班</h1>
           <p className="mt-1 text-sm text-muted-foreground">
             周视图覆盖未来 14 天，也可切换月视图。点击某一段即可做临时覆盖。编辑以桌面为主。
           </p>
@@ -429,7 +429,7 @@ export function SchedulesPage() {
       {selected ? (
         <div className="space-y-4">
           {/* 当前值班人来自后端 /oncall，不是前端自己按轮转算，保证和通知目标一致。 */}
-          <div className="border border-border bg-card px-4 py-3">
+          <div className="rounded-md border border-border bg-card px-4 py-3">
             <p className="text-xs text-muted-foreground">当前值班人</p>
             {oncallQuery.isLoading ? (
               <p className="mt-1 text-sm text-muted-foreground">正在读取值班人</p>
@@ -484,7 +484,7 @@ export function SchedulesPage() {
             {(overridesQuery.data ?? []).length === 0 && !overridesQuery.isError ? (
               <StatusNotice title="还没有覆盖" nextStep="点击时间轴上的某一段，指定替班人和时间窗口。" />
             ) : (
-              <ul className="divide-y divide-border border border-border bg-card">
+              <ul className="divide-y divide-border rounded-md border border-border bg-card">
                 {(overridesQuery.data ?? []).map((item) => {
                   const ended = overrideEnded(item);
                   return (
@@ -534,7 +534,7 @@ export function SchedulesPage() {
 
       {/* 覆盖表单：datetime-local 填的是上海本地时间，submitOverride 再转 UTC。 */}
       {overrideDraft && selected ? (
-        <form className="space-y-3 border border-border bg-card p-4" onSubmit={(event) => void submitOverride(event)}>
+        <form className="space-y-3 rounded-md border border-border bg-card p-4" onSubmit={(event) => void submitOverride(event)}>
           <h2 className="text-base font-semibold">{overrideDraft.override ? "修改临时覆盖" : "新建临时覆盖"}</h2>
           <div className="grid gap-3 md:grid-cols-3">
             <label className="space-y-1 text-sm">
@@ -581,7 +581,7 @@ export function SchedulesPage() {
 
       {/* 排班表单仅管理员可见。参与人顺序即轮转顺序，勾选先后会影响谁先值班。 */}
       {isAdmin ? (
-        <form className="space-y-3 border border-border bg-card p-4" onSubmit={(event) => void submitSchedule(event)}>
+        <form className="space-y-3 rounded-md border border-border bg-card p-4" onSubmit={(event) => void submitSchedule(event)}>
           <h2 className="text-base font-semibold">{editingSchedule ? "编辑排班" : "创建排班"}</h2>
           <div className="grid gap-3 md:grid-cols-2">
             <div className="space-y-1">
@@ -687,7 +687,7 @@ export function SchedulesPage() {
         {(teamsQuery.data?.items ?? []).length === 0 && !teamsQuery.isLoading && !teamsQuery.isError ? (
           <StatusNotice title="还没有团队" nextStep={emptyCopy.teams} />
         ) : (
-          <ul className="divide-y divide-border border border-border bg-card">
+          <ul className="divide-y divide-border rounded-md border border-border bg-card">
             {(teamsQuery.data?.items ?? []).map((team) => (
               <li key={team.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-sm">
                 <div>
@@ -718,7 +718,7 @@ export function SchedulesPage() {
           </ul>
         )}
         {isAdmin ? (
-          <form className="space-y-3 border border-border bg-card p-4" onSubmit={(event) => void submitTeam(event)}>
+          <form className="space-y-3 rounded-md border border-border bg-card p-4" onSubmit={(event) => void submitTeam(event)}>
             <h3 className="text-sm font-semibold">{teamForm.id ? "编辑团队" : "创建团队"}</h3>
             <div className="space-y-1">
               <Label htmlFor="team-name">团队名称</Label>
@@ -772,7 +772,7 @@ export function SchedulesPage() {
         {(policiesQuery.data?.items ?? []).length === 0 && !policiesQuery.isError ? (
           <StatusNotice title="还没有升级策略" nextStep="请管理员创建至少一级策略，再把它绑到服务上。" />
         ) : (
-          <ul className="divide-y divide-border border border-border bg-card">
+          <ul className="divide-y divide-border rounded-md border border-border bg-card">
             {(policiesQuery.data?.items ?? []).map((policy) => (
               <li key={policy.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-sm">
                 <div>
@@ -801,7 +801,7 @@ export function SchedulesPage() {
         )}
 
         {isAdmin ? (
-          <form className="space-y-3 border border-border bg-card p-4" onSubmit={(event) => void submitPolicy(event)}>
+          <form className="space-y-3 rounded-md border border-border bg-card p-4" onSubmit={(event) => void submitPolicy(event)}>
             <h3 className="text-sm font-semibold">{policyForm.id ? "编辑升级策略" : "创建升级策略"}</h3>
             <div className="grid gap-3 md:grid-cols-2">
               <div className="space-y-1">

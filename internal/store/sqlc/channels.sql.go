@@ -147,7 +147,7 @@ func (q *Queries) GetNotificationChannel(ctx context.Context, id pgtype.UUID) (N
 }
 
 const getUserByFeishuOpenID = `-- name: GetUserByFeishuOpenID :one
-select id, username, password_hash, display_name, role, wecom_userid, feishu_open_id, phone, created_at, updated_at from users where feishu_open_id = $1
+select id, username, password_hash, display_name, role, wecom_userid, feishu_open_id, phone, created_at, updated_at, email from users where feishu_open_id = $1
 `
 
 func (q *Queries) GetUserByFeishuOpenID(ctx context.Context, feishuOpenID pgtype.Text) (User, error) {
@@ -164,12 +164,13 @@ func (q *Queries) GetUserByFeishuOpenID(ctx context.Context, feishuOpenID pgtype
 		&i.Phone,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Email,
 	)
 	return i, err
 }
 
 const getUserByWecomUserID = `-- name: GetUserByWecomUserID :one
-select id, username, password_hash, display_name, role, wecom_userid, feishu_open_id, phone, created_at, updated_at from users where wecom_userid = $1
+select id, username, password_hash, display_name, role, wecom_userid, feishu_open_id, phone, created_at, updated_at, email from users where wecom_userid = $1
 `
 
 func (q *Queries) GetUserByWecomUserID(ctx context.Context, wecomUserid pgtype.Text) (User, error) {
@@ -186,6 +187,7 @@ func (q *Queries) GetUserByWecomUserID(ctx context.Context, wecomUserid pgtype.T
 		&i.Phone,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Email,
 	)
 	return i, err
 }

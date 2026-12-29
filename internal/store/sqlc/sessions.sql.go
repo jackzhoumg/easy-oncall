@@ -36,8 +36,17 @@ func (q *Queries) CreateSession(ctx context.Context, arg CreateSessionParams) (S
 	return i, err
 }
 
+const deleteSessionByTokenHash = `-- name: DeleteSessionByTokenHash :exec
+delete from sessions where token_hash = $1
+`
+
+func (q *Queries) DeleteSessionByTokenHash(ctx context.Context, tokenHash string) error {
+	_, err := q.db.Exec(ctx, deleteSessionByTokenHash, tokenHash)
+	return err
+}
+
 const getUserBySessionTokenHash = `-- name: GetUserBySessionTokenHash :one
-select u.id, u.username, u.password_hash, u.display_name, u.role, u.wecom_userid, u.feishu_open_id, u.phone, u.created_at, u.updated_at
+select u.id, u.username, u.password_hash, u.display_name, u.role, u.wecom_userid, u.feishu_open_id, u.phone, u.created_at, u.updated_at, u.email
 from sessions s
 join users u on u.id = s.user_id
 where s.token_hash = $1 and s.expires_at > now()
@@ -57,6 +66,7 @@ func (q *Queries) GetUserBySessionTokenHash(ctx context.Context, tokenHash strin
 		&i.Phone,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Email,
 	)
 	return i, err
 }

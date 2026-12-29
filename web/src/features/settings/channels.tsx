@@ -118,7 +118,7 @@ export function ChannelsPanel() {
 
       {/* 渠道列表：密钥只显示末尾 4 位。可测试、启停、删除。 */}
       {items.length > 0 ? (
-        <ul className="divide-y divide-border border border-border bg-card">
+        <ul className="divide-y divide-border rounded-md border border-border bg-card">
           {items.map((item) => (
             <li key={item.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-sm">
               <div>
@@ -153,7 +153,7 @@ export function ChannelsPanel() {
       ) : null}
 
       {/* 新建渠道表单：先选类型，再只展示该类型需要的 Webhook 或应用密钥字段。 */}
-      <form className="space-y-3 border border-border bg-card p-4" onSubmit={(event) => void submit(event)}>
+      <form className="space-y-3 rounded-md border border-border bg-card p-4" onSubmit={(event) => void submit(event)}>
         <div className="grid gap-3 md:grid-cols-2">
           <div className="space-y-1">
             <Label htmlFor="channel-name">名称</Label>

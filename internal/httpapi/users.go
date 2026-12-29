@@ -3,6 +3,7 @@ package httpapi
 import (
 	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -19,6 +20,7 @@ type userDetailResponse struct {
 	WecomUserid  string `json:"wecom_userid,omitempty"`
 	FeishuOpenID string `json:"feishu_open_id,omitempty"`
 	Phone        string `json:"phone,omitempty"`
+	Email        string `json:"email,omitempty"`
 }
 
 // createUserRequest 是创建用户请求。密码只在创建时传入，入库前会 bcrypt 哈希。
@@ -30,6 +32,7 @@ type createUserRequest struct {
 	WecomUserid  string `json:"wecom_userid"`
 	FeishuOpenID string `json:"feishu_open_id"`
 	Phone        string `json:"phone"`
+	Email        string `json:"email"`
 }
 
 // updateUserRequest 是更新用户请求。空字段表示不改；Password 非空时单独更新哈希。
@@ -40,6 +43,7 @@ type updateUserRequest struct {
 	WecomUserid  string `json:"wecom_userid"`
 	FeishuOpenID string `json:"feishu_open_id"`
 	Phone        string `json:"phone"`
+	Email        string `json:"email"`
 }
 
 // teamResponse 是团队及其成员 ID 列表。升级步骤可以把 team 当作通知目标。
@@ -71,6 +75,7 @@ func userDetail(u sqlc.User) userDetailResponse {
 		WecomUserid:  textOrEmpty(u.WecomUserid),
 		FeishuOpenID: textOrEmpty(u.FeishuOpenID),
 		Phone:        textOrEmpty(u.Phone),
+		Email:        textOrEmpty(u.Email),
 	}
 }
 
@@ -132,6 +137,20 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 		}
 		writeError(w, http.StatusInternalServerError, "internal_error")
 		return
+	}
+	if email := strings.TrimSpace(req.Email); email != "" {
+		if err := s.queries.UpdateUserEmail(r.Context(), sqlc.UpdateUserEmailParams{
+			ID:    user.ID,
+			Email: optionalText(email),
+		}); err != nil {
+			if isUniqueViolation(err) {
+				writeError(w, http.StatusConflict, "conflict")
+				return
+			}
+			writeError(w, http.StatusInternalServerError, "internal_error")
+			return
+		}
+		user.Email = optionalText(email)
 	}
 	writeJSON(w, http.StatusCreated, userDetail(user))
 }
@@ -211,6 +230,19 @@ func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 	phone := existing.Phone
 	if req.Phone != "" {
 		phone = optionalText(req.Phone)
+	}
+	if email := strings.TrimSpace(req.Email); email != "" {
+		if err := s.queries.UpdateUserEmail(r.Context(), sqlc.UpdateUserEmailParams{
+			ID:    id,
+			Email: optionalText(email),
+		}); err != nil {
+			if isUniqueViolation(err) {
+				writeError(w, http.StatusConflict, "conflict")
+				return
+			}
+			writeError(w, http.StatusInternalServerError, "internal_error")
+			return
+		}
 	}
 	user, err := s.queries.UpdateUser(r.Context(), sqlc.UpdateUserParams{
 		ID:           id,
@@ -567,6 +599,16 @@ func (s *Server) handleDeleteTeam(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if refs > 0 {
+		writeError(w, http.StatusConflict, "conflict")
+		return
+	}
+	// 被选成 OIDC 默认团队的组不能删，否则新成员登录后会落到空团队。
+	oidcRefs, err := s.queries.CountOIDCDefaultTeamRefs(r.Context(), id)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error")
+		return
+	}
+	if oidcRefs > 0 {
 		writeError(w, http.StatusConflict, "conflict")
 		return
 	}

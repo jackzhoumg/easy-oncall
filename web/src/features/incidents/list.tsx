@@ -14,6 +14,15 @@ import {
   statusLabel,
   type Incident,
 } from "@/features/incidents/types";
+
+/** 状态芯片颜色。未认领用警示色，已关闭和已抑制退回中性，避免整表都在喊。 */
+const statusChipClass: Record<string, string> = {
+  Triggered: "border border-unacked/30 bg-unacked/15 text-unacked",
+  Acknowledged: "border border-signal/30 bg-signal/15 text-signal",
+  Snoozed: "border border-p3/30 bg-p3/15 text-p3",
+  Resolved: "border border-border bg-muted text-muted-foreground",
+  Suppressed: "border border-border bg-muted text-muted-foreground",
+};
 import { formatShanghai, isTypingTarget } from "@/lib/time";
 
 const features = tableFeatures({});
@@ -202,7 +211,14 @@ export function IncidentList({ items, onOpen, focusedId, onFocusId, hotkeys = tr
         }),
         helper.accessor("status", {
           header: "状态",
-          cell: (info) => <span className="text-sm">{statusLabel[String(info.getValue())] ?? String(info.getValue())}</span>,
+          cell: (info) => {
+            const status = String(info.getValue());
+            return (
+              <span className={`inline-flex rounded-sm px-1.5 py-0.5 text-xs font-medium ${statusChipClass[status] ?? "border border-border bg-muted text-muted-foreground"}`}>
+                {statusLabel[status] ?? status}
+              </span>
+            );
+          },
         }),
         helper.accessor("created_at", {
           header: "创建",
@@ -307,9 +323,9 @@ export function IncidentList({ items, onOpen, focusedId, onFocusId, hotkeys = tr
   return (
     <div className="space-y-2">
       {actionFailed ? <StatusNotice title="处理失败" nextStep={errorCopy.action} /> : null}
-      <div className="overflow-x-auto border border-border bg-card">
+      <div className="overflow-x-auto rounded-lg border border-border bg-background/40">
         <table className="w-full border-collapse text-left">
-        <thead className="border-b border-border bg-muted/60">
+        <thead className="border-b border-border bg-muted/80">
           {table.getHeaderGroups().map((headerGroup) => (
             <tr key={headerGroup.id}>
               {headerGroup.headers.map((header) => (
@@ -334,7 +350,7 @@ export function IncidentList({ items, onOpen, focusedId, onFocusId, hotkeys = tr
                 key={row.id}
                 tabIndex={0}
                 aria-selected={selected}
-                className={`cursor-pointer border-b border-border last:border-b-0 ${selected ? "bg-accent/70" : "hover:bg-muted/50"}`}
+                className={`cursor-pointer border-b border-border last:border-b-0 ${selected ? "bg-accent shadow-[inset_3px_0_0_0_var(--signal)]" : "hover:bg-muted/50"}`}
                 onClick={() => {
                   actionsRef.current?.openIncident(row.original.id);
                 }}

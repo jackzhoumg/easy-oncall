@@ -8,3 +8,6 @@ select u.*
 from sessions s
 join users u on u.id = s.user_id
 where s.token_hash = $1 and s.expires_at > now();
+
+-- name: DeleteSessionByTokenHash :exec
+delete from sessions where token_hash = $1;

@@ -13,10 +13,10 @@ const STORAGE_KEY = "easy-oncall-theme";
 // Context 默认 undefined，用来强制 useTheme 必须包在 ThemeProvider 里。
 const ThemeProviderContext = React.createContext<ThemeProviderState | undefined>(undefined);
 
-/** 从 localStorage 恢复主题。只有明确存了 dark 才用暗色，其它值都回落到浅色。 */
+/** 从 localStorage 恢复主题。值班台默认暗色；只有明确存了 light 才用浅色。 */
 function readStoredTheme(): Theme {
   const stored = localStorage.getItem(STORAGE_KEY);
-  return stored === "dark" ? "dark" : "light";
+  return stored === "light" ? "light" : "dark";
 }
 
 /** 把 light/dark 类名写到 <html> 上，Tailwind 的 dark: 变体靠这个类生效。 */

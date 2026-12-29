@@ -35,9 +35,9 @@ export function clearStoredUser() {
 
 /** 登录/探测专用错误。invalid_credentials 对应 401，load_failed 对应网络或其它失败。 */
 export class RequestError extends Error {
-  readonly kind: "invalid_credentials" | "load_failed";
+  readonly kind: "invalid_credentials" | "sso_required" | "load_failed";
 
-  constructor(kind: "invalid_credentials" | "load_failed") {
+  constructor(kind: "invalid_credentials" | "sso_required" | "load_failed") {
     super(kind);
     this.kind = kind;
     this.name = "RequestError";
@@ -81,8 +81,30 @@ export async function loginRequest(username: string, password: string): Promise<
   if (response.status === 401) {
     throw new RequestError("invalid_credentials");
   }
+  if (response.status === 403) {
+    throw new RequestError("sso_required");
+  }
   if (!response.ok) {
     throw new RequestError("load_failed");
   }
   return (await response.json()) as SessionUser;
+}
+
+/**
+ * 退出登录。服务端删除会话并清掉 HttpOnly Cookie，前端随后清掉展示用的用户缓存。
+ * Cookie 前端读不到，所以必须走这个接口，不能只清 sessionStorage。
+ */
+export async function logoutRequest(): Promise<void> {
+  let response: Response;
+  try {
+    response = await fetch("/api/v1/logout", {
+      method: "POST",
+      credentials: "include",
+    });
+  } catch {
+    throw new RequestError("load_failed");
+  }
+  if (!response.ok) {
+    throw new RequestError("load_failed");
+  }
 }

@@ -87,7 +87,8 @@ func newSendHarness(t *testing.T) *sendHarness {
 			notification_deliveries, jobs, silences, incident_events, incident_alerts,
 			incidents, alerts, schedule_overrides, schedules, notification_channels,
 			integrations, services, escalation_steps, escalation_policies,
-			team_members, teams, sessions, users
+			team_members, teams, sessions, users,
+			oidc_login_states, user_oidc_identities
 		restart identity cascade`); err != nil {
 		t.Fatal(err)
 	}

@@ -55,6 +55,29 @@ export type UserDetail = {
   wecom_userid?: string;
   feishu_open_id?: string;
   phone?: string;
+  email?: string;
+};
+
+/** OIDC 单点登录配置。client_secret 只写不读，列表接口只告诉前端是否已经保存过。 */
+export type OIDCSettings = {
+  enabled: boolean;
+  issuer: string;
+  client_id: string;
+  client_secret_set: boolean;
+  email_claim: string;
+  username_claim: string;
+  phone_claim: string;
+  subject_claim: string;
+  scopes: string[];
+  auto_create: boolean;
+  force_sso: boolean;
+  sync_roles: boolean;
+  role_claim: string;
+  default_roles: string[];
+  sync_teams: boolean;
+  team_claim: string;
+  default_team_ids: string[];
+  redirect_url: string;
 };
 
 /** 抑制规则：源故障仍打开时，盖住匹配的目标告警。equal_labels 要求两边标签值相同。 */
@@ -128,6 +151,14 @@ export function useServiceDetailsQuery() {
   return useQuery({
     queryKey: ["services"],
     queryFn: () => apiJson<ListResponse<ServiceDetail>>("/api/v1/services?page=1&page_size=100"),
+  });
+}
+
+/** OIDC 配置。回调地址由当前访问域名拼出，方便填到身份源。 */
+export function useOIDCSettingsQuery() {
+  return useQuery({
+    queryKey: ["settings", "oidc"],
+    queryFn: () => apiJson<OIDCSettings>("/api/v1/settings/oidc"),
   });
 }
 
@@ -248,6 +279,11 @@ export function useSettingsMutations() {
       apiJson<UserDetail>(`/api/v1/users/${id}`, { method: "PUT", body: JSON.stringify(body) }),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["users"] }),
   });
+  const saveOIDC = useMutation({
+    mutationFn: (body: unknown) =>
+      apiJson<OIDCSettings>("/api/v1/settings/oidc", { method: "PUT", body: JSON.stringify(body) }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["settings", "oidc"] }),
+  });
 
   const createSilence = useMutation({
     mutationFn: (body: unknown) =>
@@ -306,6 +342,7 @@ export function useSettingsMutations() {
     deleteService,
     createUser,
     updateUser,
+    saveOIDC,
     createSilence,
     updateSilence,
     deleteSilence,

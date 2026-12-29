@@ -97,7 +97,7 @@ function mockLoggedIn(user = adminUser) {
 beforeEach(() => {
   localStorage.clear();
   sessionStorage.clear();
-  document.documentElement.classList.remove("dark");
+  document.documentElement.classList.remove("dark", "light");
   mockFetch(() => jsonResponse(401, { error: "unauthorized" }));
 });
 
@@ -368,6 +368,80 @@ test("member settings actions show a no-permission next step", async () => {
   expect(await screen.findByText("你没有权限改设置。请联系管理员完成接入、渠道或用户配置。")).toBeInTheDocument();
 });
 
+test("logs out and returns to the login page", async () => {
+  const user = userEvent.setup();
+  let loggedIn = true;
+  mockFetch((input, init) => {
+    const url = requestUrl(input);
+    if (url.includes("/api/v1/logout") && init?.method === "POST") {
+      loggedIn = false;
+      return new Response(null, { status: 204 });
+    }
+    if (url.includes("/api/v1/me")) {
+      return loggedIn ? jsonResponse(200, adminUser) : jsonResponse(401, { error: "unauthorized" });
+    }
+    if (url.includes("/overrides")) {
+      return jsonResponse(200, []);
+    }
+    if (url.includes("/oncall")) {
+      return jsonResponse(400, { error: "invalid_schedule" });
+    }
+    if (url.includes("/api/v1/stats/overview")) {
+      return jsonResponse(200, {
+        alert_count: 0,
+        incident_count: 0,
+        noise_reduction: 0,
+        mtta_seconds: 0,
+        mttr_seconds: 0,
+        ack_rate: 0,
+        escalate_rate: 0,
+        auto_resolve_rate: 0,
+        top_fingerprints: [],
+        user_stats: [],
+      });
+    }
+    if (
+      url.includes("/api/v1/incidents") ||
+      url.includes("/api/v1/schedules") ||
+      url.includes("/api/v1/users") ||
+      url.includes("/api/v1/services") ||
+      url.includes("/api/v1/integrations") ||
+      url.includes("/api/v1/channels") ||
+      url.includes("/api/v1/silences") ||
+      url.includes("/api/v1/escalation-policies") ||
+      url.includes("/api/v1/teams")
+    ) {
+      return emptyList();
+    }
+    return jsonResponse(401, { error: "unauthorized" });
+  });
+
+  render(
+    <MemoryRouter initialEntries={["/"]}>
+      <App />
+    </MemoryRouter>,
+  );
+
+  await screen.findByRole("heading", { name: "值班台" });
+  await user.click(screen.getAllByRole("button", { name: "退出登录" })[0]);
+  expect(await screen.findByRole("heading", { name: "登录 Easy Oncall" })).toBeInTheDocument();
+  expect(sessionStorage.getItem("easy-oncall-user")).toBeNull();
+});
+
+test("login page explains the on-call pain and the platform response", async () => {
+  render(
+    <MemoryRouter initialEntries={["/"]}>
+      <App />
+    </MemoryRouter>,
+  );
+
+  expect(await screen.findByRole("heading", { name: "登录 Easy Oncall" })).toBeInTheDocument();
+  expect(screen.getByText("告警散落在多个群里，值班人很难判断自己有没有漏看。")).toBeInTheDocument();
+  expect(screen.getByText("未认领会按排班升级，避免故障停在没人处理的状态。")).toBeInTheDocument();
+  expect(screen.getByText("企业微信和飞书里可以直接认领、延时或关闭。")).toBeInTheDocument();
+  expect(screen.getByText("内外网拨测失败后，会自动进入同一套值班闭环。")).toBeInTheDocument();
+});
+
 test("theme toggle persists dark mode", async () => {
   const user = userEvent.setup();
   mockLoggedIn();
@@ -379,10 +453,10 @@ test("theme toggle persists dark mode", async () => {
   );
 
   await screen.findByRole("heading", { name: "值班台" });
-  expect(document.documentElement.classList.contains("dark")).toBe(false);
-  await user.click(screen.getByRole("button", { name: "切换到暗色" }));
+  expect(document.documentElement.classList.contains("dark")).toBe(true);
+  await user.click(screen.getByRole("button", { name: "切换到浅色" }));
   await waitFor(() => {
-    expect(document.documentElement.classList.contains("dark")).toBe(true);
+    expect(document.documentElement.classList.contains("dark")).toBe(false);
   });
-  expect(localStorage.getItem("easy-oncall-theme")).toBe("dark");
+  expect(localStorage.getItem("easy-oncall-theme")).toBe("light");
 });

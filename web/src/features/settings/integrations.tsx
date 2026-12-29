@@ -86,7 +86,7 @@ export function IntegrationsPanel({
 
       {/* 接入列表：可启停或删除。已有告警的接入删除会失败，页面用 StatusNotice 提示。 */}
       {items.length > 0 ? (
-        <ul className="divide-y divide-border border border-border bg-card">
+        <ul className="divide-y divide-border rounded-md border border-border bg-card">
           {items.map((item) => (
             <IntegrationRow
               key={item.id}
@@ -102,7 +102,7 @@ export function IntegrationsPanel({
       ) : null}
 
       {/* 新建接入：Alertmanager 和通用 Webhook 走不同路径，默认服务用于匹配不到路由时的兜底。 */}
-      <form className="grid gap-3 border border-border bg-card p-4 md:grid-cols-3" onSubmit={(event) => void submit(event)}>
+      <form className="grid gap-3 rounded-md border border-border bg-card p-4 md:grid-cols-3" onSubmit={(event) => void submit(event)}>
         <div className="space-y-1">
           <Label htmlFor="integration-name">名称</Label>
           <Input

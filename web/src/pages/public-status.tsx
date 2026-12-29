@@ -20,6 +20,7 @@ export function PublicStatusPage() {
   const page = query.data;
   return (
     <main className="mx-auto max-w-3xl space-y-4 p-6">
+      <p className="text-xs font-medium text-muted-foreground">Easy Oncall</p>
       <h1 className="text-2xl font-semibold">{page?.name ?? "状态页"}</h1>
       {(page?.monitors ?? []).map((monitor) => (
         <div key={monitor.name} className="rounded-md border border-border bg-card p-4">

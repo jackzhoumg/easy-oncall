@@ -4,6 +4,15 @@ insert into teams (name) values ($1) returning *;
 -- name: GetTeam :one
 select * from teams where id = $1;
 
+-- name: GetTeamByName :one
+select * from teams where name = $1;
+
+-- name: ListTeamIDsByUser :many
+select team_id from team_members where user_id = $1 order by team_id;
+
+-- name: CountOIDCDefaultTeamRefs :one
+select count(*) from oidc_settings where sqlc.arg(team_id)::uuid = any(default_team_ids);
+
 -- name: ListTeams :many
 select * from teams order by updated_at desc, id desc
 limit $1 offset $2;

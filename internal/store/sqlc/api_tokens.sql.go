@@ -59,7 +59,7 @@ func (q *Queries) DeleteAPIToken(ctx context.Context, arg DeleteAPITokenParams) 
 }
 
 const getUserByAPITokenHash = `-- name: GetUserByAPITokenHash :one
-select u.id, u.username, u.password_hash, u.display_name, u.role, u.wecom_userid, u.feishu_open_id, u.phone, u.created_at, u.updated_at
+select u.id, u.username, u.password_hash, u.display_name, u.role, u.wecom_userid, u.feishu_open_id, u.phone, u.created_at, u.updated_at, u.email
 from api_tokens t
 join users u on u.id = t.user_id
 where t.token_hash = $1
@@ -79,6 +79,7 @@ func (q *Queries) GetUserByAPITokenHash(ctx context.Context, tokenHash string) (
 		&i.Phone,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Email,
 	)
 	return i, err
 }

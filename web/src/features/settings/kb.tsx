@@ -54,7 +54,7 @@ export function KBPanel() {
         <StatusNotice title="还没有文章" nextStep="先写标题和处理步骤，再用 alertname= 限定适用的告警。" />
       ) : null}
       {items.length > 0 ? (
-        <ul className="divide-y divide-border border border-border bg-card">
+        <ul className="divide-y divide-border rounded-md border border-border bg-card">
           {items.map((item) => (
             <li key={item.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-sm">
               <div>
@@ -68,7 +68,7 @@ export function KBPanel() {
           ))}
         </ul>
       ) : null}
-      <form className="space-y-3 border border-border bg-card p-4" onSubmit={(event) => void submit(event)}>
+      <form className="space-y-3 rounded-md border border-border bg-card p-4" onSubmit={(event) => void submit(event)}>
         <div className="space-y-1">
           <Label htmlFor="kb-title">标题</Label>
           <Input id="kb-title" value={title} onChange={(event) => setTitle(event.target.value)} required />

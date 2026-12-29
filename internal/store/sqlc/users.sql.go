@@ -36,7 +36,7 @@ func (q *Queries) CountUsers(ctx context.Context) (int64, error) {
 const createUser = `-- name: CreateUser :one
 insert into users (username, password_hash, display_name, role, wecom_userid, feishu_open_id, phone)
 values ($1, $2, $3, $4, $5, $6, $7)
-returning id, username, password_hash, display_name, role, wecom_userid, feishu_open_id, phone, created_at, updated_at
+returning id, username, password_hash, display_name, role, wecom_userid, feishu_open_id, phone, created_at, updated_at, email
 `
 
 type CreateUserParams struct {
@@ -71,6 +71,7 @@ func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) (User, e
 		&i.Phone,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Email,
 	)
 	return i, err
 }
@@ -103,7 +104,7 @@ func (q *Queries) DeleteUserTeamMemberships(ctx context.Context, userID pgtype.U
 }
 
 const getFirstAdmin = `-- name: GetFirstAdmin :one
-select id, username, password_hash, display_name, role, wecom_userid, feishu_open_id, phone, created_at, updated_at from users where role = 'admin' order by created_at, id limit 1
+select id, username, password_hash, display_name, role, wecom_userid, feishu_open_id, phone, created_at, updated_at, email from users where role = 'admin' order by created_at, id limit 1
 `
 
 func (q *Queries) GetFirstAdmin(ctx context.Context) (User, error) {
@@ -120,12 +121,13 @@ func (q *Queries) GetFirstAdmin(ctx context.Context) (User, error) {
 		&i.Phone,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Email,
 	)
 	return i, err
 }
 
 const getFirstAdminExcluding = `-- name: GetFirstAdminExcluding :one
-select id, username, password_hash, display_name, role, wecom_userid, feishu_open_id, phone, created_at, updated_at from users where role = 'admin' and id <> $1 order by created_at, id limit 1
+select id, username, password_hash, display_name, role, wecom_userid, feishu_open_id, phone, created_at, updated_at, email from users where role = 'admin' and id <> $1 order by created_at, id limit 1
 `
 
 func (q *Queries) GetFirstAdminExcluding(ctx context.Context, id pgtype.UUID) (User, error) {
@@ -142,12 +144,36 @@ func (q *Queries) GetFirstAdminExcluding(ctx context.Context, id pgtype.UUID) (U
 		&i.Phone,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Email,
+	)
+	return i, err
+}
+
+const getUserByEmail = `-- name: GetUserByEmail :one
+select id, username, password_hash, display_name, role, wecom_userid, feishu_open_id, phone, created_at, updated_at, email from users where email = $1
+`
+
+func (q *Queries) GetUserByEmail(ctx context.Context, email pgtype.Text) (User, error) {
+	row := q.db.QueryRow(ctx, getUserByEmail, email)
+	var i User
+	err := row.Scan(
+		&i.ID,
+		&i.Username,
+		&i.PasswordHash,
+		&i.DisplayName,
+		&i.Role,
+		&i.WecomUserid,
+		&i.FeishuOpenID,
+		&i.Phone,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.Email,
 	)
 	return i, err
 }
 
 const getUserByID = `-- name: GetUserByID :one
-select id, username, password_hash, display_name, role, wecom_userid, feishu_open_id, phone, created_at, updated_at from users where id = $1
+select id, username, password_hash, display_name, role, wecom_userid, feishu_open_id, phone, created_at, updated_at, email from users where id = $1
 `
 
 func (q *Queries) GetUserByID(ctx context.Context, id pgtype.UUID) (User, error) {
@@ -164,12 +190,36 @@ func (q *Queries) GetUserByID(ctx context.Context, id pgtype.UUID) (User, error)
 		&i.Phone,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Email,
+	)
+	return i, err
+}
+
+const getUserByPhone = `-- name: GetUserByPhone :one
+select id, username, password_hash, display_name, role, wecom_userid, feishu_open_id, phone, created_at, updated_at, email from users where phone = $1
+`
+
+func (q *Queries) GetUserByPhone(ctx context.Context, phone pgtype.Text) (User, error) {
+	row := q.db.QueryRow(ctx, getUserByPhone, phone)
+	var i User
+	err := row.Scan(
+		&i.ID,
+		&i.Username,
+		&i.PasswordHash,
+		&i.DisplayName,
+		&i.Role,
+		&i.WecomUserid,
+		&i.FeishuOpenID,
+		&i.Phone,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.Email,
 	)
 	return i, err
 }
 
 const getUserByUsername = `-- name: GetUserByUsername :one
-select id, username, password_hash, display_name, role, wecom_userid, feishu_open_id, phone, created_at, updated_at from users where username = $1
+select id, username, password_hash, display_name, role, wecom_userid, feishu_open_id, phone, created_at, updated_at, email from users where username = $1
 `
 
 func (q *Queries) GetUserByUsername(ctx context.Context, username string) (User, error) {
@@ -186,6 +236,7 @@ func (q *Queries) GetUserByUsername(ctx context.Context, username string) (User,
 		&i.Phone,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Email,
 	)
 	return i, err
 }
@@ -215,7 +266,7 @@ func (q *Queries) ListAdminIDs(ctx context.Context) ([]pgtype.UUID, error) {
 }
 
 const listUsers = `-- name: ListUsers :many
-select id, username, password_hash, display_name, role, wecom_userid, feishu_open_id, phone, created_at, updated_at from users order by updated_at desc, id desc
+select id, username, password_hash, display_name, role, wecom_userid, feishu_open_id, phone, created_at, updated_at, email from users order by updated_at desc, id desc
 limit $1 offset $2
 `
 
@@ -244,6 +295,7 @@ func (q *Queries) ListUsers(ctx context.Context, arg ListUsersParams) ([]User, e
 			&i.Phone,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.Email,
 		); err != nil {
 			return nil, err
 		}
@@ -264,7 +316,7 @@ set display_name = $2,
     phone = $6,
     updated_at = now()
 where id = $1
-returning id, username, password_hash, display_name, role, wecom_userid, feishu_open_id, phone, created_at, updated_at
+returning id, username, password_hash, display_name, role, wecom_userid, feishu_open_id, phone, created_at, updated_at, email
 `
 
 type UpdateUserParams struct {
@@ -297,8 +349,23 @@ func (q *Queries) UpdateUser(ctx context.Context, arg UpdateUserParams) (User, e
 		&i.Phone,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Email,
 	)
 	return i, err
+}
+
+const updateUserEmail = `-- name: UpdateUserEmail :exec
+update users set email = $2, updated_at = now() where id = $1
+`
+
+type UpdateUserEmailParams struct {
+	ID    pgtype.UUID
+	Email pgtype.Text
+}
+
+func (q *Queries) UpdateUserEmail(ctx context.Context, arg UpdateUserEmailParams) error {
+	_, err := q.db.Exec(ctx, updateUserEmail, arg.ID, arg.Email)
+	return err
 }
 
 const updateUserPassword = `-- name: UpdateUserPassword :exec

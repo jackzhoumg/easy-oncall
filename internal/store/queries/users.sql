@@ -1,6 +1,15 @@
 -- name: GetUserByUsername :one
 select * from users where username = $1;
 
+-- name: GetUserByEmail :one
+select * from users where email = $1;
+
+-- name: GetUserByPhone :one
+select * from users where phone = $1;
+
+-- name: UpdateUserEmail :exec
+update users set email = $2, updated_at = now() where id = $1;
+
 -- name: GetUserByID :one
 select * from users where id = $1;
 

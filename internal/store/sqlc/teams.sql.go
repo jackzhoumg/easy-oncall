@@ -25,6 +25,17 @@ func (q *Queries) AddTeamMember(ctx context.Context, arg AddTeamMemberParams) er
 	return err
 }
 
+const countOIDCDefaultTeamRefs = `-- name: CountOIDCDefaultTeamRefs :one
+select count(*) from oidc_settings where $1::uuid = any(default_team_ids)
+`
+
+func (q *Queries) CountOIDCDefaultTeamRefs(ctx context.Context, teamID pgtype.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countOIDCDefaultTeamRefs, teamID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countTeams = `-- name: CountTeams :one
 select count(*) from teams
 `
@@ -84,6 +95,46 @@ func (q *Queries) GetTeam(ctx context.Context, id pgtype.UUID) (Team, error) {
 		&i.UpdatedAt,
 	)
 	return i, err
+}
+
+const getTeamByName = `-- name: GetTeamByName :one
+select id, name, created_at, updated_at from teams where name = $1
+`
+
+func (q *Queries) GetTeamByName(ctx context.Context, name string) (Team, error) {
+	row := q.db.QueryRow(ctx, getTeamByName, name)
+	var i Team
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const listTeamIDsByUser = `-- name: ListTeamIDsByUser :many
+select team_id from team_members where user_id = $1 order by team_id
+`
+
+func (q *Queries) ListTeamIDsByUser(ctx context.Context, userID pgtype.UUID) ([]pgtype.UUID, error) {
+	rows, err := q.db.Query(ctx, listTeamIDsByUser, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []pgtype.UUID
+	for rows.Next() {
+		var team_id pgtype.UUID
+		if err := rows.Scan(&team_id); err != nil {
+			return nil, err
+		}
+		items = append(items, team_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listTeamMemberIDs = `-- name: ListTeamMemberIDs :many

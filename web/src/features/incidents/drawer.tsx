@@ -124,7 +124,7 @@ export function IncidentDrawer({ incidentId, onClose, actionFailed: parentAction
 
   return (
     <div
-      className="fixed inset-0 z-40 flex justify-end bg-black/20"
+      className="fixed inset-0 z-40 flex justify-end bg-[#101820]/35"
       onMouseDown={(event) => {
         // 只在点到遮罩本身时关闭，点抽屉内部不能冒泡关掉。
         if (event.target === event.currentTarget) onClose();
@@ -134,7 +134,7 @@ export function IncidentDrawer({ incidentId, onClose, actionFailed: parentAction
         role="dialog"
         aria-modal="true"
         aria-label="故障详情"
-        className="flex h-full w-full max-w-xl flex-col border-l border-border bg-card shadow-none"
+        className="flex h-full w-full max-w-xl flex-col border-l border-border bg-card shadow-[-18px_0_40px_rgba(0,0,0,0.28)]"
         onClick={(event) => event.stopPropagation()}
       >
         <header className="flex items-start justify-between gap-3 border-b border-border px-4 py-3">
@@ -158,7 +158,9 @@ export function IncidentDrawer({ incidentId, onClose, actionFailed: parentAction
                   <SeverityBadge severity={incident.severity} />
                 ) : null}
                 {incident.status === "Triggered" ? <UnackedBadge /> : null}
-                <span className="text-sm">{statusLabel[incident.status] ?? incident.status}</span>
+                <span className="inline-flex rounded-sm border border-border bg-muted px-1.5 py-0.5 text-xs font-medium">
+                  {statusLabel[incident.status] ?? incident.status}
+                </span>
                 {incidentAttentionLabels(incident).map((label) => (
                   <span key={label} className="text-xs font-medium text-signal">
                     {label}
@@ -290,7 +292,7 @@ export function IncidentDrawer({ incidentId, onClose, actionFailed: parentAction
                 ) : (
                   <ul className="space-y-2">
                     {(incident.recommendations ?? []).map((article) => (
-                      <li key={article.id} className="border border-border px-3 py-2">
+                      <li key={article.id} className="rounded-md border border-border px-3 py-2">
                         <p className="text-sm font-medium">{article.title}</p>
                         <p className="mt-1 whitespace-pre-wrap text-sm text-muted-foreground">{article.body}</p>
                       </li>
@@ -306,7 +308,7 @@ export function IncidentDrawer({ incidentId, onClose, actionFailed: parentAction
                 ) : (
                   <ol className="space-y-2">
                     {incident.events.map((event) => (
-                      <li key={event.id} className="border border-border px-3 py-2">
+                      <li key={event.id} className="border-l-2 border-border px-3 py-1.5">
                         <p className="text-sm">
                           {eventLabel[event.action] ?? event.action}
                           {event.action === "comment" && commentBody(event) ? `：${commentBody(event)}` : ""}
@@ -325,7 +327,7 @@ export function IncidentDrawer({ incidentId, onClose, actionFailed: parentAction
                 ) : (
                   <ul className="space-y-2">
                     {incident.alerts.map((alert) => (
-                      <li key={alert.id} className="border border-border px-3 py-2">
+                      <li key={alert.id} className="rounded-md border border-border px-3 py-2">
                         <p className="text-sm">{alert.title}</p>
                         <p className="font-data text-xs text-muted-foreground">
                           {alert.severity} · {alert.status} · {alert.fingerprint}
@@ -342,7 +344,7 @@ export function IncidentDrawer({ incidentId, onClose, actionFailed: parentAction
                   {incident.events
                     .filter((event) => event.action === "comment")
                     .map((event) => (
-                      <li key={event.id} className="border border-border px-3 py-2 text-sm">
+                      <li key={event.id} className="rounded-md border border-border px-3 py-2 text-sm">
                         {commentBody(event) || "（空评论）"}
                       </li>
                     ))}
