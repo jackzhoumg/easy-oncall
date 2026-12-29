@@ -16,6 +16,7 @@ import (
 	"github.com/jackzhoumg/easy-oncall/internal/auth"
 	"github.com/jackzhoumg/easy-oncall/internal/config"
 	"github.com/jackzhoumg/easy-oncall/internal/escalate"
+	"github.com/jackzhoumg/easy-oncall/internal/monitor"
 	"github.com/jackzhoumg/easy-oncall/internal/notify/deliver"
 	"github.com/jackzhoumg/easy-oncall/internal/store"
 	"github.com/jackzhoumg/easy-oncall/internal/store/sqlc"
@@ -36,6 +37,7 @@ type Server struct {
 	queries  *sqlc.Queries
 	escalate *escalate.Engine
 	sender   *deliver.Sender
+	runtime  *monitor.Runtime
 }
 
 // New 组装 HTTP Server：创建升级引擎和通知发送器，并把 Sender 注入引擎作为 Notifier。
@@ -49,6 +51,7 @@ func New(cfg config.Config, db *store.DB) *Server {
 		queries:  sqlc.New(db),
 		escalate: engine,
 		sender:   sender,
+		runtime:  monitor.NewRuntime(db),
 	}
 }
 
@@ -135,6 +138,36 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /api/v1/incidents/{id}/comments", s.requireAuth(http.HandlerFunc(s.handleCommentIncident)))
 
 	mux.Handle("GET /api/v1/stats/overview", s.requireAuth(http.HandlerFunc(s.handleStatsOverview)))
+
+	mux.Handle("GET /api/v1/monitors", s.requireAuth(http.HandlerFunc(s.handleListMonitors)))
+	mux.Handle("POST /api/v1/monitors", s.requireAdmin(http.HandlerFunc(s.handleCreateMonitor)))
+	mux.Handle("POST /api/v1/monitors/preview-test", s.requireAdmin(http.HandlerFunc(s.handlePreviewTestMonitor)))
+	mux.Handle("GET /api/v1/monitors/{id}", s.requireAuth(http.HandlerFunc(s.handleGetMonitor)))
+	mux.Handle("PUT /api/v1/monitors/{id}", s.requireAdmin(http.HandlerFunc(s.handleUpdateMonitor)))
+	mux.Handle("DELETE /api/v1/monitors/{id}", s.requireAdmin(http.HandlerFunc(s.handleDeleteMonitor)))
+	mux.Handle("POST /api/v1/monitors/{id}/pause", s.requireAdmin(http.HandlerFunc(s.handlePauseMonitor)))
+	mux.Handle("POST /api/v1/monitors/{id}/resume", s.requireAdmin(http.HandlerFunc(s.handleResumeMonitor)))
+	mux.Handle("POST /api/v1/monitors/{id}/test", s.requireAdmin(http.HandlerFunc(s.handleTestMonitor)))
+	mux.Handle("GET /api/v1/monitors/{id}/results", s.requireAuth(http.HandlerFunc(s.handleListMonitorResults)))
+
+	mux.Handle("GET /api/v1/probes", s.requireAuth(http.HandlerFunc(s.handleListProbes)))
+	mux.Handle("POST /api/v1/probes", s.requireAdmin(http.HandlerFunc(s.handleCreateProbe)))
+	mux.Handle("GET /api/v1/probes/{id}", s.requireAuth(http.HandlerFunc(s.handleGetProbe)))
+	mux.Handle("PUT /api/v1/probes/{id}", s.requireAdmin(http.HandlerFunc(s.handleUpdateProbe)))
+	mux.Handle("DELETE /api/v1/probes/{id}", s.requireAdmin(http.HandlerFunc(s.handleDeleteProbe)))
+
+	mux.Handle("GET /api/v1/status-pages", s.requireAuth(http.HandlerFunc(s.handleListStatusPages)))
+	mux.Handle("POST /api/v1/status-pages", s.requireAdmin(http.HandlerFunc(s.handleCreateStatusPage)))
+	mux.Handle("GET /api/v1/status-pages/{id}", s.requireAuth(http.HandlerFunc(s.handleGetStatusPage)))
+	mux.Handle("PUT /api/v1/status-pages/{id}", s.requireAdmin(http.HandlerFunc(s.handleUpdateStatusPage)))
+	mux.Handle("DELETE /api/v1/status-pages/{id}", s.requireAdmin(http.HandlerFunc(s.handleDeleteStatusPage)))
+
+	mux.HandleFunc("POST /api/v1/probes/register", s.handleProbeRegister)
+	mux.HandleFunc("GET /api/v1/probes/jobs", s.handleProbeJobs)
+	mux.HandleFunc("POST /api/v1/probes/results", s.handleProbeResults)
+	mux.HandleFunc("POST /api/v1/probes/heartbeat", s.handleProbeHeartbeat)
+	mux.HandleFunc("POST /api/v1/heartbeats/{token}", s.handleHeartbeat)
+	mux.HandleFunc("GET /api/v1/public/status-pages/{slug}", s.handlePublicStatusPage)
 
 	return s.withSession(mux)
 }

@@ -25,6 +25,8 @@ services:
       EASYONCALL_MASTER_KEY: "0123456789abcdef0123456789abcdef"
       EASYONCALL_BOOTSTRAP_ADMIN_PASSWORD: admin-pass
       EASYONCALL_SESSION_COOKIE: easy_oncall_session
+      EASYONCALL_PROBE_REGISTER_TOKEN: compose-control-plane-token
+      EASYONCALL_PUBLIC_URL: http://127.0.0.1:8080
     depends_on:
       postgres:
         condition: service_healthy
@@ -47,6 +49,22 @@ services:
       api:
         condition: service_healthy
 
+  probe:
+    build:
+      context: ../..
+      dockerfile: deploy/compose/probe.Dockerfile
+    cap_add:
+      - NET_RAW
+    environment:
+      EASYONCALL_API_URL: http://api:8080
+      EASYONCALL_PROBE_REGISTER_TOKEN: compose-control-plane-token
+      EASYONCALL_PROBE_CREDENTIAL_FILE: /var/lib/easy-oncall/credential
+    volumes:
+      - probe-data:/var/lib/easy-oncall
+    depends_on:
+      api:
+        condition: service_healthy
+
   web:
     build:
       context: ../..
@@ -56,3 +74,6 @@ services:
     depends_on:
       api:
         condition: service_healthy
+
+volumes:
+  probe-data:

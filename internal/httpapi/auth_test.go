@@ -71,6 +71,9 @@ func newTestServer(t *testing.T) *testServer {
 	ctx := context.Background()
 	if _, err := db.Exec(ctx, `
 		truncate table
+			status_page_monitors, status_pages, probe_test_requests, heartbeats,
+			monitor_states, monitor_probe_states, monitor_results, monitor_probes,
+			probe_credentials, monitors, probes,
 			notification_deliveries, jobs, silences, incident_events, incident_alerts,
 			incidents, alerts, schedule_overrides, schedules, notification_channels,
 			integrations, services, escalation_steps, escalation_policies,
@@ -120,6 +123,9 @@ func newTestServer(t *testing.T) *testServer {
 	}
 	srv := New(cfg, db)
 	if err := srv.BootstrapDefaults(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.BootstrapProbeDefaults(ctx); err != nil {
 		t.Fatal(err)
 	}
 
@@ -317,6 +323,9 @@ func TestBootstrapAdminCreatesAdminWhenMissing(t *testing.T) {
 	ctx := context.Background()
 	if _, err := db.Exec(ctx, `
 		truncate table
+			status_page_monitors, status_pages, probe_test_requests, heartbeats,
+			monitor_states, monitor_probe_states, monitor_results, monitor_probes,
+			probe_credentials, monitors, probes,
 			notification_deliveries, jobs, silences, incident_events, incident_alerts,
 			incidents, alerts, schedule_overrides, schedules, notification_channels,
 			integrations, services, escalation_steps, escalation_policies,

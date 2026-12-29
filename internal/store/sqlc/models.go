@@ -46,6 +46,12 @@ type EscalationStep struct {
 	TargetID    pgtype.UUID
 }
 
+type Heartbeat struct {
+	ID         pgtype.UUID
+	MonitorID  pgtype.UUID
+	ReceivedAt pgtype.Timestamptz
+}
+
 type Incident struct {
 	ID               pgtype.UUID
 	ServiceID        pgtype.UUID
@@ -106,12 +112,64 @@ type Job struct {
 }
 
 type Monitor struct {
+	ID                 pgtype.UUID
+	Name               string
+	Type               string
+	Enabled            bool
+	Spec               []byte
+	CreatedAt          pgtype.Timestamptz
+	ServiceID          pgtype.UUID
+	Severity           string
+	IntervalSeconds    int32
+	TimeoutSeconds     int32
+	FailThreshold      int32
+	RecoverThreshold   int32
+	HeartbeatTokenHash pgtype.Text
+	LastStatus         string
+	LastLatencyMs      pgtype.Int4
+	LastCheckedAt      pgtype.Timestamptz
+	DeletedAt          pgtype.Timestamptz
+	UpdatedAt          pgtype.Timestamptz
+}
+
+type MonitorProbe struct {
+	MonitorID pgtype.UUID
+	ProbeID   pgtype.UUID
+}
+
+type MonitorProbeState struct {
+	MonitorID          pgtype.UUID
+	ProbeID            pgtype.UUID
+	ConsecutiveFail    int32
+	ConsecutiveSuccess int32
+	Failed             bool
+	LastOk             pgtype.Bool
+	LastLatencyMs      pgtype.Int4
+	LastError          string
+	LastCheckedAt      pgtype.Timestamptz
+}
+
+type MonitorResult struct {
 	ID        pgtype.UUID
-	Name      string
-	Type      string
-	Enabled   bool
-	Spec      []byte
-	CreatedAt pgtype.Timestamptz
+	MonitorID pgtype.UUID
+	ProbeID   pgtype.UUID
+	Ok        bool
+	LatencyMs int32
+	Error     string
+	Detail    []byte
+	CheckedAt pgtype.Timestamptz
+}
+
+type MonitorState struct {
+	MonitorID          pgtype.UUID
+	ConsecutiveFail    int32
+	ConsecutiveSuccess int32
+	Firing             bool
+	FiringKind         string
+	LastHeartbeatAt    pgtype.Timestamptz
+	LastEvalAt         pgtype.Timestamptz
+	CertAlertDays      pgtype.Int4
+	CertExpiresAt      pgtype.Timestamptz
 }
 
 type NotificationChannel struct {
@@ -142,6 +200,29 @@ type Probe struct {
 	Location            string
 	AllowPrivateTargets bool
 	CreatedAt           pgtype.Timestamptz
+	Status              string
+	LastHeartbeatAt     pgtype.Timestamptz
+	UpdatedAt           pgtype.Timestamptz
+}
+
+type ProbeCredential struct {
+	ProbeID           pgtype.UUID
+	RegisterTokenHash string
+	CredentialHash    pgtype.Text
+	RegisteredAt      pgtype.Timestamptz
+}
+
+type ProbeTestRequest struct {
+	ID             pgtype.UUID
+	ProbeID        pgtype.UUID
+	MonitorID      pgtype.UUID
+	MonitorType    string
+	Spec           []byte
+	TimeoutSeconds int32
+	Status         string
+	Result         []byte
+	CreatedAt      pgtype.Timestamptz
+	FinishedAt     pgtype.Timestamptz
 }
 
 type Schedule struct {
@@ -192,6 +273,20 @@ type Silence struct {
 	Comment   string
 	CreatedAt pgtype.Timestamptz
 	UpdatedAt pgtype.Timestamptz
+}
+
+type StatusPage struct {
+	ID        pgtype.UUID
+	Name      string
+	Slug      string
+	Public    bool
+	CreatedAt pgtype.Timestamptz
+	UpdatedAt pgtype.Timestamptz
+}
+
+type StatusPageMonitor struct {
+	StatusPageID pgtype.UUID
+	MonitorID    pgtype.UUID
 }
 
 type Team struct {

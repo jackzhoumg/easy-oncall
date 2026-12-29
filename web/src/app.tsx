@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
-import { Navigate, Route, Routes, useNavigate } from "react-router";
+import { Navigate, Route, Routes, useLocation, useNavigate } from "react-router";
 import { AppShell } from "@/components/app-shell";
 import { errorCopy } from "@/components/status-notice";
 import { ThemeProvider } from "@/components/theme-provider";
@@ -8,6 +8,8 @@ import { Button } from "@/components/ui/button";
 import { DeskPage } from "@/pages/desk";
 import { IncidentsPage } from "@/pages/incidents";
 import { LoginPage } from "@/pages/login";
+import { MonitorsPage } from "@/pages/monitors";
+import { PublicStatusPage } from "@/pages/public-status";
 import { SchedulesPage } from "@/pages/schedules";
 import { SettingsPage } from "@/pages/settings";
 import { StatsPage } from "@/pages/stats";
@@ -31,6 +33,7 @@ function AuthenticatedApp({
       <Route element={<AppShell user={user} />}>
         <Route index element={<DeskPage />} />
         <Route path="incidents" element={<IncidentsPage />} />
+        <Route path="monitors" element={<MonitorsPage />} />
         <Route path="schedules" element={<SchedulesPage />} />
         <Route path="stats" element={<StatsPage />} />
         <Route path="settings" element={<SettingsPage user={user} />} />
@@ -68,6 +71,19 @@ function SessionProbeError({ onRetry }: { onRetry: () => void }) {
  * 成功则写入 sessionStorage 并进入业务路由；401 视为未登录；网络失败则允许重试。
  */
 function AppRoutes() {
+  const location = useLocation();
+  // 公开状态页不走登录门禁。单独拆组件，避免同一组件里条件调用 hooks。
+  if (location.pathname.startsWith("/status/")) {
+    return (
+      <Routes>
+        <Route path="/status/:slug" element={<PublicStatusPage />} />
+      </Routes>
+    );
+  }
+  return <AuthenticatedGate />;
+}
+
+function AuthenticatedGate() {
   const navigate = useNavigate();
   const [ready, setReady] = useState(false);
   const [authenticated, setAuthenticated] = useState(false);
