@@ -1,6 +1,6 @@
 # Easy Oncall
 
-值班与告警响应服务。第一期提供值班闭环；第二期增加内外网拨测、Monitor、Probe 和状态页。
+值班与告警响应服务。第一期提供值班闭环；第二期增加内外网拨测、Monitor、Probe 和状态页；第三期提供 Terraform Provider、Operator/CRD 和 Service/Ingress 注解自动发现。
 
 ## 环境要求
 
@@ -26,6 +26,7 @@ make db-up
 - `EASYONCALL_HTTP_ADDR`：HTTP 监听地址，默认 `:8080`
 - `EASYONCALL_SESSION_COOKIE`：会话 Cookie 名，默认 `easy_oncall_session`
 - `EASYONCALL_BOOTSTRAP_ADMIN_PASSWORD`：库中尚无 admin 时用于创建管理员
+- `EASYONCALL_API_TOKEN`：启动时登记成 admin 的机器令牌，供 Terraform 和 Operator 使用
 
 ## Compose 启动
 
@@ -78,6 +79,20 @@ Compose 启动后，按下列步骤验收：
 
 ```bash
 bash scripts/phase1_accept.sh
+```
+
+## 第三期 Terraform 与 Operator
+
+- 管理员可在 **设置 → 机器令牌** 创建 Bearer 令牌。Compose 默认令牌是 `compose-admin-api-token`。
+- Provider 源码在 `provider/`，示例在 `examples/terraform/`。
+- Operator 源码在 `operator/`，CRD 和 RBAC 在 `operator/config/`。
+- 给 Service 或 Ingress 加上 `oncall.easy.dev/enabled: "true"` 后，Operator 会自动生成 HTTP Monitor。
+
+本地用 Terraform 创建服务和排班：
+
+```bash
+cd provider && go build -o terraform-provider-easyoncall .
+# 把二进制放到 Terraform 插件目录后，在 examples/terraform 里 terraform apply
 ```
 
 ## 测试

@@ -5,16 +5,18 @@ import { ChannelsPanel } from "@/features/settings/channels";
 import { IntegrationsPanel } from "@/features/settings/integrations";
 import { ServicesPanel } from "@/features/settings/services";
 import { SilencesPanel } from "@/features/settings/silences";
+import { TokensPanel } from "@/features/settings/tokens";
 import { UsersPanel } from "@/features/settings/users";
 import type { SessionUser } from "@/lib/session";
 
-/** 设置页五个分区。用按钮切换，不写进路由，刷新后回到默认的“接入”。 */
+/** 设置页分区。用按钮切换，不写进路由，刷新后回到默认的“接入”。 */
 const sections = [
   { id: "integrations", label: "接入" },
   { id: "services", label: "服务与路由" },
   { id: "channels", label: "通知渠道" },
   { id: "users", label: "用户绑定" },
   { id: "silences", label: "静默" },
+  { id: "tokens", label: "机器令牌" },
 ] as const;
 
 /** 分区 id 从 sections 推导，避免手写字符串和按钮列表对不上。 */
@@ -70,6 +72,7 @@ export function SettingsPage({ user }: { user: SessionUser | null }) {
       {section === "channels" ? <ChannelsPanel /> : null}
       {section === "users" ? <UsersPanel /> : null}
       {section === "silences" ? <SilencesPanel /> : null}
+      {section === "tokens" ? <TokensPanel /> : null}
     </section>
   );
 }

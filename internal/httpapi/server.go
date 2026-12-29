@@ -63,6 +63,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /healthz", s.handleHealthz)
 	mux.HandleFunc("POST /api/v1/login", s.handleLogin)
 	mux.Handle("GET /api/v1/me", s.requireAuth(http.HandlerFunc(s.handleMe)))
+	mux.Handle("GET /api/v1/tokens", s.requireAdmin(http.HandlerFunc(s.handleListTokens)))
+	mux.Handle("POST /api/v1/tokens", s.requireAdmin(http.HandlerFunc(s.handleCreateToken)))
+	mux.Handle("DELETE /api/v1/tokens/{id}", s.requireAdmin(http.HandlerFunc(s.handleDeleteToken)))
 
 	mux.Handle("GET /api/v1/users", s.requireAuth(http.HandlerFunc(s.handleListUsers)))
 	mux.Handle("POST /api/v1/users", s.requireAdmin(http.HandlerFunc(s.handleCreateUser)))
@@ -155,6 +158,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /api/v1/probes/{id}", s.requireAuth(http.HandlerFunc(s.handleGetProbe)))
 	mux.Handle("PUT /api/v1/probes/{id}", s.requireAdmin(http.HandlerFunc(s.handleUpdateProbe)))
 	mux.Handle("DELETE /api/v1/probes/{id}", s.requireAdmin(http.HandlerFunc(s.handleDeleteProbe)))
+	mux.Handle("POST /api/v1/probes/{id}/register-token", s.requireAdmin(http.HandlerFunc(s.handleRotateProbeRegisterToken)))
 
 	mux.Handle("GET /api/v1/status-pages", s.requireAuth(http.HandlerFunc(s.handleListStatusPages)))
 	mux.Handle("POST /api/v1/status-pages", s.requireAdmin(http.HandlerFunc(s.handleCreateStatusPage)))

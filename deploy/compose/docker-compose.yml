@@ -27,6 +27,7 @@ services:
       EASYONCALL_SESSION_COOKIE: easy_oncall_session
       EASYONCALL_PROBE_REGISTER_TOKEN: compose-control-plane-token
       EASYONCALL_PUBLIC_URL: http://127.0.0.1:8080
+      EASYONCALL_API_TOKEN: compose-admin-api-token
     depends_on:
       postgres:
         condition: service_healthy

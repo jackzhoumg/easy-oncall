@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackzhoumg/easy-oncall/internal/auth"
@@ -15,22 +16,64 @@ type ctxKey int
 
 const userCtxKey ctxKey = 1
 
-// withSession 是会话中间件：从 cookie 取出明文 token，哈希后查库，成功则把用户放进 request context。
-// 没有 cookie 或会话无效时不报错，交给后面的 requireAuth 决定是否 401。
+// withSession 是鉴权中间件：先认浏览器 cookie，没有有效会话时再认 Authorization Bearer。
+// Terraform 和 Operator 没有 cookie，只能带机器令牌。Probe 也用 Bearer，但那是另一套凭证；
+// 这里查不到 API 令牌时不报错，交给后面的 requireAuth 或 Probe 自己的鉴权决定是否 401。
 func (s *Server) withSession(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		c, err := r.Cookie(s.cfg.SessionCookieName)
-		if err == nil && c.Value != "" {
-			user, lookupErr := s.queries.GetUserBySessionTokenHash(r.Context(), auth.HashToken(c.Value))
-			if lookupErr == nil {
-				r = r.WithContext(context.WithValue(r.Context(), userCtxKey, user))
-			} else if !errors.Is(lookupErr, pgx.ErrNoRows) {
-				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal_error"})
-				return
-			}
+		if user, ok, err := s.userFromCookie(r); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal_error"})
+			return
+		} else if ok {
+			r = r.WithContext(context.WithValue(r.Context(), userCtxKey, user))
+			next.ServeHTTP(w, r)
+			return
+		}
+		if user, ok, err := s.userFromBearer(r); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal_error"})
+			return
+		} else if ok {
+			r = r.WithContext(context.WithValue(r.Context(), userCtxKey, user))
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// userFromCookie 用会话 cookie 查登录用户。没有 cookie 或会话过期都返回 ok=false。
+func (s *Server) userFromCookie(r *http.Request) (sqlc.User, bool, error) {
+	c, err := r.Cookie(s.cfg.SessionCookieName)
+	if err != nil || c.Value == "" {
+		return sqlc.User{}, false, nil
+	}
+	user, lookupErr := s.queries.GetUserBySessionTokenHash(r.Context(), auth.HashToken(c.Value))
+	if lookupErr == nil {
+		return user, true, nil
+	}
+	if errors.Is(lookupErr, pgx.ErrNoRows) {
+		return sqlc.User{}, false, nil
+	}
+	return sqlc.User{}, false, lookupErr
+}
+
+// userFromBearer 用 API 令牌查用户。Probe 的长期凭证哈希对不上 api_tokens，会当成“不是用户令牌”。
+func (s *Server) userFromBearer(r *http.Request) (sqlc.User, bool, error) {
+	raw := strings.TrimSpace(r.Header.Get("Authorization"))
+	const prefix = "Bearer "
+	if len(raw) < len(prefix) || !strings.EqualFold(raw[:len(prefix)], prefix) {
+		return sqlc.User{}, false, nil
+	}
+	plain := strings.TrimSpace(raw[len(prefix):])
+	if plain == "" {
+		return sqlc.User{}, false, nil
+	}
+	user, lookupErr := s.queries.GetUserByAPITokenHash(r.Context(), auth.HashToken(plain))
+	if lookupErr == nil {
+		return user, true, nil
+	}
+	if errors.Is(lookupErr, pgx.ErrNoRows) {
+		return sqlc.User{}, false, nil
+	}
+	return sqlc.User{}, false, lookupErr
 }
 
 // currentUser 从 request context 取出 withSession 放入的登录用户。

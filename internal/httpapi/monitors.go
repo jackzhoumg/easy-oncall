@@ -25,6 +25,7 @@ type monitorResponse struct {
 	FailThreshold    int32           `json:"fail_threshold"`
 	RecoverThreshold int32           `json:"recover_threshold"`
 	LastStatus       string          `json:"last_status"`
+	ConsecutiveFail  int32           `json:"consecutive_fail"`
 	LastLatencyMS    *int32          `json:"last_latency_ms,omitempty"`
 	LastCheckedAt    string          `json:"last_checked_at,omitempty"`
 	ProbeIDs         []string        `json:"probe_ids"`
@@ -98,6 +99,10 @@ func (s *Server) monitorDetail(r *http.Request, mon sqlc.Monitor) (monitorRespon
 	}
 	if mon.LastCheckedAt.Valid {
 		out.LastCheckedAt = mon.LastCheckedAt.Time.UTC().Format(time.RFC3339)
+	}
+	// Operator 要把连续失败次数写回 CR status。没有状态行时按 0 处理。
+	if st, err := s.queries.GetMonitorState(r.Context(), mon.ID); err == nil {
+		out.ConsecutiveFail = st.ConsecutiveFail
 	}
 	return out, nil
 }

@@ -28,6 +28,15 @@ export type CallbackSettings = {
   feishu_callback_path: string;
 };
 
+/** 机器令牌。token 只在创建响应里出现一次，列表里只有 token_suffix。 */
+export type TokenItem = {
+  id: string;
+  name: string;
+  token?: string;
+  token_suffix: string;
+  created_at: string;
+};
+
 /** 业务服务。aggregate_window 是告警聚合窗口，ignore_labels 用来降噪。 */
 export type ServiceDetail = {
   id: string;
@@ -116,6 +125,14 @@ export function useSilencesQuery() {
   return useQuery({
     queryKey: ["silences"],
     queryFn: () => apiJson<ListResponse<SilenceItem>>("/api/v1/silences?page=1&page_size=100"),
+  });
+}
+
+/** 当前管理员的机器令牌列表。 */
+export function useTokensQuery() {
+  return useQuery({
+    queryKey: ["tokens"],
+    queryFn: () => apiJson<{ items: TokenItem[] }>("/api/v1/tokens"),
   });
 }
 
@@ -212,6 +229,15 @@ export function useSettingsMutations() {
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["silences"] }),
   });
 
+  const createToken = useMutation({
+    mutationFn: (body: unknown) => apiJson<TokenItem>("/api/v1/tokens", { method: "POST", body: JSON.stringify(body) }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["tokens"] }),
+  });
+  const deleteToken = useMutation({
+    mutationFn: (id: string) => apiJson<void>(`/api/v1/tokens/${id}`, { method: "DELETE" }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["tokens"] }),
+  });
+
   return {
     createIntegration,
     updateIntegration,
@@ -228,5 +254,7 @@ export function useSettingsMutations() {
     createSilence,
     updateSilence,
     deleteSilence,
+    createToken,
+    deleteToken,
   };
 }

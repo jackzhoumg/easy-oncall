@@ -70,6 +70,7 @@ func newEngine(t *testing.T) *engineHarness {
 	ctx := context.Background()
 	if _, err := db.Exec(ctx, `
 		truncate table
+			api_tokens,
 			status_page_monitors, status_pages, probe_test_requests, heartbeats,
 			monitor_states, monitor_probe_states, monitor_results, monitor_probes,
 			probe_credentials, monitors, probes,

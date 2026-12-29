@@ -4,3 +4,10 @@
 .env
 .DS_Store
 .superpowers/
+**/.terraform/
+**/.terraform.lock.hcl
+**/terraform.tfstate
+**/terraform.tfstate.backup
+**/terraform.tfvars
+/provider/terraform-provider-easyoncall
+/examples/terraform/dev.tfrc
