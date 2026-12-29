@@ -8,6 +8,7 @@ import type { SessionUser } from "@/lib/session";
 const navItems = [
   { to: "/", label: "值班台", end: true },
   { to: "/incidents", label: "故障" },
+  { to: "/monitors", label: "拨测" },
   { to: "/schedules", label: "排班" },
   { to: "/stats", label: "统计" },
   { to: "/settings", label: "设置" },

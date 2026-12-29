@@ -1,6 +1,6 @@
 # Easy Oncall
 
-值班与告警响应服务。第一期提供仓库骨架、配置加载、API、worker、Web 控制台与本地 PostgreSQL 依赖。
+值班与告警响应服务。第一期提供值班闭环；第二期增加内外网拨测、Monitor、Probe 和状态页。
 
 ## 环境要求
 
@@ -29,7 +29,7 @@ make db-up
 
 ## Compose 启动
 
-构建并启动 `api`、`worker`、`web`、`postgres`：
+构建并启动 `api`、`worker`、`probe`、`web`、`postgres`：
 
 ```bash
 docker compose -f deploy/compose/docker-compose.yml up --build
@@ -66,6 +66,13 @@ Compose 启动后，按下列步骤验收：
 - 飞书应用回调：`POST /api/v1/callbacks/feishu?platform_token={platform_token}`。
 - 管理员登录后打开 **设置 → 通知渠道**，复制页面上带真实 `platform_token` 的完整回调 URL。也可以用管理员会话调用 `GET /api/v1/settings/callback`，读取 `platform_token`、`wecom_callback_path`、`feishu_callback_path`。
 - `platform_token` 由主密钥派生，回调 URL 必须带上该查询参数。创建 `wecom_app` 时必须填写 Token 和 EncodingAESKey，否则卡片回调无法验签和解密。
+
+## 第二期拨测
+
+- 控制面默认 Probe 名为 `control-plane`，compose 启动后会自动注册。
+- 业务集群要查 Service / ClusterIP 时，再部署一个 `internal` Probe。
+- ICMP 需要给 Probe 容器 `NET_RAW` 权限。
+- 状态页默认仅登录可见；管理员可打开公开链接 `/status/{slug}`。
 
 健康检查：
 

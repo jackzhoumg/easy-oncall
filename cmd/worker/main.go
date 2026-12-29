@@ -11,6 +11,7 @@ import (
 	"github.com/jackzhoumg/easy-oncall/internal/config"
 	"github.com/jackzhoumg/easy-oncall/internal/escalate"
 	"github.com/jackzhoumg/easy-oncall/internal/jobs"
+	"github.com/jackzhoumg/easy-oncall/internal/monitor"
 	"github.com/jackzhoumg/easy-oncall/internal/notify/deliver"
 	"github.com/jackzhoumg/easy-oncall/internal/store"
 )
@@ -39,6 +40,7 @@ func main() {
 	}
 	engine := escalate.NewEngine(db)
 	engine.SetNotifier(deliver.NewSender(db, []byte(cfg.MasterKey)))
+	runtime := monitor.NewRuntime(db)
 
 	// 收到 SIGINT/SIGTERM 后取消 ctx，循环退出。这是优雅停机（graceful shutdown）的最小实现。
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -55,6 +57,9 @@ func main() {
 		// 扫描仍处于 Triggered 的故障，补启动升级；同时给已认领但缺少超时任务的故障补任务。
 		if err := engine.MaybeStartOpen(ctx); err != nil && ctx.Err() == nil {
 			log.Printf("start: %v", err)
+		}
+		if err := runtime.Tick(ctx); err != nil && ctx.Err() == nil {
+			log.Printf("probe tick: %v", err)
 		}
 		select {
 		case <-ctx.Done():

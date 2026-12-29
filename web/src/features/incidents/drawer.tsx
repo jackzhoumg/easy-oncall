@@ -1,4 +1,5 @@
 import { useEffect, useState, type FormEvent } from "react";
+import { Link } from "react-router";
 import { SeverityBadge, UnackedBadge } from "@/components/severity-badge";
 import { StatusNotice, errorCopy, forbiddenCopy } from "@/components/status-notice";
 import { Button } from "@/components/ui/button";
@@ -167,6 +168,11 @@ export function IncidentDrawer({ incidentId, onClose, actionFailed: parentAction
                   <span className="font-data text-xs text-muted-foreground">重复 {incident.occurrence_count}</span>
                 ) : null}
               </div>
+              {incident.fingerprint?.startsWith("monitor:") ? (
+                <Link className="text-sm underline" to={`/monitors?monitor=${encodeURIComponent(incident.fingerprint.split(":")[1] ?? "")}`}>
+                  查看对应 Monitor
+                </Link>
+              ) : null}
               {/* 时间一律 formatShanghai，按 Asia/Shanghai 展示，避免值班人按浏览器本地时区误读。 */}
               <dl className="grid grid-cols-2 gap-3 text-sm">
                 <div>

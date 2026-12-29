@@ -10,11 +10,15 @@ import {
   CommandList,
 } from "@/components/ui/command";
 import { fetchOpenIncidents, incidentKeys } from "@/features/incidents/queries";
+import { monitorKeys } from "@/features/monitors/queries";
+import type { Monitor } from "@/features/monitors/types";
+import { apiJson, type ListResponse } from "@/lib/api";
 
 /** 命令面板可跳转的页面。和侧栏入口保持同一组路径。 */
 const pages = [
   { to: "/", label: "值班台" },
   { to: "/incidents", label: "故障" },
+  { to: "/monitors", label: "拨测" },
   { to: "/schedules", label: "排班" },
   { to: "/stats", label: "统计" },
   { to: "/settings", label: "设置" },
@@ -34,6 +38,11 @@ export function CommandPalette() {
     queryKey: [...incidentKeys.all, "open"],
     enabled: open,
     queryFn: fetchOpenIncidents,
+  });
+  const monitorsQuery = useQuery({
+    queryKey: [...monitorKeys.all, "palette"],
+    enabled: open,
+    queryFn: () => apiJson<ListResponse<Monitor>>("/api/v1/monitors?page_size=100"),
   });
 
   // 全局监听 ⌘K / Ctrl+K。面板挂在 AppShell，所以每个业务页都能打开。
@@ -58,6 +67,12 @@ export function CommandPalette() {
   }, [needle]);
 
   // 故障在前端过滤：标题、告警名、id、级别、状态都能搜到。
+  const monitorMatches = useMemo(() => {
+    const items = monitorsQuery.data?.items ?? [];
+    if (!needle) return items.slice(0, 6);
+    return items.filter((item) => item.name.toLowerCase().includes(needle)).slice(0, 6);
+  }, [monitorsQuery.data, needle]);
+
   const matches = useMemo(() => {
     const items = incidentsQuery.data ?? [];
     // 没输入时只展示前 8 条，避免面板被长列表撑满。
@@ -102,6 +117,21 @@ export function CommandPalette() {
           ))}
         </CommandGroup>
         {/* 故障组：选中后跳到 /incidents?incident=，故障页会据此打开抽屉。 */}
+        <CommandGroup heading="Monitor">
+          {monitorMatches.map((monitor) => (
+            <CommandItem
+              key={monitor.id}
+              value={monitor.name}
+              onSelect={() => {
+                navigate(`/monitors?monitor=${encodeURIComponent(monitor.id)}`);
+                setOpen(false);
+                setQuery("");
+              }}
+            >
+              {monitor.name}
+            </CommandItem>
+          ))}
+        </CommandGroup>
         <CommandGroup heading="故障">
           {searchingIncidents ? (
             <CommandItem value="正在搜索故障" disabled>

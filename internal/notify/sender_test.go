@@ -79,6 +79,9 @@ func newSendHarness(t *testing.T) *sendHarness {
 	ctx := context.Background()
 	if _, err := db.Exec(ctx, `
 		truncate table
+			status_page_monitors, status_pages, probe_test_requests, heartbeats,
+			monitor_states, monitor_probe_states, monitor_results, monitor_probes,
+			probe_credentials, monitors, probes,
 			notification_deliveries, jobs, silences, incident_events, incident_alerts,
 			incidents, alerts, schedule_overrides, schedules, notification_channels,
 			integrations, services, escalation_steps, escalation_policies,
