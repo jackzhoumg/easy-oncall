@@ -13,12 +13,14 @@ import { SettingsPage } from "@/pages/settings";
 import { StatsPage } from "@/pages/stats";
 import { clearStoredUser, probeSession, storeUser, type SessionUser } from "@/lib/session";
 
+// 全局 React Query 客户端。retry: false 表示失败立刻交给页面展示，避免值班台在网络抖动时反复打接口。
 const queryClient = new QueryClient({
   defaultOptions: {
     queries: { retry: false },
   },
 });
 
+/** 已登录后的路由表。AppShell 提供侧栏，子路由通过 Outlet 渲染到主内容区。 */
 function AuthenticatedApp({
   user,
 }: {
@@ -32,6 +34,7 @@ function AuthenticatedApp({
         <Route path="schedules" element={<SchedulesPage />} />
         <Route path="stats" element={<StatsPage />} />
         <Route path="settings" element={<SettingsPage user={user} />} />
+        {/* 已登录还访问 /login，或访问未知路径，都回到值班台。 */}
         <Route path="login" element={<Navigate to="/" replace />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Route>
@@ -39,6 +42,7 @@ function AuthenticatedApp({
   );
 }
 
+/** 会话探测进行中的占位页，避免未确认登录状态时闪出登录表单或值班台。 */
 function SessionProbeStatus() {
   return (
     <div className="flex min-h-svh items-center bg-background px-6 py-10">
@@ -47,6 +51,7 @@ function SessionProbeStatus() {
   );
 }
 
+/** 会话探测失败（网络或 API 不可用）时的重试页。这和“未登录”不同：401 会走登录页。 */
 function SessionProbeError({ onRetry }: { onRetry: () => void }) {
   return (
     <div className="flex min-h-svh flex-col items-start justify-center gap-4 bg-background px-6 py-10">
@@ -58,15 +63,22 @@ function SessionProbeError({ onRetry }: { onRetry: () => void }) {
   );
 }
 
+/**
+ * 启动时做 session restore：用 Cookie 调 /api/v1/me，确认浏览器里是否还有有效会话。
+ * 成功则写入 sessionStorage 并进入业务路由；401 视为未登录；网络失败则允许重试。
+ */
 function AppRoutes() {
   const navigate = useNavigate();
   const [ready, setReady] = useState(false);
   const [authenticated, setAuthenticated] = useState(false);
   const [probeFailed, setProbeFailed] = useState(false);
+  // 递增这个计数会重新跑探测 effect，对应错误页上的“重试”。
   const [probeAttempt, setProbeAttempt] = useState(0);
   const [user, setUser] = useState<SessionUser | null>(null);
 
+  // session restore：页面刷新后 Cookie 可能还在，但 React 状态丢了，所以启动时再问一次 /me。
   useEffect(() => {
+    // cancelled 防止组件卸载或重试后，旧请求晚到把新状态覆盖掉。
     let cancelled = false;
     setReady(false);
     setProbeFailed(false);
@@ -104,6 +116,7 @@ function AppRoutes() {
     return <SessionProbeError onRetry={() => setProbeAttempt((attempt) => attempt + 1)} />;
   }
 
+  // 未登录只渲染登录页，不挂业务路由，避免未授权请求打到值班台接口。
   if (!authenticated) {
     return (
       <LoginPage
@@ -121,6 +134,7 @@ function AppRoutes() {
   return <AuthenticatedApp user={user} />;
 }
 
+/** 应用根组件：先提供 React Query 缓存，再套主题，最后做会话门禁。 */
 export function App() {
   return (
     <QueryClientProvider client={queryClient}>

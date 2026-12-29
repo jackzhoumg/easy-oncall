@@ -9,6 +9,7 @@ import { formatShanghai, fromShanghaiInput, toShanghaiInput } from "@/lib/time";
 
 const selectClass = "h-8 w-full rounded-lg border border-input bg-background px-2 text-sm";
 
+/** 把多行 key=value 解析成 matcher 对象。没有等号或 key 为空的行直接跳过。 */
 function parseMatchers(raw: string) {
   const matchers: Record<string, string> = {};
   for (const line of raw.split("\n")) {
@@ -21,12 +22,14 @@ function parseMatchers(raw: string) {
   return matchers;
 }
 
+/** 把 matcher 对象还原成多行 key=value，填回编辑表单。 */
 function formatMatchers(matchers: Record<string, string>) {
   return Object.entries(matchers)
     .map(([key, value]) => `${key}=${value}`)
     .join("\n");
 }
 
+/** 默认静默窗口：从现在起 1 小时，时间按 Asia/Shanghai 填进 datetime-local。 */
 function defaultSilenceForm() {
   return {
     service_id: "",
@@ -37,18 +40,24 @@ function defaultSilenceForm() {
   };
 }
 
+/**
+ * 静默规则面板。类似 Alertmanager silence：按服务、标签、时间窗口抑制告警，命中后故障记为已抑制且不通知。
+ */
 export function SilencesPanel() {
+  // React Query：静默列表和服务选项。保存成功后 invalidate ["silences"]。
   const silencesQuery = useSilencesQuery();
   const servicesQuery = useServiceDetailsQuery();
   const mutations = useSettingsMutations();
   const [editing, setEditing] = useState<SilenceItem | null>(null);
   const [form, setForm] = useState(defaultSilenceForm);
 
+  /** 清空静默表单，时间窗口重新按“现在起 1 小时、Asia/Shanghai”填。 */
   function resetForm() {
     setEditing(null);
     setForm(defaultSilenceForm());
   }
 
+  /** 把已有静默填进表单。UTC 时间转成上海本地 datetime-local。 */
   function fill(item: SilenceItem) {
     setEditing(item);
     setForm({
@@ -60,6 +69,7 @@ export function SilencesPanel() {
     });
   }
 
+  /** 创建或更新静默。matchers 从多行文本解析；时间从上海本地转 UTC ISO。 */
   async function submit(event: FormEvent) {
     event.preventDefault();
     const body = {
@@ -89,6 +99,7 @@ export function SilencesPanel() {
       {!silencesQuery.isLoading && !silencesQuery.isError && items.length === 0 ? (
         <StatusNotice title="还没有静默规则" nextStep="维护窗口开始前创建静默，结束后规则会自动解除。" />
       ) : null}
+      {/* 静默列表：时间用 formatShanghai 展示，和表单的 Asia/Shanghai 约定一致。 */}
       {items.length > 0 ? (
         <ul className="divide-y divide-border border border-border bg-card">
           {items.map((item) => (
@@ -111,6 +122,7 @@ export function SilencesPanel() {
           ))}
         </ul>
       ) : null}
+      {/* 静默表单：服务可空表示全部服务；matchers 每行一个 key=value。 */}
       <form className="space-y-3 border border-border bg-card p-4" onSubmit={(event) => void submit(event)}>
         <label className="space-y-1 text-sm">
           服务

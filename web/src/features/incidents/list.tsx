@@ -18,8 +18,13 @@ import { formatShanghai, isTypingTarget } from "@/lib/time";
 
 const features = tableFeatures({});
 const helper = createColumnHelper<typeof features, Incident>();
+/** 行内延时可选的分钟数，和抽屉里的选项保持一致。 */
 const snoozeDurations = [15, 30, 60] as const;
 
+/**
+ * 列表入参。focusedId 有值时走受控焦点；onOpen 缺省时列表自己挂抽屉。
+ * hotkeys 为 false 时关掉 A/R，避免值班台多块列表抢键盘。
+ */
 type IncidentListProps = {
   items: Incident[];
   onOpen?: (id: string) => void;
@@ -28,6 +33,7 @@ type IncidentListProps = {
   hotkeys?: boolean;
 };
 
+/** 列单元格通过 ref 调用的动作集合。这样 columns 可以空依赖，又总能拿到最新 mutation。 */
 type ListActions = {
   openIncident: (id: string) => void;
   focusIncident: (id: string) => void;
@@ -39,6 +45,7 @@ type ListActions = {
   setSnoozeFor: (id: string | null) => void;
 };
 
+/** 已知级别画徽章；未知字符串原样显示，避免旧数据把表格渲染崩掉。 */
 function SeverityCell({ severity }: { severity: string }) {
   if (severity === "P1" || severity === "P2" || severity === "P3") {
     return <SeverityBadge severity={severity} />;
@@ -46,20 +53,28 @@ function SeverityCell({ severity }: { severity: string }) {
   return <span className="font-data text-xs">{severity}</span>;
 }
 
+/**
+ * 高密度故障表。支持受控焦点（父组件传入 focusedId）和自管焦点。
+ * 列定义用 useMemo 空依赖，真正的点击处理走 actionsRef，避免 columns 每次重建导致表格闪烁。
+ */
 export function IncidentList({ items, onOpen, focusedId, onFocusId, hotkeys = true }: IncidentListProps) {
+  // 行内认领/关闭/延时走同一套 mutation：带 version，成功后 invalidate 列表和详情。
   const mutations = useIncidentMutations();
   const [internalFocus, setInternalFocus] = useState<string | null>(items[0]?.id ?? null);
   const [internalOpenId, setInternalOpenId] = useState<string | null>(null);
   const [snoozeFor, setSnoozeFor] = useState<string | null>(null);
   const controlled = focusedId !== undefined;
   const activeId = controlled ? focusedId : internalFocus;
+  // 列 cell 闭包里读最新动作，而不是把 mutations 放进 columns 依赖。
   const actionsRef = useRef<ListActions | null>(null);
 
+  /** 更新焦点。受控模式下同时通知父组件，值班台三块面板才能共用一个 focusedId。 */
   function focusIncident(id: string) {
     setInternalFocus(id);
     onFocusId?.(id);
   }
 
+  /** 打开详情：父组件接管时写 URL 或本地 state；否则列表自己打开抽屉。 */
   function openIncident(id: string) {
     focusIncident(id);
     if (onOpen) onOpen(id);
@@ -96,6 +111,7 @@ export function IncidentList({ items, onOpen, focusedId, onFocusId, hotkeys = tr
     }
     if (previousTargetRef.current === actionTargetKey) return;
     previousTargetRef.current = actionTargetKey;
+    // 请求还在飞时不要 reset，否则会把正在进行的 mutation 状态清掉。
     if (actionPendingRef.current) return;
     resetAck();
     resetResolve();
@@ -116,6 +132,7 @@ export function IncidentList({ items, onOpen, focusedId, onFocusId, hotkeys = tr
     }
   }, [activeId, controlled, focusedId, items, onFocusId]);
 
+  // 列表快捷键：A 认领、R 关闭当前焦点行。输入框和组合键不触发。
   useEffect(() => {
     if (!hotkeys) return;
     const onKeyDown = (event: KeyboardEvent) => {
@@ -136,6 +153,7 @@ export function IncidentList({ items, onOpen, focusedId, onFocusId, hotkeys = tr
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [focused, hotkeys, mutations.ack, mutations.resolve]);
 
+  // 列定义只建一次。创建时间用 formatShanghai（Asia/Shanghai）；行内按钮从 actionsRef 取最新处理函数。
   const columns = useMemo(
     () =>
       helper.columns([
@@ -278,6 +296,7 @@ export function IncidentList({ items, onOpen, focusedId, onFocusId, hotkeys = tr
     [],
   );
 
+  // TanStack Table：用故障 id 当行 id，轮询刷新后焦点行不会因为数组下标变化而跳走。
   const table = useTable({
     features,
     columns,
@@ -306,6 +325,7 @@ export function IncidentList({ items, onOpen, focusedId, onFocusId, hotkeys = tr
             </tr>
           ))}
         </thead>
+        {/* 点整行打开详情；行内按钮 stopPropagation，避免点“认领”时也打开抽屉。 */}
         <tbody>
           {table.getRowModel().rows.map((row) => {
             const selected = row.original.id === activeId;
@@ -335,6 +355,7 @@ export function IncidentList({ items, onOpen, focusedId, onFocusId, hotkeys = tr
           })}
         </tbody>
       </table>
+        {/* 父组件没接管打开逻辑时，列表自己挂一个抽屉，方便单独使用。 */}
         {onOpen ? null : (
           <IncidentDrawer
             incidentId={internalOpenId}

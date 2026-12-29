@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { apiJson, type ListResponse } from "@/lib/api";
 
+/** 告警接入。key 只在创建响应里出现一次，列表里只有 key_suffix。 */
 export type IntegrationItem = {
   id: string;
   name: string;
@@ -11,6 +12,7 @@ export type IntegrationItem = {
   enabled: boolean;
 };
 
+/** 通知渠道。secret_suffix 是脱敏后的末尾几位，完整密钥不会出现在列表接口。 */
 export type ChannelItem = {
   id: string;
   name: string;
@@ -19,12 +21,14 @@ export type ChannelItem = {
   enabled: boolean;
 };
 
+/** IM 回调配置。platform_token 必须拼进回调 URL，否则平台校验会失败。 */
 export type CallbackSettings = {
   platform_token: string;
   wecom_callback_path: string;
   feishu_callback_path: string;
 };
 
+/** 业务服务。aggregate_window 是告警聚合窗口，ignore_labels 用来降噪。 */
 export type ServiceDetail = {
   id: string;
   name: string;
@@ -33,6 +37,7 @@ export type ServiceDetail = {
   ignore_labels: string[];
 };
 
+/** 设置页用户详情。含 IM 绑定字段，故障页的 DirectoryUser 没有这些。 */
 export type UserDetail = {
   id: string;
   username: string;
@@ -43,6 +48,7 @@ export type UserDetail = {
   phone?: string;
 };
 
+/** 静默规则：命中 matchers 且落在时间窗口内的告警会被抑制，不通知。 */
 export type SilenceItem = {
   id: string;
   service_id?: string;
@@ -53,16 +59,19 @@ export type SilenceItem = {
   comment: string;
 };
 
+/** 升级策略下拉选项。服务表单只需要 id 和名称。 */
 export type PolicyOption = {
   id: string;
   name: string;
 };
 
+/** 密钥只展示末尾几位，避免完整 secret 出现在设置列表里。 */
 export function maskSuffix(suffix?: string) {
   if (!suffix) return "••••";
   return `••••${suffix}`;
 }
 
+/** 告警接入列表。React Query 缓存键 ["integrations"]。 */
 export function useIntegrationsQuery() {
   return useQuery({
     queryKey: ["integrations"],
@@ -70,6 +79,7 @@ export function useIntegrationsQuery() {
   });
 }
 
+/** 通知渠道列表。排班页选渠道时也用 ["channels"] 这份缓存。 */
 export function useChannelsQuery() {
   return useQuery({
     queryKey: ["channels"],
@@ -77,6 +87,7 @@ export function useChannelsQuery() {
   });
 }
 
+/** IM 回调地址。管理员把完整 URL 配到企微/飞书后台，才能收到认领按钮。 */
 export function useCallbackSettingsQuery() {
   return useQuery({
     queryKey: ["settings", "callback"],
@@ -84,6 +95,7 @@ export function useCallbackSettingsQuery() {
   });
 }
 
+/** 服务详情。和故障页共用 ["services"]，改服务后筛选下拉也会更新。 */
 export function useServiceDetailsQuery() {
   return useQuery({
     queryKey: ["services"],
@@ -91,6 +103,7 @@ export function useServiceDetailsQuery() {
   });
 }
 
+/** 用户详情。和故障页共用 ["users"] 缓存键。 */
 export function useUserDetailsQuery() {
   return useQuery({
     queryKey: ["users"],
@@ -98,6 +111,7 @@ export function useUserDetailsQuery() {
   });
 }
 
+/** 静默规则列表。 */
 export function useSilencesQuery() {
   return useQuery({
     queryKey: ["silences"],
@@ -105,6 +119,7 @@ export function useSilencesQuery() {
   });
 }
 
+/** 升级策略选项。和排班页共用 ["escalation-policies"]。 */
 export function usePolicyOptionsQuery() {
   return useQuery({
     queryKey: ["escalation-policies"],
@@ -112,6 +127,10 @@ export function usePolicyOptionsQuery() {
   });
 }
 
+/**
+ * 设置页写操作。每类资源成功后只 invalidate 自己的 queryKey，
+ * 这样改渠道不会把用户列表也重新拉一遍。测试通知不改列表，所以不失效缓存。
+ */
 export function useSettingsMutations() {
   const queryClient = useQueryClient();
 
@@ -144,6 +163,7 @@ export function useSettingsMutations() {
     mutationFn: (id: string) => apiJson<void>(`/api/v1/channels/${id}`, { method: "DELETE" }),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["channels"] }),
   });
+  /** 测试通知不改渠道列表，所以成功后不 invalidate。结果由面板自己展示。 */
   const testChannel = useMutation({
     mutationFn: (id: string) =>
       apiJson<{ ok: boolean; error?: string }>(`/api/v1/channels/${id}/test`, {

@@ -10,6 +10,9 @@ import (
 	_ "github.com/golang-migrate/migrate/v4/source/file"
 )
 
+// Migrate 把数据库 schema 升级到 migrations 目录中的最新版本。
+// 数据库迁移（migration）让表结构变更可版本化、可重复执行。
+// ErrNoChange 表示已经是最新，不算失败。
 func Migrate(databaseURL string) error {
 	source, err := migrationsSourceURL()
 	if err != nil {
@@ -26,6 +29,8 @@ func Migrate(databaseURL string) error {
 	return nil
 }
 
+// migrationsSourceURL 从当前工作目录向上查找 migrations 目录。
+// 这样无论从仓库根目录还是 cmd/api 启动，都能找到同一套 SQL 文件。
 func migrationsSourceURL() (string, error) {
 	dir, err := os.Getwd()
 	if err != nil {

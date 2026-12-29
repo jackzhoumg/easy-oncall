@@ -18,20 +18,24 @@ import {
   type IncidentEvent,
 } from "@/features/incidents/types";
 
+/** 抽屉里可选的延时分钟数。延时后故障进入 Snoozed，到期会再回到待处理。 */
 const snoozeDurations = [15, 30, 60] as const;
 
+/** 抽屉入参。incidentId 为 null 表示关闭；actionFailed 让父页面的快捷键失败也能显示在抽屉底部。 */
 type IncidentDrawerProps = {
   incidentId: string | null;
   onClose: () => void;
   actionFailed?: boolean;
 };
 
+/** 评论正文存在事件 detail.body 里，结构不对就当空字符串。 */
 function commentBody(event: IncidentEvent) {
   if (!event.detail || typeof event.detail !== "object") return "";
   const body = (event.detail as { body?: unknown }).body;
   return typeof body === "string" ? body : "";
 }
 
+/** 把详情加载错误翻译成提示。401/403 和普通失败分开说。 */
 function drawerError(error: unknown) {
   if (error instanceof ApiError && error.kind === "unauthorized") {
     return { title: "登录已失效", nextStep: "重新登录后再打开这条故障。" };
@@ -42,7 +46,12 @@ function drawerError(error: unknown) {
   return { title: "详情加载失败", nextStep: "检查网络后重试，或关闭抽屉回到列表继续处理。" };
 }
 
+/**
+ * 故障详情抽屉（drawer）：从右侧滑出，不离开当前列表。
+ * incidentId 为 null 时不渲染。点遮罩或按 Escape 关闭。
+ */
 export function IncidentDrawer({ incidentId, onClose, actionFailed: parentActionFailed = false }: IncidentDrawerProps) {
+  // React Query：详情按 incidentId 拉；没有 id 时 enabled: false。用户和排班给转交下拉用。
   const detailQuery = useIncidentDetailQuery(incidentId);
   const usersQuery = useUsersQuery();
   const schedulesQuery = useSchedulesQuery();
@@ -58,6 +67,7 @@ export function IncidentDrawer({ incidentId, onClose, actionFailed: parentAction
     mutations.reassign.isError ||
     mutations.unack.isError ||
     mutations.comment.isError;
+  // 旧数据可能缺 events/alerts，这里补成空数组，后面的时间线和关联 Alert 才能安全 map。
   const incident = detailQuery.data
     ? {
         ...detailQuery.data,
@@ -66,6 +76,7 @@ export function IncidentDrawer({ incidentId, onClose, actionFailed: parentAction
       }
     : undefined;
 
+  // 换了一条故障时重置表单，避免把上一条的评论或转交对象带到新故障上。
   useEffect(() => {
     setComment("");
     setAssigneeId(incident?.assignee_id ?? "");
@@ -79,6 +90,7 @@ export function IncidentDrawer({ incidentId, onClose, actionFailed: parentAction
   const resetUnack = mutations.unack.reset;
   const resetComment = mutations.comment.reset;
 
+  // 换故障时清掉 mutation 错误状态，避免上一条的失败提示留在新抽屉里。
   useEffect(() => {
     resetAck();
     resetResolve();
@@ -88,6 +100,7 @@ export function IncidentDrawer({ incidentId, onClose, actionFailed: parentAction
     resetComment();
   }, [incidentId, resetAck, resetResolve, resetSnooze, resetReassign, resetUnack, resetComment]);
 
+  // Escape 关闭抽屉，和点遮罩是同一条 onClose 路径。
   useEffect(() => {
     if (!incidentId) return;
     const onKeyDown = (event: KeyboardEvent) => {
@@ -99,6 +112,7 @@ export function IncidentDrawer({ incidentId, onClose, actionFailed: parentAction
 
   if (!incidentId) return null;
 
+  /** 提交评论。成功后 mutation invalidate 详情，时间线会重新拉到这条评论。 */
   async function onComment(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const body = comment.trim();
@@ -111,6 +125,7 @@ export function IncidentDrawer({ incidentId, onClose, actionFailed: parentAction
     <div
       className="fixed inset-0 z-40 flex justify-end bg-black/20"
       onMouseDown={(event) => {
+        // 只在点到遮罩本身时关闭，点抽屉内部不能冒泡关掉。
         if (event.target === event.currentTarget) onClose();
       }}
     >
@@ -152,6 +167,7 @@ export function IncidentDrawer({ incidentId, onClose, actionFailed: parentAction
                   <span className="font-data text-xs text-muted-foreground">重复 {incident.occurrence_count}</span>
                 ) : null}
               </div>
+              {/* 时间一律 formatShanghai，按 Asia/Shanghai 展示，避免值班人按浏览器本地时区误读。 */}
               <dl className="grid grid-cols-2 gap-3 text-sm">
                 <div>
                   <dt className="text-muted-foreground">创建</dt>
@@ -170,6 +186,7 @@ export function IncidentDrawer({ incidentId, onClose, actionFailed: parentAction
                   <dd className="font-data">{formatShanghai(incident.snoozed_until)}</dd>
                 </div>
               </dl>
+              {/* 抽屉动作：按状态机决定按钮。mutation 带 version，等服务端确认后再刷新，不做乐观更新。 */}
               <div className="flex flex-wrap gap-2">
                 {canAck(incident.status) ? (
                   <Button type="button" onClick={() => mutations.ack.mutate(incident)}>
@@ -199,6 +216,7 @@ export function IncidentDrawer({ incidentId, onClose, actionFailed: parentAction
                   </Button>
                 ) : null}
               </div>
+              {/* 转交：可以交给具体用户，也可以交给一张排班，由后端解析当前值班人。 */}
               <div className="space-y-2">
                 <Label htmlFor="reassign-user">转交</Label>
                 {usersQuery.isError ? (
@@ -258,6 +276,7 @@ export function IncidentDrawer({ incidentId, onClose, actionFailed: parentAction
                   </Button>
                 </div>
               </div>
+              {/* 时间线：认领、升级、通知、评论都记在 events 里，按接口返回顺序展示。 */}
               <section className="space-y-2">
                 <h3 className="text-sm font-medium">时间线</h3>
                 {incident.events.length === 0 ? (
@@ -276,6 +295,7 @@ export function IncidentDrawer({ incidentId, onClose, actionFailed: parentAction
                   </ol>
                 )}
               </section>
+              {/* 关联 Alert：同一 fingerprint 的原始告警被聚合进这条故障，用来核对降噪结果。 */}
               <section className="space-y-2">
                 <h3 className="text-sm font-medium">关联 Alert</h3>
                 {incident.alerts.length === 0 ? (
@@ -293,6 +313,7 @@ export function IncidentDrawer({ incidentId, onClose, actionFailed: parentAction
                   </ul>
                 )}
               </section>
+              {/* 评论从 events 里筛 action === comment，和上面的时间线共用同一份详情数据。 */}
               <section className="space-y-2">
                 <h3 className="text-sm font-medium">评论</h3>
                 <ul className="space-y-2">

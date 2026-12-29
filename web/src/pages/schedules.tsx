@@ -32,6 +32,7 @@ import {
 
 const selectClass = "h-8 rounded-lg border border-input bg-background px-2 text-sm";
 
+/** 把排班页加载错误翻译成提示。401/403 和普通失败要分开说，方便值班人知道下一步。 */
 function pageError(error: unknown, loadTitle: string, loadNext: string) {
   if (error instanceof ApiError && error.kind === "unauthorized") {
     return { title: "登录已失效", nextStep: "重新登录后再查看排班。" };
@@ -42,20 +43,24 @@ function pageError(error: unknown, loadTitle: string, loadNext: string) {
   return { title: loadTitle, nextStep: loadNext };
 }
 
+/** 把轮转枚举翻成页面文案。按小时轮转时带上间隔，方便核对配置。 */
 function rotationLabel(schedule: ScheduleDetail) {
   if (schedule.rotation === "daily") return "按天轮转";
   if (schedule.rotation === "weekly") return "按周轮转";
   return `每 ${schedule.interval_hours ?? "?"} 小时轮转`;
 }
 
+/** 升级策略至少保留一级，默认通知排班、等待 5 分钟。 */
 function emptyStep(): EscalationStep {
   return { step_order: 1, wait_seconds: 300, target_type: "schedule", target_id: "" };
 }
 
+/** 覆盖窗口已过结束时间则视为历史，只读。 */
 function overrideEnded(override: ScheduleOverride, now = Date.now()) {
   return new Date(override.ends_at).getTime() <= now;
 }
 
+/** 两个时间段有交集：覆盖开始早于时段结束，且覆盖结束晚于时段开始。 */
 function slotOverlapsOverride(slot: TimelineSlot, override: ScheduleOverride) {
   const slotStart = new Date(slot.start).getTime();
   const slotEnd = new Date(slot.end).getTime();
@@ -64,6 +69,7 @@ function slotOverlapsOverride(slot: TimelineSlot, override: ScheduleOverride) {
   return start < slotEnd && end > slotStart;
 }
 
+/** 从后往前找，后写入的覆盖优先，和后端“后写覆盖先匹配”的规则对齐。 */
 function findOverrideForSlot(overrides: ScheduleOverride[], slot: TimelineSlot) {
   if (!slot.override) return undefined;
   for (let index = overrides.length - 1; index >= 0; index -= 1) {
@@ -73,6 +79,7 @@ function findOverrideForSlot(overrides: ScheduleOverride[], slot: TimelineSlot) 
   return undefined;
 }
 
+/** 给时间轴上的覆盖段打上 ended，已结束的段不能再点进去改。 */
 function markEndedSlots(slots: TimelineSlot[], overrides: ScheduleOverride[]) {
   return slots.map((slot) => {
     const match = findOverrideForSlot(overrides, slot);
@@ -81,7 +88,13 @@ function markEndedSlots(slots: TimelineSlot[], overrides: ScheduleOverride[]) {
   });
 }
 
+/**
+ * 排班页：周/月时间轴、临时覆盖、团队、升级策略。
+ * 时间一律按 Asia/Shanghai 展示和提交。非管理员只能看，不能改。
+ */
 export function SchedulesPage() {
+  // React Query：页面挂载时并行拉当前用户、名单、排班、策略、团队、渠道。
+  // 写操作成功后由 mutations 里的 invalidateQueries 刷新这些缓存。
   const meQuery = useMeQuery();
   const usersQuery = useScheduleUsersQuery();
   const schedulesQuery = useScheduleListQuery();
@@ -93,16 +106,20 @@ export function SchedulesPage() {
   const teamMutations = useTeamMutations();
   const isAdmin = meQuery.data?.role === "admin";
   const [view, setView] = useState<"week" | "month">("week");
+  // useMemo 空依赖：页面打开时锁定“未来 14 天 / 当月”，避免每次渲染都重算日期数组。
   const weekDays = useMemo(() => nextShanghaiDays(14), []);
   const monthDays = useMemo(() => shanghaiMonthDays(), []);
   const days = view === "month" ? monthDays : weekDays;
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const schedules = schedulesQuery.data?.items ?? [];
+  // 选中的排班若已被删除，回落到列表第一张，避免时间轴对着空 id 发请求。
   const activeId = selectedId && schedules.some((item) => item.id === selectedId) ? selectedId : (schedules[0]?.id ?? null);
   const selected = schedules.find((item) => item.id === activeId) ?? null;
+  // 覆盖和当前值班人依赖选中排班；没有 id 时 hooks 内部 enabled: false，不会打空路径。
   const overridesQuery = useOverridesQuery(activeId ?? undefined);
   const oncallQuery = useScheduleOnCallQuery(activeId ?? undefined);
 
+  // 用户 id → 显示名。时间轴、覆盖列表、团队成员都用这张表，避免到处写 find。
   const usersById = useMemo(() => {
     const map = new Map<string, string>();
     for (const user of usersQuery.data?.items ?? []) {
@@ -111,6 +128,7 @@ export function SchedulesPage() {
     return map;
   }, [usersQuery.data]);
 
+  // 数据流：排班规则 + 覆盖列表 + 当前视图日期 → 时间轴片段，再给已结束覆盖打上只读标记。
   const slots = useMemo(() => {
     if (!selected) return [];
     const built = buildTimelineSlots(selected, overridesQuery.data ?? [], days, (userId) => usersById.get(userId) ?? userId);
@@ -145,6 +163,7 @@ export function SchedulesPage() {
   const [overrideNotice, setOverrideNotice] = useState<string | null>(null);
   const [teamForm, setTeamForm] = useState({ id: "", name: "", member_ids: [] as string[] });
 
+  /** 把当前排班填进表单。starts_at 从 UTC ISO 转成上海本地 datetime-local 值。 */
   function fillScheduleForm(schedule: ScheduleDetail) {
     setScheduleForm({
       name: schedule.name,
@@ -157,6 +176,7 @@ export function SchedulesPage() {
     setEditingScheduleId(schedule.id);
   }
 
+  /** 清空排班表单，回到“创建”模式。 */
   function resetScheduleForm() {
     setScheduleForm({
       name: "",
@@ -169,6 +189,7 @@ export function SchedulesPage() {
     setEditingScheduleId(null);
   }
 
+  /** 切换排班时清掉编辑态和覆盖草稿，避免把上一张表的表单提交到新表上。 */
   function selectSchedule(id: string) {
     if (id === activeId) return;
     setSelectedId(id);
@@ -177,6 +198,7 @@ export function SchedulesPage() {
     setOverrideNotice(null);
   }
 
+  /** 创建或更新排班。成功后 mutation 会 invalidate 排班/值班人/覆盖缓存。 */
   async function submitSchedule(event: FormEvent) {
     event.preventDefault();
     const body = {
@@ -184,6 +206,7 @@ export function SchedulesPage() {
       rotation: scheduleForm.rotation,
       interval_hours: scheduleForm.rotation === "hours" ? Number(scheduleForm.interval_hours) : undefined,
       participants: scheduleForm.participants,
+      // 表单里是上海本地时间，提交前转成 UTC ISO。
       starts_at: fromShanghaiInput(scheduleForm.starts_at),
     };
     if (editingSchedule && editingScheduleId) {
@@ -195,6 +218,7 @@ export function SchedulesPage() {
     resetScheduleForm();
   }
 
+  /** 管理员点时间轴某一段：已结束覆盖只读；否则打开覆盖表单，时间预填该段窗口。 */
   function openOverride(slot: TimelineSlot) {
     if (!isAdmin) return;
     const match = findOverrideForSlot(overridesQuery.data ?? [], slot);
@@ -217,6 +241,7 @@ export function SchedulesPage() {
     });
   }
 
+  /** 保存临时覆盖。datetime-local 按 Asia/Shanghai 理解，提交前转成 UTC ISO。 */
   async function submitOverride(event: FormEvent) {
     event.preventDefault();
     if (!selected || !overrideDraft) return;
@@ -243,6 +268,7 @@ export function SchedulesPage() {
       setOverrideDraft(null);
       setOverrideNotice(null);
     } catch (error) {
+      // 409 表示后端也认为这条覆盖已结束，前端按只读处理。
       if (error instanceof ApiError && error.status === 409) {
         setOverrideDraft(null);
         setOverrideNotice("历史覆盖只读。已结束的覆盖不能修改，如需调整请新建一条覆盖。");
@@ -250,14 +276,17 @@ export function SchedulesPage() {
     }
   }
 
+  /** 把已有团队填进表单，进入编辑模式。 */
   function fillTeam(team: TeamItem) {
     setTeamForm({ id: team.id, name: team.name, member_ids: team.member_ids ?? [] });
   }
 
+  /** 清空团队表单，回到创建模式。 */
   function resetTeamForm() {
     setTeamForm({ id: "", name: "", member_ids: [] });
   }
 
+  /** 创建或更新团队。成员用勾选的用户 id 列表提交。 */
   async function submitTeam(event: FormEvent) {
     event.preventDefault();
     const body = { name: teamForm.name.trim(), member_ids: teamForm.member_ids };
@@ -269,6 +298,7 @@ export function SchedulesPage() {
     resetTeamForm();
   }
 
+  /** 把已有升级策略填进表单。秒数字段转成字符串，方便 number input 绑定。 */
   function fillPolicy(policy: EscalationPolicy) {
     setPolicyForm({
       id: policy.id,
@@ -282,6 +312,7 @@ export function SchedulesPage() {
     });
   }
 
+  /** 创建或更新升级策略。应用渠道走私聊，群渠道走群通知。 */
   async function submitPolicy(event: FormEvent) {
     event.preventDefault();
     const body = {
@@ -291,6 +322,7 @@ export function SchedulesPage() {
       loop_last_level: policyForm.loop_last_level,
       app_channel_id: policyForm.app_channel_id,
       group_channel_id: policyForm.group_channel_id,
+      // 提交时按当前数组顺序重写 step_order，避免删除中间一级后序号出现空洞。
       steps: policyForm.steps.map((step, index) => ({
         step_order: index + 1,
         wait_seconds: Number(step.wait_seconds) || 300,
@@ -315,6 +347,7 @@ export function SchedulesPage() {
     });
   }
 
+  // 排班和用户名单是时间轴的前置数据；任一失败都挡住主内容，并提供重试。
   const loadError = schedulesQuery.error ?? usersQuery.error;
   const oncallName = oncallQuery.data?.user_id ? (usersById.get(oncallQuery.data.user_id) ?? oncallQuery.data.user_id) : null;
   const actionFailed =
@@ -377,6 +410,7 @@ export function SchedulesPage() {
         <StatusNotice title="空列表" nextStep={emptyCopy.schedules} />
       ) : null}
 
+      {/* 排班切换：点名称选中一张表，下面的值班人、时间轴、覆盖都跟着换。 */}
       {schedules.length > 0 ? (
         <div className="flex flex-wrap gap-2">
           {schedules.map((schedule) => (
@@ -394,6 +428,7 @@ export function SchedulesPage() {
 
       {selected ? (
         <div className="space-y-4">
+          {/* 当前值班人来自后端 /oncall，不是前端自己按轮转算，保证和通知目标一致。 */}
           <div className="border border-border bg-card px-4 py-3">
             <p className="text-xs text-muted-foreground">当前值班人</p>
             {oncallQuery.isLoading ? (
@@ -413,6 +448,7 @@ export function SchedulesPage() {
             </p>
           </div>
 
+          {/* 周视图看未来 14 天，月视图看当月；slots 会按 days 重新切段。 */}
           <div className="flex flex-wrap gap-2">
             <Button type="button" variant={view === "week" ? "default" : "outline"} onClick={() => setView("week")}>
               周视图
@@ -426,6 +462,7 @@ export function SchedulesPage() {
             <StatusNotice title="覆盖列表加载失败" nextStep="检查网络后重试，时间轴仍可按轮转规则查看。" />
           ) : null}
 
+          {/* 时间轴：管理员可点未结束的段做覆盖；非管理员 onSelect 为 undefined，只读。 */}
           {view === "month" ? (
             <MonthTimeline
               monthLabel={shanghaiMonthLabel()}
@@ -441,6 +478,7 @@ export function SchedulesPage() {
             <StatusNotice title="只读排班" nextStep="排班由管理员维护。需要改值班或临时覆盖时，请联系管理员。" />
           ) : null}
 
+          {/* 覆盖列表：已结束的只能看；未结束的管理员可改可删。时间用 formatShanghai 展示。 */}
           <div className="space-y-2">
             <h2 className="text-base font-semibold">临时覆盖</h2>
             {(overridesQuery.data ?? []).length === 0 && !overridesQuery.isError ? (
@@ -494,6 +532,7 @@ export function SchedulesPage() {
         </div>
       ) : null}
 
+      {/* 覆盖表单：datetime-local 填的是上海本地时间，submitOverride 再转 UTC。 */}
       {overrideDraft && selected ? (
         <form className="space-y-3 border border-border bg-card p-4" onSubmit={(event) => void submitOverride(event)}>
           <h2 className="text-base font-semibold">{overrideDraft.override ? "修改临时覆盖" : "新建临时覆盖"}</h2>
@@ -540,6 +579,7 @@ export function SchedulesPage() {
         </form>
       ) : null}
 
+      {/* 排班表单仅管理员可见。参与人顺序即轮转顺序，勾选先后会影响谁先值班。 */}
       {isAdmin ? (
         <form className="space-y-3 border border-border bg-card p-4" onSubmit={(event) => void submitSchedule(event)}>
           <h2 className="text-base font-semibold">{editingSchedule ? "编辑排班" : "创建排班"}</h2>
@@ -637,6 +677,7 @@ export function SchedulesPage() {
         </form>
       ) : null}
 
+      {/* 团队：升级策略可以把某一级指到团队，所以排班页也要能维护成员。 */}
       <section className="space-y-3">
         <h2 className="text-base font-semibold">团队</h2>
         {teamsQuery.isLoading ? <p className="text-sm text-muted-foreground">正在加载团队</p> : null}
@@ -722,6 +763,7 @@ export function SchedulesPage() {
         )}
       </section>
 
+      {/* 升级策略：多级通知对象 + 等待秒数。服务绑定策略后，未认领故障会按级升级。 */}
       <section className="space-y-3">
         <h2 className="text-base font-semibold">升级策略</h2>
         {policiesQuery.isError ? (
@@ -844,6 +886,7 @@ export function SchedulesPage() {
                       value={step.target_type}
                       onChange={(event) => {
                         const steps = [...policyForm.steps];
+                        // 换对象类型时清空 target_id，避免把排班 ID 误提交给用户类型。
                         steps[index] = { ...step, target_type: event.target.value as EscalationStep["target_type"], target_id: "" };
                         setPolicyForm({ ...policyForm, steps });
                       }}

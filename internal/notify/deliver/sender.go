@@ -17,6 +17,7 @@ import (
 	"github.com/jackzhoumg/easy-oncall/internal/store/sqlc"
 )
 
+// NotifyPayload 是 notify 任务的 JSON 载荷，由升级引擎入队。
 type NotifyPayload struct {
 	IncidentID string `json:"incident_id"`
 	UserID     string `json:"user_id"`
@@ -26,6 +27,8 @@ type NotifyPayload struct {
 	Reason     string `json:"reason"`
 }
 
+// Sender 负责把 notify 任务真正发到企业微信/飞书。
+// MasterKey 用来解密渠道密钥；RetryDelays 是失败后的退避间隔。
 type Sender struct {
 	db          *store.DB
 	queries     *sqlc.Queries
@@ -34,6 +37,7 @@ type Sender struct {
 	RetryDelays []time.Duration
 }
 
+// NewSender 创建通知发送器。key 是 32 字节 MasterKey，用来 AES-GCM 解密渠道密钥。
 func NewSender(db *store.DB, key []byte) *Sender {
 	return &Sender{
 		db:          db,
@@ -44,6 +48,7 @@ func NewSender(db *store.DB, key []byte) *Sender {
 	}
 }
 
+// RetryDelay 按尝试次数取退避时间，超出列表后固定用最后一档。这是指数退避的简化版。
 func (s *Sender) RetryDelay(attempts int) time.Duration {
 	delays := s.RetryDelays
 	if len(delays) == 0 {
@@ -59,6 +64,7 @@ func (s *Sender) RetryDelay(attempts int) time.Duration {
 	return delays[idx]
 }
 
+// FinalAttempt 判断是否已超过退避次数。最后一次失败后不再重试，避免 notify 任务永远卡住。
 func (s *Sender) FinalAttempt(attempts int) bool {
 	n := len(s.RetryDelays)
 	if n == 0 {
@@ -67,6 +73,8 @@ func (s *Sender) FinalAttempt(attempts int) bool {
 	return attempts > n
 }
 
+// HandleNotify 处理一条 notify 任务。
+// 未到最后一次尝试时把错误返回给队列以便重试；最后一次失败则记 notify_failed 并视为完成，避免任务永远卡住。
 func (s *Sender) HandleNotify(ctx context.Context, raw json.RawMessage, attempts int) error {
 	var payload NotifyPayload
 	if err := json.Unmarshal(raw, &payload); err != nil {
@@ -87,6 +95,9 @@ func (s *Sender) HandleNotify(ctx context.Context, raw json.RawMessage, attempts
 	return err
 }
 
+// sendToUser 按升级策略的应用渠道和群渠道发送。
+// 应用消息失败时走 fallback：记 notify_fallback，再尽量发到群。
+// 已静默或已关闭的故障直接跳过，避免过期任务继续打扰值班人。
 func (s *Sender) sendToUser(ctx context.Context, payload NotifyPayload) error {
 	incID, err := parseUUID(payload.IncidentID)
 	if err != nil {
@@ -103,6 +114,7 @@ func (s *Sender) sendToUser(ctx context.Context, payload NotifyPayload) error {
 		}
 		return err
 	}
+	// 过期任务：故障已静默或已关闭，直接跳过，不再打扰值班人。
 	if inc.Status == "Suppressed" || inc.Status == "Resolved" {
 		return nil
 	}
@@ -123,6 +135,7 @@ func (s *Sender) sendToUser(ctx context.Context, payload NotifyPayload) error {
 	if err != nil {
 		return err
 	}
+	// fallback：找不到值班人且服务策略没配渠道时，改用内置 admin-only 策略的渠道。
 	if payload.Reason == "no_notify_target" && appCh == nil && groupCh == nil {
 		builtin, berr := s.queries.GetBuiltinEscalationPolicy(ctx)
 		if berr != nil && berr != pgx.ErrNoRows {
@@ -139,6 +152,7 @@ func (s *Sender) sendToUser(ctx context.Context, payload NotifyPayload) error {
 		return nil
 	}
 
+	// 先发应用消息（可交互卡片）。用户未绑定 IM 账号则跳过应用渠道。
 	var appErr error
 	sent := false
 	if appCh != nil {
@@ -154,6 +168,7 @@ func (s *Sender) sendToUser(ctx context.Context, payload NotifyPayload) error {
 			}
 		}
 	}
+	// 应用消息失败时走 fallback：记 notify_fallback，再尽量发到群。
 	if appErr != nil {
 		_ = s.writeEvent(ctx, payload.IncidentID, "notify_fallback", map[string]any{
 			"user_id": payload.UserID,
@@ -163,6 +178,7 @@ func (s *Sender) sendToUser(ctx context.Context, payload NotifyPayload) error {
 			s.recordDelivery(ctx, inc.ID, appCh.ID, user.ID, "", "failed")
 		}
 	}
+	// 群机器人作为补充或兜底。应用已成功时，群失败不再让整次通知失败。
 	if groupCh != nil {
 		channel, err := s.openChannel(*groupCh)
 		if err != nil {
@@ -199,6 +215,8 @@ func (s *Sender) sendToUser(ctx context.Context, payload NotifyPayload) error {
 	return nil
 }
 
+// SyncIncident 在故障状态变化后，更新已经发出去的应用卡片，并给群补一条状态跟进。
+// 同步失败被忽略，因为状态同步是尽力而为，不应回滚已经成功的认领/关闭。
 func (s *Sender) SyncIncident(ctx context.Context, incidentID string) error {
 	incID, err := parseUUID(incidentID)
 	if err != nil {
@@ -269,6 +287,7 @@ func (s *Sender) SyncIncident(ctx context.Context, incidentID string) error {
 	return nil
 }
 
+// groupChannelsForSync 决定状态同步时往哪些群发跟进。优先用已经成功投递过的群，避免打到从未收到告警的群。
 func (s *Sender) groupChannelsForSync(ctx context.Context, incidentID pgtype.UUID, policy sqlc.EscalationPolicy, appCh, groupCh *sqlc.NotificationChannel, deliveries []sqlc.NotificationDelivery) ([]sqlc.NotificationChannel, error) {
 	// 策略模式：群状态跟进优先跟随“已经成功发出去的群渠道”，这样状态变更会打到真正收到过告警的群。
 	var out []sqlc.NotificationChannel
@@ -362,6 +381,7 @@ func (s *Sender) adminFallbackHappened(ctx context.Context, incidentID pgtype.UU
 	return false, nil
 }
 
+// TestChannel 向指定用户发一条测试消息，用来验证渠道密钥和 IM 绑定是否可用。
 func (s *Sender) TestChannel(ctx context.Context, channelID string, user sqlc.User) error {
 	id, err := parseUUID(channelID)
 	if err != nil {
@@ -397,10 +417,12 @@ func (s *Sender) TestChannel(ctx context.Context, channelID string, user sqlc.Us
 	return channel.Send(ctx, msg)
 }
 
+// OpenChannel 解密渠道并构造插件实现，供回调解析复用。
 func (s *Sender) OpenChannel(row sqlc.NotificationChannel) (notify.Channel, error) {
 	return s.openChannel(row)
 }
 
+// policyChannels 加载策略绑定的应用渠道和群渠道。渠道不存在或已禁用时当作未配置。
 func (s *Sender) policyChannels(ctx context.Context, policy sqlc.EscalationPolicy) (*sqlc.NotificationChannel, *sqlc.NotificationChannel, error) {
 	var appCh, groupCh *sqlc.NotificationChannel
 	if policy.AppChannelID.Valid {
@@ -424,6 +446,7 @@ func (s *Sender) policyChannels(ctx context.Context, policy sqlc.EscalationPolic
 	return appCh, groupCh, nil
 }
 
+// openChannel 解密渠道密钥，再按 type 构造具体插件实现。这是策略模式的工厂方法。
 func (s *Sender) openChannel(row sqlc.NotificationChannel) (notify.Channel, error) {
 	plain, err := crypto.Decrypt(s.key, row.SecretCiphertext)
 	if err != nil {
@@ -470,6 +493,7 @@ func (s *Sender) openChannel(row sqlc.NotificationChannel) (notify.Channel, erro
 	}
 }
 
+// recordDelivery 记下一次投递结果。应用消息的 externalID 用于后续更新卡片。
 func (s *Sender) recordDelivery(ctx context.Context, incidentID, channelID, userID pgtype.UUID, externalID, status string) {
 	_, _ = s.queries.CreateNotificationDelivery(ctx, sqlc.CreateNotificationDeliveryParams{
 		IncidentID: incidentID,
@@ -480,6 +504,7 @@ func (s *Sender) recordDelivery(ctx context.Context, incidentID, channelID, user
 	})
 }
 
+// writeEvent 往故障时间线追加通知相关事件，例如 notify_failed、notify_fallback。
 func (s *Sender) writeEvent(ctx context.Context, incidentID, action string, detail map[string]any) error {
 	id, err := parseUUID(incidentID)
 	if err != nil {
@@ -498,6 +523,7 @@ func (s *Sender) writeEvent(ctx context.Context, incidentID, action string, deta
 	return err
 }
 
+// messageFrom 把故障和目标用户组装成渠道无关的 Message。Version 会写进卡片按钮，回调时做乐观锁。
 func messageFrom(inc sqlc.Incident, user sqlc.User) notify.Message {
 	return notify.Message{
 		IncidentID:   formatUUID(inc.ID),
@@ -513,6 +539,7 @@ func messageFrom(inc sqlc.Incident, user sqlc.User) notify.Message {
 	}
 }
 
+// notifyStatusMessage 组装群状态跟进消息，不针对某个具体用户。
 func notifyStatusMessage(inc sqlc.Incident) notify.Message {
 	return notify.Message{
 		IncidentID: formatUUID(inc.ID),
@@ -524,6 +551,7 @@ func notifyStatusMessage(inc sqlc.Incident) notify.Message {
 	}
 }
 
+// boundFor 判断用户是否绑定了该应用渠道所需的 IM 账号。群机器人不需要绑定。
 func boundFor(ch sqlc.NotificationChannel, user sqlc.User) bool {
 	switch ch.Type {
 	case "wecom_app":
@@ -535,6 +563,7 @@ func boundFor(ch sqlc.NotificationChannel, user sqlc.User) bool {
 	}
 }
 
+// externalID 若渠道实现了 LastExternalID，则取出平台侧消息 ID。
 func externalID(ch notify.Channel) string {
 	if v, ok := ch.(interface{ LastExternalID() string }); ok {
 		return v.LastExternalID()
@@ -542,6 +571,7 @@ func externalID(ch notify.Channel) string {
 	return ""
 }
 
+// firstNonEmpty 返回第一个非空字符串，兼容渠道密钥 JSON 里的字段别名。
 func firstNonEmpty(values ...string) string {
 	for _, v := range values {
 		if v != "" {
@@ -551,6 +581,7 @@ func firstNonEmpty(values ...string) string {
 	return ""
 }
 
+// parseUUID 把字符串解析成 pgtype.UUID。
 func parseUUID(s string) (pgtype.UUID, error) {
 	var id pgtype.UUID
 	if err := id.Scan(s); err != nil {
@@ -559,6 +590,7 @@ func parseUUID(s string) (pgtype.UUID, error) {
 	return id, nil
 }
 
+// formatUUID 把 UUID 格式化成带连字符的小写字符串；无效值返回空串。
 func formatUUID(id pgtype.UUID) string {
 	if !id.Valid {
 		return ""
@@ -567,6 +599,7 @@ func formatUUID(id pgtype.UUID) string {
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
 }
 
+// optionalText 空字符串存成 SQL NULL。
 func optionalText(v string) pgtype.Text {
 	if v == "" {
 		return pgtype.Text{}
@@ -574,6 +607,7 @@ func optionalText(v string) pgtype.Text {
 	return pgtype.Text{String: v, Valid: true}
 }
 
+// textOrEmpty 把可空文本转成字符串，NULL 变成空串。
 func textOrEmpty(v pgtype.Text) string {
 	if !v.Valid {
 		return ""

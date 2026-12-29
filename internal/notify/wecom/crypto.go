@@ -14,6 +14,7 @@ import (
 	"strings"
 )
 
+// SignWeCom 按企业微信文档计算回调签名：把 token/timestamp/nonce/encrypt 排序后拼接，再做 SHA1。
 func SignWeCom(token, timestamp, nonce, encrypt string) string {
 	parts := []string{token, timestamp, nonce, encrypt}
 	sort.Strings(parts)
@@ -21,6 +22,7 @@ func SignWeCom(token, timestamp, nonce, encrypt string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// EncryptWeCom 按企业微信规范加密：16 字节随机数 + 4 字节长度 + 明文 + corpID，再 PKCS7 填充后 AES-CBC。
 func EncryptWeCom(encodingAESKey, corpID, plain string) (string, error) {
 	key, err := decodeAESKey(encodingAESKey)
 	if err != nil {
@@ -49,6 +51,7 @@ func EncryptWeCom(encodingAESKey, corpID, plain string) (string, error) {
 	return base64.StdEncoding.EncodeToString(out), nil
 }
 
+// DecryptWeCom 解密回调密文，并核对 corpID，防止把别的企业的消息误解析成本系统事件。
 func DecryptWeCom(encodingAESKey, corpID, encrypt string) (string, error) {
 	key, err := decodeAESKey(encodingAESKey)
 	if err != nil {
@@ -86,6 +89,7 @@ func DecryptWeCom(encodingAESKey, corpID, encrypt string) (string, error) {
 	return msg, nil
 }
 
+// decodeAESKey 把企业微信 EncodingAESKey 补上等号后 Base64 解码，必须得到 32 字节 AES-256 密钥。
 func decodeAESKey(encodingAESKey string) ([]byte, error) {
 	key, err := base64.StdEncoding.DecodeString(encodingAESKey + "=")
 	if err != nil {
@@ -97,6 +101,7 @@ func decodeAESKey(encodingAESKey string) ([]byte, error) {
 	return key, nil
 }
 
+// pkcs7Pad 按企业微信要求用 32 字节块做 PKCS7 填充。
 func pkcs7Pad(data []byte, block int) []byte {
 	n := block - len(data)%block
 	if n == 0 {
@@ -110,6 +115,7 @@ func pkcs7Pad(data []byte, block int) []byte {
 	return out
 }
 
+// pkcs7Unpad 去掉 PKCS7 填充，并检查每个填充字节是否一致。
 func pkcs7Unpad(data []byte, block int) ([]byte, error) {
 	if len(data) == 0 || len(data)%block != 0 {
 		return nil, fmt.Errorf("invalid padding")

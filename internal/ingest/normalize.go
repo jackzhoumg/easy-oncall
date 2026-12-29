@@ -7,6 +7,8 @@ import (
 	"time"
 )
 
+// Event 是接入层归一化后的告警事件。
+// 不同监控系统的 payload 字段名不同，先转成统一结构，后面的去重、静默、升级才能共用一套逻辑。
 type Event struct {
 	Title       string
 	Severity    string
@@ -20,6 +22,8 @@ type Event struct {
 	StartsAt    time.Time
 }
 
+// NormalizeWebhook 把自定义 webhook JSON 转成 Event。
+// title / severity / status 必填；status 只接受 firing 或 resolved，这是告警生命周期的两个基本状态。
 func NormalizeWebhook(payload any) (Event, error) {
 	raw, err := asMap(payload)
 	if err != nil {
@@ -55,6 +59,8 @@ func NormalizeWebhook(payload any) (Event, error) {
 	}, nil
 }
 
+// NormalizeAlertmanager 解析 Prometheus Alertmanager 的 webhook 数组。
+// 一次 POST 可能带多条 alerts，所以返回切片。标题优先用 labels.alertname，没有则回退到 annotations.summary。
 func NormalizeAlertmanager(payload any) ([]Event, error) {
 	raw, err := asMap(payload)
 	if err != nil {
@@ -94,6 +100,7 @@ func NormalizeAlertmanager(payload any) ([]Event, error) {
 		if title == "" {
 			title = "alert"
 		}
+		// Alertmanager 官方字段是 startsAt（驼峰），也兼容 starts_at。
 		startsAt, err := parseStartsAt(alert["startsAt"])
 		if err != nil {
 			startsAt, err = parseStartsAt(alert["starts_at"])
@@ -117,6 +124,8 @@ func NormalizeAlertmanager(payload any) ([]Event, error) {
 	return out, nil
 }
 
+// MapSeverity 把外部严重级别映射到内部 P1/P2/P3。
+// critical/p1 → P1，warning/p2 → P2，其余一律 P3，避免未知级别把流程卡住。
 func MapSeverity(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "critical", "p1":
@@ -128,6 +137,7 @@ func MapSeverity(raw string) string {
 	}
 }
 
+// asMap 把多种 JSON 形态统一成 map。接入层会收到已解码对象、原始字节或任意结构体，这里做适配。
 func asMap(payload any) (map[string]any, error) {
 	switch v := payload.(type) {
 	case map[string]any:
@@ -157,6 +167,7 @@ func asMap(payload any) (map[string]any, error) {
 	}
 }
 
+// stringField 读取字符串字段；非字符串则用 fmt.Sprint 转成文本，兼容数字型 ID。
 func stringField(raw map[string]any, key string) string {
 	v, ok := raw[key]
 	if !ok || v == nil {
@@ -170,6 +181,7 @@ func stringField(raw map[string]any, key string) string {
 	}
 }
 
+// stringMap 把 labels/annotations 转成 map[string]string。JSON 解码后常见类型是 map[string]any。
 func stringMap(v any) map[string]string {
 	out := map[string]string{}
 	if v == nil {
@@ -191,6 +203,7 @@ func stringMap(v any) map[string]string {
 	return out
 }
 
+// parseStartsAt 解析 RFC3339 / RFC3339Nano 时间，并统一转到 UTC，避免时区导致统计窗口错位。
 func parseStartsAt(v any) (time.Time, error) {
 	if v == nil {
 		return time.Time{}, nil

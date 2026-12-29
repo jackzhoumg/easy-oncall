@@ -12,7 +12,12 @@ import {
 
 const selectClass = "h-8 w-full rounded-lg border border-input bg-background px-2 text-sm";
 
+/**
+ * 服务与路由。每个服务绑一条升级策略；聚合窗口把短时间内的同类告警合成一条故障；
+ * 忽略标签让 fingerprint 计算时丢掉 pod、instance 这类高基数标签，达到降噪。
+ */
 export function ServicesPanel() {
+  // React Query：服务详情和升级策略选项。保存成功后只 invalidate ["services"]。
   const servicesQuery = useServiceDetailsQuery();
   const policiesQuery = usePolicyOptionsQuery();
   const mutations = useSettingsMutations();
@@ -24,6 +29,7 @@ export function ServicesPanel() {
     ignore_labels: "",
   });
 
+  /** 把已有服务填进表单。ignore_labels 数组拼回逗号分隔字符串，方便输入框编辑。 */
   function fill(service: ServiceDetail) {
     setEditing(service);
     setForm({
@@ -34,6 +40,7 @@ export function ServicesPanel() {
     });
   }
 
+  /** 创建或更新服务。忽略标签按逗号拆开，空段丢掉。 */
   async function submit(event: FormEvent) {
     event.preventDefault();
     const body = {
@@ -72,6 +79,7 @@ export function ServicesPanel() {
       {!servicesQuery.isLoading && !servicesQuery.isError && items.length === 0 ? (
         <StatusNotice title="还没有业务服务" nextStep="先创建升级策略，再添加服务。未匹配告警会进入 unrouted。" />
       ) : null}
+      {/* 服务列表：展示聚合窗口和绑定的策略名，方便核对路由是否配对。 */}
       {items.length > 0 ? (
         <ul className="divide-y divide-border border border-border bg-card">
           {items.map((item) => (
@@ -86,6 +94,7 @@ export function ServicesPanel() {
                 <Button type="button" variant="outline" onClick={() => fill(item)}>
                   编辑
                 </Button>
+                {/* unrouted 是系统兜底服务，不能删。 */}
                 {item.name !== "unrouted" ? (
                   <Button type="button" variant="destructive" onClick={() => void mutations.deleteService.mutateAsync(item.id)}>
                     删除
@@ -96,6 +105,7 @@ export function ServicesPanel() {
           ))}
         </ul>
       ) : null}
+      {/* 服务表单：策略决定通知谁；聚合窗口和忽略标签决定同类告警如何合成一条故障。 */}
       <form className="grid gap-3 border border-border bg-card p-4 md:grid-cols-2" onSubmit={(event) => void submit(event)}>
         <div className="space-y-1">
           <Label htmlFor="service-name">名称</Label>

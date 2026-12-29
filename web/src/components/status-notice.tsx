@@ -3,6 +3,10 @@ type StatusNoticeProps = {
   nextStep: string;
 };
 
+/**
+ * 空状态 / 错误 / 无权限的统一提示。
+ * title 说明发生了什么，nextStep 告诉值班人下一步该做什么，避免只丢一句“失败了”。
+ */
 export function StatusNotice({ title, nextStep }: StatusNoticeProps) {
   return (
     <div className="border border-border bg-card px-4 py-3">
@@ -12,6 +16,7 @@ export function StatusNotice({ title, nextStep }: StatusNoticeProps) {
   );
 }
 
+/** 各页面空列表文案。空状态也要给出下一步，例如去接入告警或请管理员建排班。 */
 export const emptyCopy = {
   desk: "当前没有待办。新故障进来后会出现在这里，先确认顶部值班人是否正确。",
   incidents: "还没有故障。接入告警后，新故障会出现在这里，回到值班台即可处理。",
@@ -21,6 +26,7 @@ export const emptyCopy = {
   settings: "还没有接入配置。管理员可在这里添加告警接入、通知渠道和用户。",
 };
 
+/** 加载失败文案。尽量指出“还能做什么”，例如故障仍可处理、先刷新用户列表再转交。 */
 export const errorCopy = {
   login: "登录失败。检查 API 是否可用后重试。",
   session: "登录状态确认失败。检查 API 是否可用后重试。",
@@ -35,6 +41,7 @@ export const errorCopy = {
   settings: "设置加载失败。检查网络后重试，或请管理员确认配置接口可用。",
 };
 
+/** 403 无权限文案。设置页和普通页面分开，因为设置只能由管理员改。 */
 export const forbiddenCopy = {
   settings: "你没有权限改设置。请联系管理员完成接入、渠道或用户配置。",
   generic: "你没有权限查看这项内容。请联系管理员开通，或回到值班台继续处理。",

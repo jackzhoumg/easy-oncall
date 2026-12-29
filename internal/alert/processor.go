@@ -15,20 +15,25 @@ import (
 )
 
 const (
+	// 服务未配置聚合窗口时，默认 5 分钟内同 alertname 并入同一故障。
 	defaultAggregateWindow = 300
-	stormThreshold         = 20
-	stormWindow            = time.Minute
-	reopenWindow           = 24 * time.Hour
-	stormTitle             = "告警风暴"
-	stormFingerprint       = "__storm__"
+	// 一分钟内新建故障超过该阈值，后续告警并入“告警风暴”故障。
+	stormThreshold   = 20
+	stormWindow      = time.Minute
+	reopenWindow     = 24 * time.Hour
+	stormTitle       = "告警风暴"
+	stormFingerprint = "__storm__"
 )
 
+// Processor 把一条已入库的告警变成故障（incident）。
+// 运维里常见的收敛手段都在这里：静默、按指纹去重、按告警名聚合、风暴合并、24 小时内重开。
 type Processor struct {
 	db      *store.DB
 	queries *sqlc.Queries
 	now     func() time.Time
 }
 
+// NewProcessor 创建告警收敛处理器。now 默认取 UTC 当前时间，测试可替换。
 func NewProcessor(db *store.DB) *Processor {
 	return &Processor{
 		db:      db,
@@ -37,18 +42,24 @@ func NewProcessor(db *store.DB) *Processor {
 	}
 }
 
+// Process 是 worker 处理 process_alert 任务时的包级入口。
 func Process(ctx context.Context, db *store.DB, alertID string) (string, error) {
 	return NewProcessor(db).Process(ctx, alertID)
 }
 
+// LiftExpiredSuppressions 是静默到期或删除静默后的包级入口，把不再命中静默的故障解除抑制。
 func LiftExpiredSuppressions(ctx context.Context, db *store.DB) error {
 	return NewProcessor(db).LiftExpiredSuppressions(ctx)
 }
 
+// ApplyActiveSilences 是新建/更新静默后的包级入口，立刻把匹配的打开故障打成 Suppressed。
 func ApplyActiveSilences(ctx context.Context, db *store.DB) error {
 	return NewProcessor(db).ApplyActiveSilences(ctx)
 }
 
+// Process 在事务里处理一条告警，返回关联的故障 ID。
+// 先锁住服务行，避免同一服务的并发告警同时创建多条故障。
+// 若该告警已经挂到某个故障上，直接返回，这是幂等：worker 重试不会重复建单。
 func (p *Processor) Process(ctx context.Context, alertID string) (string, error) {
 	id, err := parseUUID(alertID)
 	if err != nil {
@@ -67,10 +78,12 @@ func (p *Processor) Process(ctx context.Context, alertID string) (string, error)
 		return "", err
 	}
 
+	// 锁住服务行，同一服务的并发告警串行收敛，避免同时建出多条故障。
 	if _, err := q.LockService(ctx, alert.ServiceID); err != nil {
 		return "", err
 	}
 
+	// 幂等：这条告警已经挂到故障上，直接返回已有故障 ID。
 	if existing, err := q.GetIncidentIDByAlertID(ctx, alert.ID); err == nil {
 		if err := tx.Commit(ctx); err != nil {
 			return "", err
@@ -82,6 +95,7 @@ func (p *Processor) Process(ctx context.Context, alertID string) (string, error)
 
 	now := p.now()
 	var incidentID pgtype.UUID
+	// firing 走收敛建单；resolved 走恢复关单或标记监控已恢复。
 	if alert.Status == "resolved" {
 		incidentID, err = p.recover(ctx, q, alert, now)
 	} else {
@@ -96,6 +110,8 @@ func (p *Processor) Process(ctx context.Context, alertID string) (string, error)
 	return formatUUID(incidentID), nil
 }
 
+// LiftExpiredSuppressions 扫描仍处于 Suppressed 的故障。
+// 若还有 firing 告警，且这些告警已不再命中任何有效静默，就把故障恢复为可通知状态。
 func (p *Processor) LiftExpiredSuppressions(ctx context.Context) error {
 	now := p.now()
 	tx, err := p.db.Begin(ctx)
@@ -135,6 +151,7 @@ func (p *Processor) LiftExpiredSuppressions(ctx context.Context) error {
 		if !firingAlert.Valid || stillSilenced {
 			continue
 		}
+		// 状态机：Suppressed → Triggered。并发解除时 RowsAffected 为 0，跳过即可。
 		if _, err := q.LiftSuppressedIncident(ctx, sqlc.LiftSuppressedIncidentParams{
 			ID:        inc.ID,
 			UpdatedAt: pgtype.Timestamptz{Time: now, Valid: true},
@@ -151,10 +168,18 @@ func (p *Processor) LiftExpiredSuppressions(ctx context.Context) error {
 	return tx.Commit(ctx)
 }
 
+// processFiring 处理 firing 告警，按优先级依次尝试：
+// 1. 命中静默 → 抑制
+// 2. 同指纹未关闭故障 → 去重挂上
+// 3. 聚合窗口内同 alertname → 聚合
+// 4. 一分钟内新建故障过多 → 并入告警风暴
+// 5. 24 小时内刚关闭的同指纹故障 → 重开
+// 6. 否则新建 Triggered 故障
 func (p *Processor) processFiring(ctx context.Context, q *sqlc.Queries, alert sqlc.Alert, now time.Time) (pgtype.UUID, error) {
 	labels := decodeLabels(alert.Labels)
 	alertName := strings.TrimSpace(labels["alertname"])
 
+	// 1. 静默优先：命中 silence 的告警不通知值班人。
 	silenced, err := p.matchesSilence(ctx, q, alert, labels, now)
 	if err != nil {
 		return pgtype.UUID{}, err
@@ -163,6 +188,7 @@ func (p *Processor) processFiring(ctx context.Context, q *sqlc.Queries, alert sq
 		return p.suppress(ctx, q, alert, alertName, now)
 	}
 
+	// 2. 同指纹去重：未关闭故障上挂新告警，而不是再建一张单。
 	if inc, err := q.GetOpenIncidentByFingerprint(ctx, sqlc.GetOpenIncidentByFingerprintParams{
 		ServiceID:   alert.ServiceID,
 		Fingerprint: alert.Fingerprint,
@@ -172,6 +198,7 @@ func (p *Processor) processFiring(ctx context.Context, q *sqlc.Queries, alert sq
 		return pgtype.UUID{}, err
 	}
 
+	// 3. 聚合：窗口内同 alertname 并入已有故障，减少值班噪音。
 	if alertName != "" {
 		svc, err := q.GetService(ctx, alert.ServiceID)
 		if err != nil {
@@ -193,6 +220,7 @@ func (p *Processor) processFiring(ctx context.Context, q *sqlc.Queries, alert sq
 		}
 	}
 
+	// 4. 告警风暴：短时间新建故障过多时，后续告警并入同一张风暴单。
 	recent, err := q.CountRecentIncidentsByService(ctx, sqlc.CountRecentIncidentsByServiceParams{
 		ServiceID: alert.ServiceID,
 		CreatedAt: pgtype.Timestamptz{Time: now.Add(-stormWindow), Valid: true},
@@ -204,6 +232,7 @@ func (p *Processor) processFiring(ctx context.Context, q *sqlc.Queries, alert sq
 		return p.joinStorm(ctx, q, alert, alertName, now)
 	}
 
+	// 5. 重开：24 小时内刚关闭的同指纹故障再次 firing，重开而不是新建。
 	if inc, err := q.GetRecentlyResolvedIncidentByFingerprint(ctx, sqlc.GetRecentlyResolvedIncidentByFingerprintParams{
 		ServiceID:   alert.ServiceID,
 		Fingerprint: alert.Fingerprint,
@@ -217,6 +246,9 @@ func (p *Processor) processFiring(ctx context.Context, q *sqlc.Queries, alert sq
 	return p.createIncident(ctx, q, alert, alertName, "Triggered", alert.Fingerprint, alert.Title, now, "triggered")
 }
 
+// recover 处理 resolved 告警。
+// 先把同指纹的 firing 告警标成已恢复。若故障下还有别的 firing 告警，只记事件，不关单。
+// Triggered/Suppressed 可自动关闭；已认领或延时中的故障只标记“监控已恢复”，留给人工确认。
 func (p *Processor) recover(ctx context.Context, q *sqlc.Queries, alert sqlc.Alert, now time.Time) (pgtype.UUID, error) {
 	ts := pgtype.Timestamptz{Time: now, Valid: true}
 	if _, err := q.MarkFiringAlertsResolved(ctx, sqlc.MarkFiringAlertsResolvedParams{
@@ -280,6 +312,8 @@ func (p *Processor) recover(ctx context.Context, q *sqlc.Queries, alert sqlc.Ale
 	return inc.ID, nil
 }
 
+// matchesSilence 判断告警是否命中当前有效静默。
+// 静默可限定服务，也可全局；matchers 为空表示匹配全部。这与 Alertmanager silence 的思路类似。
 func (p *Processor) matchesSilence(ctx context.Context, q *sqlc.Queries, alert sqlc.Alert, labels map[string]string, now time.Time) (bool, error) {
 	rows, err := q.ListActiveSilences(ctx, pgtype.Timestamptz{Time: now, Valid: true})
 	if err != nil {
@@ -296,6 +330,7 @@ func (p *Processor) matchesSilence(ctx context.Context, q *sqlc.Queries, alert s
 	return false, nil
 }
 
+// suppress 处理命中静默的 firing 告警：已有同指纹打开故障则挂上并视情况抑制；否则新建 Suppressed 故障。
 func (p *Processor) suppress(ctx context.Context, q *sqlc.Queries, alert sqlc.Alert, alertName string, now time.Time) (pgtype.UUID, error) {
 	inc, err := q.GetOpenIncidentByFingerprint(ctx, sqlc.GetOpenIncidentByFingerprintParams{
 		ServiceID:   alert.ServiceID,
@@ -330,6 +365,7 @@ func (p *Processor) suppress(ctx context.Context, q *sqlc.Queries, alert sqlc.Al
 	return p.createIncident(ctx, q, alert, alertName, "Suppressed", alert.Fingerprint, alert.Title, now, "suppressed")
 }
 
+// attach 把告警挂到已有故障上，并累加 occurrence。若故障曾被静默、现在已有未静默的 firing 告警，则解除抑制。
 func (p *Processor) attach(ctx context.Context, q *sqlc.Queries, inc sqlc.Incident, alert sqlc.Alert, now time.Time, action string) (pgtype.UUID, error) {
 	if err := q.AttachAlertToIncident(ctx, sqlc.AttachAlertToIncidentParams{
 		IncidentID: inc.ID,
@@ -366,6 +402,7 @@ func (p *Processor) attach(ctx context.Context, q *sqlc.Queries, inc sqlc.Incide
 	return inc.ID, p.writeEvent(ctx, q, inc.ID, action, alert.ID)
 }
 
+// maybeSuppressIncident 仅当故障仍是 Triggered，且其下所有 firing 告警都命中静默时，才改成 Suppressed。
 func (p *Processor) maybeSuppressIncident(ctx context.Context, q *sqlc.Queries, inc sqlc.Incident, alert sqlc.Alert, now time.Time) error {
 	if inc.Status != "Triggered" {
 		return nil
@@ -391,6 +428,7 @@ func (p *Processor) maybeSuppressIncident(ctx context.Context, q *sqlc.Queries, 
 	return p.writeEvent(ctx, q, inc.ID, "suppressed", alert.ID)
 }
 
+// allFiringAlertsSilenced 要求至少有一条 firing 告警，且全部命中当前有效静默。
 func (p *Processor) allFiringAlertsSilenced(ctx context.Context, q *sqlc.Queries, incidentID pgtype.UUID, now time.Time) (bool, error) {
 	alerts, err := q.ListAlertsByIncident(ctx, incidentID)
 	if err != nil {
@@ -413,6 +451,7 @@ func (p *Processor) allFiringAlertsSilenced(ctx context.Context, q *sqlc.Queries
 	return sawFiring, nil
 }
 
+// anyFiringAlertSilenced 只要还有一条 firing 告警仍被静默，故障就应继续保持 Suppressed。
 func (p *Processor) anyFiringAlertSilenced(ctx context.Context, q *sqlc.Queries, incidentID pgtype.UUID, now time.Time) (bool, error) {
 	alerts, err := q.ListAlertsByIncident(ctx, incidentID)
 	if err != nil {
@@ -433,6 +472,8 @@ func (p *Processor) anyFiringAlertSilenced(ctx context.Context, q *sqlc.Queries,
 	return false, nil
 }
 
+// ApplyActiveSilences 在新建/更新静默后立刻作用到已打开的故障上。
+// 只有当故障下所有 firing 告警都被静默时，才会把 Triggered 改成 Suppressed。
 func (p *Processor) ApplyActiveSilences(ctx context.Context) error {
 	now := p.now()
 	tx, err := p.db.Begin(ctx)
@@ -480,6 +521,7 @@ func (p *Processor) ApplyActiveSilences(ctx context.Context) error {
 	return tx.Commit(ctx)
 }
 
+// joinStorm 把告警并入该服务尚未关闭的风暴故障；没有则新建一条指纹为 __storm__ 的 Triggered 故障。
 func (p *Processor) joinStorm(ctx context.Context, q *sqlc.Queries, alert sqlc.Alert, alertName string, now time.Time) (pgtype.UUID, error) {
 	inc, err := q.GetOpenStormIncident(ctx, alert.ServiceID)
 	if err == nil {
@@ -491,6 +533,7 @@ func (p *Processor) joinStorm(ctx context.Context, q *sqlc.Queries, alert sqlc.A
 	return p.createIncident(ctx, q, alert, alertName, "Triggered", stormFingerprint, stormTitle, now, "storm")
 }
 
+// reopen 把 24 小时内刚关闭的同指纹故障重新打开，避免抖动告警反复建新单。
 func (p *Processor) reopen(ctx context.Context, q *sqlc.Queries, inc sqlc.Incident, alert sqlc.Alert, now time.Time) (pgtype.UUID, error) {
 	if err := q.AttachAlertToIncident(ctx, sqlc.AttachAlertToIncidentParams{
 		IncidentID: inc.ID,
@@ -509,6 +552,7 @@ func (p *Processor) reopen(ctx context.Context, q *sqlc.Queries, inc sqlc.Incide
 	return inc.ID, p.writeEvent(ctx, q, inc.ID, "reopened", alert.ID)
 }
 
+// createIncident 新建故障、挂上当前告警，并写一条时间线事件（triggered / suppressed / storm）。
 func (p *Processor) createIncident(ctx context.Context, q *sqlc.Queries, alert sqlc.Alert, alertName, status, fingerprint, title string, now time.Time, action string) (pgtype.UUID, error) {
 	var name pgtype.Text
 	if alertName != "" && title != stormTitle {
@@ -538,6 +582,7 @@ func (p *Processor) createIncident(ctx context.Context, q *sqlc.Queries, alert s
 	return inc.ID, p.writeEvent(ctx, q, inc.ID, action, alert.ID)
 }
 
+// writeEvent 以 system 身份追加故障时间线，detail 里带上触发该事件的 alert_id。
 func (p *Processor) writeEvent(ctx context.Context, q *sqlc.Queries, incidentID pgtype.UUID, action string, alertID pgtype.UUID) error {
 	detail, err := json.Marshal(map[string]string{"alert_id": formatUUID(alertID)})
 	if err != nil {
@@ -553,6 +598,7 @@ func (p *Processor) writeEvent(ctx context.Context, q *sqlc.Queries, incidentID 
 	return err
 }
 
+// decodeLabels 把 alerts.labels 的 JSON 解成 map。解码失败时返回空 map，避免整条处理失败。
 func decodeLabels(raw []byte) map[string]string {
 	labels := map[string]string{}
 	if len(raw) == 0 {
@@ -565,6 +611,8 @@ func decodeLabels(raw []byte) map[string]string {
 	return labels
 }
 
+// matchersMatch 要求静默里的每个键值都与告警相等。
+// fingerprint / title / severity 不是普通 label，要从告警字段读取。
 func matchersMatch(raw []byte, labels map[string]string, alert sqlc.Alert) bool {
 	if len(raw) == 0 {
 		return true
@@ -590,6 +638,7 @@ func matchersMatch(raw []byte, labels map[string]string, alert sqlc.Alert) bool 
 	return true
 }
 
+// parseUUID 把字符串解析成 pgtype.UUID。
 func parseUUID(s string) (pgtype.UUID, error) {
 	var id pgtype.UUID
 	if err := id.Scan(s); err != nil {
@@ -598,6 +647,7 @@ func parseUUID(s string) (pgtype.UUID, error) {
 	return id, nil
 }
 
+// formatUUID 把 UUID 格式化成带连字符的小写字符串；无效值返回空串。
 func formatUUID(id pgtype.UUID) string {
 	if !id.Valid {
 		return ""

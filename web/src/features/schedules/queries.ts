@@ -9,6 +9,7 @@ import type {
   TeamItem,
 } from "@/features/schedules/types";
 
+/** 与故障页共用 ["users"] 缓存键，两边改用户后能互相看到最新名单。 */
 export function useScheduleUsersQuery() {
   return useQuery({
     queryKey: ["users"],
@@ -16,6 +17,7 @@ export function useScheduleUsersQuery() {
   });
 }
 
+/** 排班详情列表。和值班台共用 ["schedules"]，改排班后两边一起刷新。 */
 export function useScheduleListQuery() {
   return useQuery({
     queryKey: ["schedules"],
@@ -23,6 +25,7 @@ export function useScheduleListQuery() {
   });
 }
 
+/** 某张排班的临时覆盖列表。没有选中排班时 enabled: false，不发请求。 */
 export function useOverridesQuery(scheduleId: string | undefined) {
   return useQuery({
     queryKey: ["overrides", scheduleId],
@@ -31,6 +34,7 @@ export function useOverridesQuery(scheduleId: string | undefined) {
   });
 }
 
+/** 当前值班人。没有选中排班时不发请求。queryKey 与值班台 ["oncall", id] 一致。 */
 export function useScheduleOnCallQuery(scheduleId: string | undefined) {
   return useQuery({
     queryKey: ["oncall", scheduleId],
@@ -39,6 +43,7 @@ export function useScheduleOnCallQuery(scheduleId: string | undefined) {
   });
 }
 
+/** 升级策略列表。设置页绑服务时也用这份 ["escalation-policies"] 缓存。 */
 export function useEscalationPoliciesQuery() {
   return useQuery({
     queryKey: ["escalation-policies"],
@@ -46,6 +51,7 @@ export function useEscalationPoliciesQuery() {
   });
 }
 
+/** 团队列表。升级策略可以把某一级指到团队。 */
 export function useTeamsQuery() {
   return useQuery({
     queryKey: ["teams"],
@@ -53,6 +59,7 @@ export function useTeamsQuery() {
   });
 }
 
+/** 通知渠道选项。和设置页共用 ["channels"]。 */
 export function useChannelOptionsQuery() {
   return useQuery({
     queryKey: ["channels"],
@@ -60,9 +67,14 @@ export function useChannelOptionsQuery() {
   });
 }
 
+/**
+ * 排班写操作。成功后同时失效 schedules / oncall / overrides，
+ * 因为改轮转或覆盖都会立刻影响“当前值班人”和时间轴。
+ */
 export function useScheduleMutations() {
   const queryClient = useQueryClient();
 
+  /** 排班写成功后失效相关缓存。invalidateQueries 会让正在展示的查询重新拉取。 */
   async function invalidateSchedules() {
     await queryClient.invalidateQueries({ queryKey: ["schedules"] });
     await queryClient.invalidateQueries({ queryKey: ["oncall"] });
@@ -121,6 +133,7 @@ export function useScheduleMutations() {
   return { createSchedule, updateSchedule, deleteSchedule, createOverride, updateOverride, deleteOverride };
 }
 
+/** 升级策略写操作。成功后只 invalidate 策略列表，不影响排班时间轴。 */
 export function usePolicyMutations() {
   const queryClient = useQueryClient();
 
@@ -148,6 +161,7 @@ export function usePolicyMutations() {
   return { createPolicy, updatePolicy, deletePolicy };
 }
 
+/** 团队写操作。成功后 invalidate ["teams"]，策略表单里的团队下拉会更新。 */
 export function useTeamMutations() {
   const queryClient = useQueryClient();
 

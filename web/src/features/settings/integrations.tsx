@@ -13,6 +13,9 @@ import {
 
 const selectClass = "h-8 w-full rounded-lg border border-input bg-background px-2 text-sm";
 
+/**
+ * 告警接入面板。创建成功后把一次性密钥交给父组件展示，列表里只显示末尾 4 位。
+ */
 export function IntegrationsPanel({
   createdKey,
   onCreatedKey,
@@ -22,6 +25,7 @@ export function IntegrationsPanel({
   onCreatedKey: (key: string | null) => void;
   onDismissCreatedKey: () => void;
 }) {
+  // React Query：接入列表和服务选项。创建成功后把一次性 key 交给父页面展示。
   const integrationsQuery = useIntegrationsQuery();
   const servicesQuery = useServiceDetailsQuery();
   const mutations = useSettingsMutations();
@@ -31,6 +35,7 @@ export function IntegrationsPanel({
     default_service_id: "",
   });
 
+  /** 创建接入。完整 key 只在这次响应里出现，立刻交给 onCreatedKey。 */
   async function submit(event: FormEvent) {
     event.preventDefault();
     const created = await mutations.createIntegration.mutateAsync({
@@ -64,6 +69,7 @@ export function IntegrationsPanel({
         <StatusNotice title="空列表" nextStep={emptyCopy.settings} />
       ) : null}
 
+      {/* 一次性密钥提示：关掉后页面再也拿不到完整 key，只能看到末尾 4 位。 */}
       {createdKey ? (
         <div className="border border-signal bg-card px-4 py-3">
           <p className="text-sm font-medium">接入密钥只显示这一次</p>
@@ -78,6 +84,7 @@ export function IntegrationsPanel({
         </div>
       ) : null}
 
+      {/* 接入列表：可启停或删除。已有告警的接入删除会失败，页面用 StatusNotice 提示。 */}
       {items.length > 0 ? (
         <ul className="divide-y divide-border border border-border bg-card">
           {items.map((item) => (
@@ -94,6 +101,7 @@ export function IntegrationsPanel({
         </ul>
       ) : null}
 
+      {/* 新建接入：Alertmanager 和通用 Webhook 走不同路径，默认服务用于匹配不到路由时的兜底。 */}
       <form className="grid gap-3 border border-border bg-card p-4 md:grid-cols-3" onSubmit={(event) => void submit(event)}>
         <div className="space-y-1">
           <Label htmlFor="integration-name">名称</Label>
@@ -137,6 +145,7 @@ export function IntegrationsPanel({
   );
 }
 
+/** 单条接入。密钥用 maskSuffix 脱敏，避免完整 key 出现在列表。 */
 function IntegrationRow({
   item,
   services,

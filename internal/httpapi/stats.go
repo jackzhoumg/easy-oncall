@@ -8,6 +8,7 @@ import (
 	"github.com/jackzhoumg/easy-oncall/internal/stats"
 )
 
+// handleStatsOverview 返回值班运营看板：告警数、故障数、MTTA、MTTR、降噪比例等。
 func (s *Server) handleStatsOverview(w http.ResponseWriter, r *http.Request) {
 	query, errCode := parseStatsQuery(r)
 	if errCode != "" {
@@ -22,6 +23,7 @@ func (s *Server) handleStatsOverview(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, result)
 }
 
+// parseStatsQuery 解析统计时间窗。默认最近 7 天；from 必须早于 to。
 func parseStatsQuery(r *http.Request) (stats.Query, string) {
 	now := time.Now().UTC()
 	from := now.Add(-7 * 24 * time.Hour)

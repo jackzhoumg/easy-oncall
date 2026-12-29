@@ -8,6 +8,7 @@ import { useServicesQuery, useUsersQuery } from "@/features/incidents/queries";
 import { ApiError, apiJson } from "@/lib/api";
 import { addShanghaiDays, formatDuration, formatPercent, fromShanghaiInput, shanghaiDate } from "@/lib/time";
 
+/** 统计总览。MTTA 是平均认领时长，MTTR 是平均关闭时长，降噪比看告警聚合成故障的效果。 */
 type StatsOverview = {
   alert_count: number;
   incident_count: number;
@@ -21,6 +22,7 @@ type StatsOverview = {
   user_stats: { user_id: string; ack_count: number; avg_handle_seconds: number }[];
 };
 
+/** 把统计加载错误翻译成提示。401/403 和普通失败分开，方便判断是登录还是权限问题。 */
 function statsError(error: unknown) {
   if (error instanceof ApiError && error.kind === "unauthorized") {
     return { title: "登录已失效", nextStep: "重新登录后再查看统计。" };
@@ -31,6 +33,7 @@ function statsError(error: unknown) {
   return { title: "统计加载失败", nextStep: errorCopy.stats };
 }
 
+/** 默认窗口：上海时区最近 7 天，结束取明天 00:00，这样“今天”的数据也包含在内。 */
 function defaultRange() {
   const today = shanghaiDate();
   return {
@@ -39,6 +42,7 @@ function defaultRange() {
   };
 }
 
+/** 统计页。时间范围按 Asia/Shanghai 填写，提交前转成 UTC ISO 再请求。 */
 export function StatsPage() {
   const initial = useMemo(() => defaultRange(), []);
   const [from, setFrom] = useState(initial.from);
@@ -46,10 +50,13 @@ export function StatsPage() {
   const [serviceId, setServiceId] = useState("");
   const servicesQuery = useServicesQuery();
   const usersQuery = useUsersQuery();
+  // React Query：from/to/serviceId 都进 queryKey。改筛选会自动重新请求，旧结果仍可按 key 命中缓存。
   const statsQuery = useQuery({
+    // 筛选条件进 queryKey，改时间或服务会自动重新请求，并各自缓存一份结果。
     queryKey: ["stats", from, to, serviceId],
     queryFn: () => {
       const search = new URLSearchParams();
+      // datetime-local 填的是 Asia/Shanghai 本地时间，请求前转成 UTC ISO。
       const fromIso = fromShanghaiInput(from);
       const toIso = fromShanghaiInput(to);
       if (fromIso) search.set("from", fromIso);
@@ -59,6 +66,7 @@ export function StatsPage() {
     },
   });
 
+  // 统计接口只返回 user_id，表格和柱状图要用用户名单翻成显示名。
   const usersById = useMemo(() => {
     const map = new Map<string, string>();
     for (const user of usersQuery.data?.items ?? []) {
@@ -80,6 +88,7 @@ export function StatsPage() {
         <p className="font-data text-sm text-muted-foreground">Asia/Shanghai</p>
       </div>
 
+      {/* 时间范围和服务筛选。datetime-local 没有时区，页面约定按 Asia/Shanghai 理解。 */}
       <div className="flex flex-wrap gap-3">
         <label className="space-y-1 text-sm">
           开始
@@ -124,6 +133,7 @@ export function StatsPage() {
 
       {data && !statsQuery.isError ? (
         <>
+          {/* 总览指标：告警数、故障数、降噪比、MTTA/MTTR、认领/升级/自动关闭率。 */}
           <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
             {[
               ["原始 Alert 数", String(data.alert_count)],
@@ -143,6 +153,7 @@ export function StatsPage() {
           </div>
 
           <div className="grid gap-4 xl:grid-cols-2">
+            {/* fingerprint 是告警去重键。次数高说明同类告警反复进来，可回头看聚合窗口和忽略标签。 */}
             <div className="border border-border bg-card p-4">
               <h2 className="text-base font-semibold">最吵的 10 个 fingerprint</h2>
               {data.top_fingerprints.length === 0 ? (
@@ -170,6 +181,7 @@ export function StatsPage() {
               </ul>
             </div>
 
+            {/* 按人统计认领次数和平均处理时长，用来看值班负荷是否集中在少数人身上。 */}
             <div className="border border-border bg-card p-4">
               <h2 className="text-base font-semibold">每人认领数</h2>
               {data.user_stats.length === 0 ? (

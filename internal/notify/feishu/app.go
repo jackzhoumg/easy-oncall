@@ -22,6 +22,7 @@ import (
 
 const defaultAPIBase = "https://open.feishu.cn"
 
+// AppConfig 是飞书应用渠道的配置。VerificationToken 校验事件来源；EncryptKey 非空时请求体会加密。
 type AppConfig struct {
 	AppID             string
 	AppSecret         string
@@ -31,6 +32,7 @@ type AppConfig struct {
 	Client            *http.Client
 }
 
+// App 是飞书应用消息渠道。发送交互卡片，并用 message_id 在状态变化时 PATCH 更新原卡片。
 type App struct {
 	cfg       AppConfig
 	mu        sync.Mutex
@@ -39,6 +41,7 @@ type App struct {
 	lastMsgID string
 }
 
+// NewApp 创建飞书应用渠道。APIBase 为空时走官方域名；测试可改成假服务器。
 func NewApp(cfg AppConfig) *App {
 	if cfg.APIBase == "" {
 		if notify.FeishuAPIBase != "" {
@@ -51,8 +54,10 @@ func NewApp(cfg AppConfig) *App {
 	return &App{cfg: cfg}
 }
 
+// LastExternalID 返回最近一次发送成功的 message_id，后续 PATCH 更新原卡片要用它。
 func (a *App) LastExternalID() string { return a.lastMsgID }
 
+// Send 向指定 open_id 发送交互卡片，按钮 value 里带故障 ID、动作和 version。
 func (a *App) Send(ctx context.Context, msg notify.Message) error {
 	token, err := a.tenantToken(ctx)
 	if err != nil {
@@ -81,6 +86,7 @@ func (a *App) Send(ctx context.Context, msg notify.Message) error {
 	return nil
 }
 
+// Update 用 message_id PATCH 原卡片，让按钮状态跟上故障最新状态。
 func (a *App) Update(ctx context.Context, msg notify.Message) error {
 	token, err := a.tenantToken(ctx)
 	if err != nil {
@@ -102,6 +108,7 @@ func (a *App) Update(ctx context.Context, msg notify.Message) error {
 	return nil
 }
 
+// interactiveCard 组装飞书交互卡片 JSON。按钮带 version，回调时做乐观锁校验。
 func interactiveCard(msg notify.Message) string {
 	card := map[string]any{
 		"config": map[string]any{"wide_screen_mode": true},
@@ -121,6 +128,7 @@ func interactiveCard(msg notify.Message) string {
 	return string(raw)
 }
 
+// cardButton 生成一个卡片按钮。value 会在用户点击后原样回到回调接口。
 func cardButton(label, action string, msg notify.Message) map[string]any {
 	return map[string]any{
 		"tag":  "button",
@@ -134,11 +142,15 @@ func cardButton(label, action string, msg notify.Message) map[string]any {
 	}
 }
 
+// ParseCallback 解析飞书事件。
+// 若配置了 EncryptKey，先校验请求签名，再解密 encrypt 字段。
+// VerificationToken 用恒定时间比较；url_verification 时返回 challenge 给飞书完成地址校验。
 func (a *App) ParseCallback(r *http.Request) (notify.Action, error) {
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
 		return notify.Action{}, err
 	}
+	// 配置了 EncryptKey 时先验请求签名，再解密 encrypt 字段。
 	if a.cfg.EncryptKey != "" {
 		if err := verifyFeishuSignature(r, a.cfg.EncryptKey, body); err != nil {
 			return notify.Action{}, err
@@ -163,6 +175,7 @@ func (a *App) ParseCallback(r *http.Request) (notify.Action, error) {
 			token = stringField(header, "token")
 		}
 	}
+	// VerificationToken 用恒定时间比较，避免通过耗时猜测 token。
 	if a.cfg.VerificationToken == "" || token == "" || subtle.ConstantTimeCompare([]byte(token), []byte(a.cfg.VerificationToken)) != 1 {
 		return notify.Action{}, fmt.Errorf("invalid feishu token")
 	}
@@ -172,6 +185,7 @@ func (a *App) ParseCallback(r *http.Request) (notify.Action, error) {
 	return parseFeishuAction(envelope)
 }
 
+// parseFeishuAction 从卡片回调里取出操作人 open_id、故障 ID、动作和 version。
 func parseFeishuAction(envelope map[string]any) (notify.Action, error) {
 	event, _ := envelope["event"].(map[string]any)
 	if event == nil {
@@ -208,6 +222,7 @@ func parseFeishuAction(envelope map[string]any) (notify.Action, error) {
 	}, nil
 }
 
+// tenantToken 获取并缓存飞书 tenant_access_token。提前 60 秒过期，并用 mutex 避免并发刷新。
 func (a *App) tenantToken(ctx context.Context) (string, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -236,6 +251,7 @@ func (a *App) tenantToken(ctx context.Context) (string, error) {
 	return a.token, nil
 }
 
+// doJSON 调用飞书开放接口。token 非空时带 Authorization: Bearer。
 func (a *App) doJSON(ctx context.Context, method, path, token string, payload any, dest any) error {
 	raw, err := json.Marshal(payload)
 	if err != nil {
@@ -258,6 +274,7 @@ func (a *App) doJSON(ctx context.Context, method, path, token string, payload an
 	return json.Unmarshal(body, dest)
 }
 
+// verifyFeishuSignature 校验 X-Lark-Signature：SHA256(timestamp + nonce + encryptKey + body)。
 func verifyFeishuSignature(r *http.Request, encryptKey string, body []byte) error {
 	timestamp := r.Header.Get("X-Lark-Request-Timestamp")
 	nonce := r.Header.Get("X-Lark-Request-Nonce")
@@ -273,6 +290,7 @@ func verifyFeishuSignature(r *http.Request, encryptKey string, body []byte) erro
 	return nil
 }
 
+// decryptFeishu 用 SHA256(encryptKey) 作为 AES-256 密钥，密文前 16 字节是 IV，其后是 AES-CBC 数据。
 func decryptFeishu(encryptKey, encrypt string) (string, error) {
 	if encryptKey == "" {
 		return "", fmt.Errorf("missing feishu encrypt key")
@@ -302,6 +320,7 @@ func decryptFeishu(encryptKey, encrypt string) (string, error) {
 	return string(plain), nil
 }
 
+// pkcs7Unpad 去掉 AES-CBC 解密后的 PKCS7 填充。
 func pkcs7Unpad(data []byte) ([]byte, error) {
 	if len(data) == 0 {
 		return nil, fmt.Errorf("invalid padding")
@@ -313,6 +332,7 @@ func pkcs7Unpad(data []byte) ([]byte, error) {
 	return data[:len(data)-n], nil
 }
 
+// stringField 从 JSON 对象读取字符串字段。
 func stringField(m map[string]any, key string) string {
 	if m == nil {
 		return ""
@@ -325,6 +345,7 @@ func stringField(m map[string]any, key string) string {
 	}
 }
 
+// intField 从 JSON 对象读取整数。encoding/json 默认把数字解成 float64。
 func intField(m map[string]any, key string) int {
 	if m == nil {
 		return 0
