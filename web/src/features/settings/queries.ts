@@ -57,6 +57,25 @@ export type UserDetail = {
   phone?: string;
 };
 
+/** 抑制规则：源故障仍打开时，盖住匹配的目标告警。equal_labels 要求两边标签值相同。 */
+export type InhibitionItem = {
+  id: string;
+  name: string;
+  source_matchers: Record<string, string>;
+  target_matchers: Record<string, string>;
+  equal_labels: string[];
+  enabled: boolean;
+};
+
+/** 知识库文章。故障详情按服务和 matchers 推荐匹配的文章。 */
+export type KBArticle = {
+  id: string;
+  title: string;
+  body: string;
+  service_id?: string;
+  matchers: Record<string, string>;
+};
+
 /** 静默规则：命中 matchers 且落在时间窗口内的告警会被抑制，不通知。 */
 export type SilenceItem = {
   id: string;
@@ -117,6 +136,22 @@ export function useUserDetailsQuery() {
   return useQuery({
     queryKey: ["users"],
     queryFn: () => apiJson<ListResponse<UserDetail>>("/api/v1/users?page=1&page_size=100"),
+  });
+}
+
+/** 抑制规则列表。 */
+export function useInhibitionsQuery() {
+  return useQuery({
+    queryKey: ["inhibition-rules"],
+    queryFn: () => apiJson<ListResponse<InhibitionItem>>("/api/v1/inhibition-rules?page=1&page_size=100"),
+  });
+}
+
+/** 知识库文章列表。 */
+export function useKBArticlesQuery() {
+  return useQuery({
+    queryKey: ["kb-articles"],
+    queryFn: () => apiJson<ListResponse<KBArticle>>("/api/v1/kb-articles?page=1&page_size=100"),
   });
 }
 
@@ -229,6 +264,26 @@ export function useSettingsMutations() {
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["silences"] }),
   });
 
+  const createInhibition = useMutation({
+    mutationFn: (body: unknown) =>
+      apiJson<InhibitionItem>("/api/v1/inhibition-rules", { method: "POST", body: JSON.stringify(body) }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["inhibition-rules"] }),
+  });
+  const deleteInhibition = useMutation({
+    mutationFn: (id: string) => apiJson<void>(`/api/v1/inhibition-rules/${id}`, { method: "DELETE" }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["inhibition-rules"] }),
+  });
+
+  const createKB = useMutation({
+    mutationFn: (body: unknown) =>
+      apiJson<KBArticle>("/api/v1/kb-articles", { method: "POST", body: JSON.stringify(body) }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["kb-articles"] }),
+  });
+  const deleteKB = useMutation({
+    mutationFn: (id: string) => apiJson<void>(`/api/v1/kb-articles/${id}`, { method: "DELETE" }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["kb-articles"] }),
+  });
+
   const createToken = useMutation({
     mutationFn: (body: unknown) => apiJson<TokenItem>("/api/v1/tokens", { method: "POST", body: JSON.stringify(body) }),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["tokens"] }),
@@ -254,6 +309,10 @@ export function useSettingsMutations() {
     createSilence,
     updateSilence,
     deleteSilence,
+    createInhibition,
+    deleteInhibition,
+    createKB,
+    deleteKB,
     createToken,
     deleteToken,
   };

@@ -13,6 +13,7 @@ import (
 	"github.com/jackzhoumg/easy-oncall/internal/jobs"
 	"github.com/jackzhoumg/easy-oncall/internal/monitor"
 	"github.com/jackzhoumg/easy-oncall/internal/notify/deliver"
+	"github.com/jackzhoumg/easy-oncall/internal/report"
 	"github.com/jackzhoumg/easy-oncall/internal/store"
 )
 
@@ -60,6 +61,10 @@ func main() {
 		}
 		if err := runtime.Tick(ctx); err != nil && ctx.Err() == nil {
 			log.Printf("probe tick: %v", err)
+		}
+		// 周报按 Asia/Shanghai 的上一周生成。周一上午 9 点前先不切周，避免周日晚上的故障被算进新一周。
+		if err := report.MaybeGenerate(ctx, db, time.Now().UTC()); err != nil && ctx.Err() == nil {
+			log.Printf("weekly report: %v", err)
 		}
 		select {
 		case <-ctx.Done():

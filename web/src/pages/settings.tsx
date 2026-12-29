@@ -4,6 +4,8 @@ import { Button } from "@/components/ui/button";
 import { ChannelsPanel } from "@/features/settings/channels";
 import { IntegrationsPanel } from "@/features/settings/integrations";
 import { ServicesPanel } from "@/features/settings/services";
+import { InhibitionsPanel } from "@/features/settings/inhibitions";
+import { KBPanel } from "@/features/settings/kb";
 import { SilencesPanel } from "@/features/settings/silences";
 import { TokensPanel } from "@/features/settings/tokens";
 import { UsersPanel } from "@/features/settings/users";
@@ -16,6 +18,8 @@ const sections = [
   { id: "channels", label: "通知渠道" },
   { id: "users", label: "用户绑定" },
   { id: "silences", label: "静默" },
+  { id: "inhibitions", label: "抑制" },
+  { id: "kb", label: "知识库" },
   { id: "tokens", label: "机器令牌" },
 ] as const;
 
@@ -72,6 +76,8 @@ export function SettingsPage({ user }: { user: SessionUser | null }) {
       {section === "channels" ? <ChannelsPanel /> : null}
       {section === "users" ? <UsersPanel /> : null}
       {section === "silences" ? <SilencesPanel /> : null}
+      {section === "inhibitions" ? <InhibitionsPanel /> : null}
+      {section === "kb" ? <KBPanel /> : null}
       {section === "tokens" ? <TokensPanel /> : null}
     </section>
   );

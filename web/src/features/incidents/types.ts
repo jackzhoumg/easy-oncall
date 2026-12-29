@@ -42,10 +42,20 @@ export type IncidentAlert = {
   status: string;
 };
 
-/** 详情 = 摘要 + 事件时间线 + 关联 Alert。 */
+/** 知识库推荐。故障详情按服务和标签匹配后附在抽屉里。 */
+export type IncidentRecommendation = {
+  id: string;
+  title: string;
+  body: string;
+  service_id?: string;
+  matchers: Record<string, string>;
+};
+
+/** 详情 = 摘要 + 事件时间线 + 关联 Alert + 知识库推荐。 */
 export type IncidentDetail = Incident & {
   events: IncidentEvent[];
   alerts: IncidentAlert[];
+  recommendations?: IncidentRecommendation[];
 };
 
 /** 用户目录条目。页面用 display_name 展示，提交仍用 id。 */
@@ -88,6 +98,10 @@ export const eventLabel: Record<string, string> = {
   comment: "评论",
   escalate: "升级",
   notify: "通知",
+  inhibited: "被抑制",
+  silence_hit: "命中静默",
+  suppressed: "已抑制",
+  unsuppressed: "解除抑制",
 };
 
 /** 旧数据可能没有 version，提交时至少带 1，避免后端当成缺字段。 */

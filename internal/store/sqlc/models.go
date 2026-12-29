@@ -96,6 +96,17 @@ type IncidentEvent struct {
 	CreatedAt  pgtype.Timestamptz
 }
 
+type InhibitionRule struct {
+	ID             pgtype.UUID
+	Name           string
+	SourceMatchers []byte
+	TargetMatchers []byte
+	EqualLabels    []string
+	Enabled        bool
+	CreatedAt      pgtype.Timestamptz
+	UpdatedAt      pgtype.Timestamptz
+}
+
 type Integration struct {
 	ID               pgtype.UUID
 	Name             string
@@ -118,6 +129,16 @@ type Job struct {
 	LastError pgtype.Text
 	UniqueKey pgtype.Text
 	CreatedAt pgtype.Timestamptz
+}
+
+type KbArticle struct {
+	ID        pgtype.UUID
+	Title     string
+	Body      string
+	ServiceID pgtype.UUID
+	Matchers  []byte
+	CreatedAt pgtype.Timestamptz
+	UpdatedAt pgtype.Timestamptz
 }
 
 type Monitor struct {
@@ -321,4 +342,12 @@ type User struct {
 	Phone        pgtype.Text
 	CreatedAt    pgtype.Timestamptz
 	UpdatedAt    pgtype.Timestamptz
+}
+
+type WeeklyReport struct {
+	ID        pgtype.UUID
+	WeekStart pgtype.Timestamptz
+	WeekEnd   pgtype.Timestamptz
+	Payload   []byte
+	CreatedAt pgtype.Timestamptz
 }

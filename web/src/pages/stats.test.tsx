@@ -46,6 +46,9 @@ test("stats page loads the default seven day window", async () => {
         user_stats: [{ user_id: "user-alice", ack_count: 3, avg_handle_seconds: 120 }],
       });
     }
+    if (url.includes("/api/v1/reports/weekly")) {
+      return jsonResponse(200, { items: [], page: 1, page_size: 4, total: 0 });
+    }
     if (url.includes("/api/v1/services") || url.includes("/api/v1/users")) {
       return jsonResponse(200, {
         items: url.includes("/users")

@@ -6,9 +6,21 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useServicesQuery, useUsersQuery } from "@/features/incidents/queries";
 import { ApiError, apiJson } from "@/lib/api";
-import { addShanghaiDays, formatDuration, formatPercent, fromShanghaiInput, shanghaiDate } from "@/lib/time";
+import { addShanghaiDays, formatDuration, formatPercent, fromShanghaiInput, shanghaiDate, toShanghaiInput } from "@/lib/time";
 
 /** 统计总览。MTTA 是平均认领时长，MTTR 是平均关闭时长，降噪比看告警聚合成故障的效果。 */
+type WeeklyReport = {
+  id: string;
+  week_start: string;
+  week_end: string;
+  stats: {
+    incident_count: number;
+    mtta_seconds: number;
+    mttr_seconds: number;
+    ack_rate: number;
+  };
+};
+
 type StatsOverview = {
   alert_count: number;
   incident_count: number;
@@ -51,6 +63,10 @@ export function StatsPage() {
   const servicesQuery = useServicesQuery();
   const usersQuery = useUsersQuery();
   // React Query：from/to/serviceId 都进 queryKey。改筛选会自动重新请求，旧结果仍可按 key 命中缓存。
+  const weeklyQuery = useQuery({
+    queryKey: ["weekly-reports"],
+    queryFn: () => apiJson<{ items: WeeklyReport[] }>("/api/v1/reports/weekly?page=1&page_size=4"),
+  });
   const statsQuery = useQuery({
     // 筛选条件进 queryKey，改时间或服务会自动重新请求，并各自缓存一份结果。
     queryKey: ["stats", from, to, serviceId],
@@ -114,6 +130,25 @@ export function StatsPage() {
           </select>
         </label>
       </div>
+
+      <section className="border border-border bg-card p-4">
+        <h2 className="text-base font-semibold">周报</h2>
+        <p className="mt-1 text-sm text-muted-foreground">按 Asia/Shanghai 的自然周汇总上一周。打开本页时如果还没有，会自动补生成。</p>
+        {weeklyQuery.isLoading ? <p className="mt-3 text-sm text-muted-foreground">正在加载周报</p> : null}
+        {weeklyQuery.isError ? <StatusNotice title="周报加载失败" nextStep="检查网络后刷新统计页。" /> : null}
+        <ul className="mt-3 divide-y divide-border border border-border">
+          {(weeklyQuery.data?.items ?? []).map((report) => (
+            <li key={report.id} className="px-3 py-2 text-sm">
+              <p className="font-data">
+                {toShanghaiInput(report.week_start).slice(0, 10)} – {addShanghaiDays(toShanghaiInput(report.week_end).slice(0, 10), -1)}
+              </p>
+              <p className="text-muted-foreground">
+                故障 {report.stats.incident_count} · MTTA {formatDuration(report.stats.mtta_seconds)} · MTTR {formatDuration(report.stats.mttr_seconds)} · 认领率 {formatPercent(report.stats.ack_rate)}
+              </p>
+            </li>
+          ))}
+        </ul>
+      </section>
 
       {servicesQuery.isError ? (
         <StatusNotice title="服务列表加载失败" nextStep={errorCopy.services} />

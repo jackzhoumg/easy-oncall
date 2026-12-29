@@ -71,6 +71,7 @@ func newProcessor(t *testing.T) *processorHarness {
 			status_page_monitors, status_pages, probe_test_requests, heartbeats,
 			monitor_states, monitor_probe_states, monitor_results, monitor_probes,
 			probe_credentials, monitors, probes,
+			weekly_reports, kb_articles, inhibition_rules,
 			notification_deliveries, jobs, silences, incident_events, incident_alerts,
 			incidents, alerts, schedule_overrides, schedules, notification_channels,
 			integrations, services, escalation_steps, escalation_policies,
@@ -155,9 +156,23 @@ func (p *processorHarness) insertAlert(service, fingerprint, alertName, status s
 	return p.insertAlertAt(service, fingerprint, alertName, status, p.now)
 }
 
+func (p *processorHarness) insertAlertWithLabels(service, fingerprint, alertName, status string, extra map[string]string) string {
+	p.t.Helper()
+	labels := map[string]string{"alertname": alertName}
+	for key, value := range extra {
+		labels[key] = value
+	}
+	return p.insertAlertLabelsAt(service, fingerprint, alertName, status, labels, p.now)
+}
+
 func (p *processorHarness) insertAlertAt(service, fingerprint, alertName, status string, at time.Time) string {
 	p.t.Helper()
-	labels, err := json.Marshal(map[string]string{"alertname": alertName})
+	return p.insertAlertLabelsAt(service, fingerprint, alertName, status, map[string]string{"alertname": alertName}, at)
+}
+
+func (p *processorHarness) insertAlertLabelsAt(service, fingerprint, alertName, status string, labels map[string]string, at time.Time) string {
+	p.t.Helper()
+	raw, err := json.Marshal(labels)
 	if err != nil {
 		p.t.Fatal(err)
 	}
@@ -168,7 +183,7 @@ func (p *processorHarness) insertAlertAt(service, fingerprint, alertName, status
 		Title:         alertName,
 		Severity:      "P2",
 		Status:        status,
-		Labels:        labels,
+		Labels:        raw,
 		Annotations:   []byte(`{}`),
 		StartsAt:      pgtype.Timestamptz{Time: at, Valid: true},
 		LastSeenAt:    pgtype.Timestamptz{Time: at, Valid: true},
@@ -745,6 +760,50 @@ func TestLiftExpiredSuppressionsWithoutNewFiring(t *testing.T) {
 	inc := p.incident(id)
 	if inc.Status != "Triggered" {
 		t.Fatalf("status = %s, want Triggered after silence ended without a new firing", inc.Status)
+	}
+}
+
+func TestInhibitionSuppressesTargetAndLiftsWhenSourceResolves(t *testing.T) {
+	p := newProcessor(t)
+	sourceRaw, err := json.Marshal(map[string]string{"alertname": "NodeDown"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	targetRaw, err := json.Marshal(map[string]string{"alertname": "PodCrash"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.queries.CreateInhibitionRule(context.Background(), sqlc.CreateInhibitionRuleParams{
+		Name:           "node-covers-pod",
+		SourceMatchers: sourceRaw,
+		TargetMatchers: targetRaw,
+		EqualLabels:    []string{"node"},
+		Enabled:        true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	sourceID := p.process(p.insertAlertWithLabels("checkout", "fp-node", "NodeDown", "firing", map[string]string{"node": "a"}))
+	targetID := p.process(p.insertAlertWithLabels("checkout", "fp-pod", "PodCrash", "firing", map[string]string{"node": "a"}))
+	if p.incident(sourceID).Status != "Triggered" {
+		t.Fatalf("source status = %s, want Triggered", p.incident(sourceID).Status)
+	}
+	if p.incident(targetID).Status != "Suppressed" {
+		t.Fatalf("target status = %s, want Suppressed", p.incident(targetID).Status)
+	}
+
+	// 换服务，避免同 alertname 被聚合进已经抑制的 PodCrash 故障。
+	otherID := p.process(p.insertAlertWithLabels("payments", "fp-other", "PodCrash", "firing", map[string]string{"node": "b"}))
+	if p.incident(otherID).Status != "Triggered" {
+		t.Fatalf("other node status = %s, want Triggered", p.incident(otherID).Status)
+	}
+
+	p.process(p.insertAlertWithLabels("checkout", "fp-node", "NodeDown", "resolved", map[string]string{"node": "a"}))
+	if p.incident(sourceID).Status != "Resolved" {
+		t.Fatalf("source status = %s, want Resolved", p.incident(sourceID).Status)
+	}
+	if p.incident(targetID).Status != "Triggered" {
+		t.Fatalf("target status = %s, want Triggered after source resolved", p.incident(targetID).Status)
 	}
 }
 

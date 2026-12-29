@@ -61,8 +61,9 @@ type incidentAlertResponse struct {
 // incidentDetailResponse 在故障字段之外附带时间线和关联告警。
 type incidentDetailResponse struct {
 	incidentResponse
-	Events []incidentEventResponse `json:"events"`
-	Alerts []incidentAlertResponse `json:"alerts"`
+	Events          []incidentEventResponse `json:"events"`
+	Alerts          []incidentAlertResponse `json:"alerts"`
+	Recommendations []kbResponse            `json:"recommendations"`
 }
 
 // createIncidentRequest 是人工建单请求。IdempotencyKey 用于 HTTP 幂等，重复提交返回已有故障。
@@ -190,6 +191,7 @@ func (s *Server) handleGetIncident(w http.ResponseWriter, r *http.Request) {
 		incidentResponse: detail,
 		Events:           incidentEventsDetail(events),
 		Alerts:           incidentAlertsDetail(alerts),
+		Recommendations:  s.recommendKB(r, row, alerts),
 	})
 }
 

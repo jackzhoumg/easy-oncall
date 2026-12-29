@@ -282,6 +282,22 @@ export function IncidentDrawer({ incidentId, onClose, actionFailed: parentAction
                   </Button>
                 </div>
               </div>
+              {/* 知识库推荐：后端按服务和告警标签做精确匹配，值班人打开抽屉就能先看到处理步骤。 */}
+              <section className="space-y-2">
+                <h3 className="text-sm font-medium">推荐处理</h3>
+                {(incident.recommendations ?? []).length === 0 ? (
+                  <p className="text-sm text-muted-foreground">没有匹配的知识库文章。可在设置里按服务和告警名补充。</p>
+                ) : (
+                  <ul className="space-y-2">
+                    {(incident.recommendations ?? []).map((article) => (
+                      <li key={article.id} className="border border-border px-3 py-2">
+                        <p className="text-sm font-medium">{article.title}</p>
+                        <p className="mt-1 whitespace-pre-wrap text-sm text-muted-foreground">{article.body}</p>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </section>
               {/* 时间线：认领、升级、通知、评论都记在 events 里，按接口返回顺序展示。 */}
               <section className="space-y-2">
                 <h3 className="text-sm font-medium">时间线</h3>

@@ -93,6 +93,7 @@ bash scripts/phase1_accept.sh
 - Provider 源码在 `provider/`，示例在 `examples/terraform/`。
 - Operator 源码在 `operator/`，CRD 和 RBAC 在 `operator/config/`。
 - 给 Service 或 Ingress 加上 `oncall.easy.dev/enabled: "true"` 后，Operator 会自动生成 HTTP Monitor。
+- 管理员可在 **设置 → 抑制** 配置源故障盖住目标告警，**设置 → 知识库** 维护处理步骤。打开故障详情会看到匹配的推荐。统计页会展示按上海时区切周的上一周周报。
 
 本地用 Terraform 创建服务和排班：
 

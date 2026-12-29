@@ -130,6 +130,18 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("PUT /api/v1/silences/{id}", s.requireAdmin(http.HandlerFunc(s.handleUpdateSilence)))
 	mux.Handle("DELETE /api/v1/silences/{id}", s.requireAdmin(http.HandlerFunc(s.handleDeleteSilence)))
 
+	mux.Handle("GET /api/v1/inhibition-rules", s.requireAuth(http.HandlerFunc(s.handleListInhibitionRules)))
+	mux.Handle("POST /api/v1/inhibition-rules", s.requireAdmin(http.HandlerFunc(s.handleCreateInhibitionRule)))
+	mux.Handle("GET /api/v1/inhibition-rules/{id}", s.requireAuth(http.HandlerFunc(s.handleGetInhibitionRule)))
+	mux.Handle("PUT /api/v1/inhibition-rules/{id}", s.requireAdmin(http.HandlerFunc(s.handleUpdateInhibitionRule)))
+	mux.Handle("DELETE /api/v1/inhibition-rules/{id}", s.requireAdmin(http.HandlerFunc(s.handleDeleteInhibitionRule)))
+
+	mux.Handle("GET /api/v1/kb-articles", s.requireAuth(http.HandlerFunc(s.handleListKBArticles)))
+	mux.Handle("POST /api/v1/kb-articles", s.requireAdmin(http.HandlerFunc(s.handleCreateKBArticle)))
+	mux.Handle("GET /api/v1/kb-articles/{id}", s.requireAuth(http.HandlerFunc(s.handleGetKBArticle)))
+	mux.Handle("PUT /api/v1/kb-articles/{id}", s.requireAdmin(http.HandlerFunc(s.handleUpdateKBArticle)))
+	mux.Handle("DELETE /api/v1/kb-articles/{id}", s.requireAdmin(http.HandlerFunc(s.handleDeleteKBArticle)))
+
 	mux.Handle("GET /api/v1/incidents", s.requireAuth(http.HandlerFunc(s.handleListIncidents)))
 	mux.Handle("POST /api/v1/incidents", s.requireAuth(http.HandlerFunc(s.handleCreateIncident)))
 	mux.Handle("GET /api/v1/incidents/{id}", s.requireAuth(http.HandlerFunc(s.handleGetIncident)))
@@ -141,6 +153,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /api/v1/incidents/{id}/comments", s.requireAuth(http.HandlerFunc(s.handleCommentIncident)))
 
 	mux.Handle("GET /api/v1/stats/overview", s.requireAuth(http.HandlerFunc(s.handleStatsOverview)))
+	mux.Handle("GET /api/v1/reports/weekly", s.requireAuth(http.HandlerFunc(s.handleListWeeklyReports)))
 
 	mux.Handle("GET /api/v1/monitors", s.requireAuth(http.HandlerFunc(s.handleListMonitors)))
 	mux.Handle("POST /api/v1/monitors", s.requireAdmin(http.HandlerFunc(s.handleCreateMonitor)))

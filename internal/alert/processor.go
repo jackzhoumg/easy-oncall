@@ -57,6 +57,11 @@ func ApplyActiveSilences(ctx context.Context, db *store.DB) error {
 	return NewProcessor(db).ApplyActiveSilences(ctx)
 }
 
+// ApplyInhibitionRules 是新建/更新抑制规则后的包级入口，立刻抑制已被源故障盖住的目标故障。
+func ApplyInhibitionRules(ctx context.Context, db *store.DB) error {
+	return NewProcessor(db).ApplyInhibitionRules(ctx)
+}
+
 // Process 在事务里处理一条告警，返回关联的故障 ID。
 // 先锁住服务行，避免同一服务的并发告警同时创建多条故障。
 // 若该告警已经挂到某个故障上，直接返回，这是幂等：worker 重试不会重复建单。
@@ -139,11 +144,11 @@ func (p *Processor) LiftExpiredSuppressions(ctx context.Context) error {
 			if !firingAlert.Valid {
 				firingAlert = item.ID
 			}
-			silenced, err := p.matchesSilence(ctx, q, item, decodeLabels(item.Labels), now)
+			muted, err := p.alertMuted(ctx, q, item, decodeLabels(item.Labels), now)
 			if err != nil {
 				return err
 			}
-			if silenced {
+			if muted {
 				stillSilenced = true
 				break
 			}
@@ -186,6 +191,15 @@ func (p *Processor) processFiring(ctx context.Context, q *sqlc.Queries, alert sq
 	}
 	if silenced {
 		return p.suppress(ctx, q, alert, alertName, now)
+	}
+
+	// 1b. 抑制：源故障仍打开时，匹配的目标告警不通知。类似 Alertmanager inhibit。
+	inhibited, err := p.matchesInhibition(ctx, q, alert, labels)
+	if err != nil {
+		return pgtype.UUID{}, err
+	}
+	if inhibited {
+		return p.mute(ctx, q, alert, alertName, now, "inhibited")
 	}
 
 	// 2. 同指纹去重：未关闭故障上挂新告警，而不是再建一张单。
@@ -243,7 +257,15 @@ func (p *Processor) processFiring(ctx context.Context, q *sqlc.Queries, alert sq
 		return pgtype.UUID{}, err
 	}
 
-	return p.createIncident(ctx, q, alert, alertName, "Triggered", alert.Fingerprint, alert.Title, now, "triggered")
+	id, err := p.createIncident(ctx, q, alert, alertName, "Triggered", alert.Fingerprint, alert.Title, now, "triggered")
+	if err != nil {
+		return pgtype.UUID{}, err
+	}
+	// 新的源故障出现后，已经打开的目标故障也要立刻被抑制。
+	if err := p.suppressInhibitedOpen(ctx, q, now); err != nil {
+		return pgtype.UUID{}, err
+	}
+	return id, nil
 }
 
 // recover 处理 resolved 告警。
@@ -298,6 +320,10 @@ func (p *Processor) recover(ctx context.Context, q *sqlc.Queries, alert sqlc.Ale
 		if err := p.writeEvent(ctx, q, inc.ID, "auto_resolved", alert.ID); err != nil {
 			return pgtype.UUID{}, err
 		}
+		// 源故障关闭后，被它抑制的目标故障应重新进入值班台。
+		if err := p.liftUnmuted(ctx, q, now); err != nil {
+			return pgtype.UUID{}, err
+		}
 	case "Acknowledged", "Snoozed":
 		if _, err := q.MarkIncidentMonitorRecovered(ctx, sqlc.MarkIncidentMonitorRecoveredParams{
 			ID:        inc.ID,
@@ -332,6 +358,11 @@ func (p *Processor) matchesSilence(ctx context.Context, q *sqlc.Queries, alert s
 
 // suppress 处理命中静默的 firing 告警：已有同指纹打开故障则挂上并视情况抑制；否则新建 Suppressed 故障。
 func (p *Processor) suppress(ctx context.Context, q *sqlc.Queries, alert sqlc.Alert, alertName string, now time.Time) (pgtype.UUID, error) {
+	return p.mute(ctx, q, alert, alertName, now, "silence_hit")
+}
+
+// mute 把 firing 告警收成 Suppressed 故障。action 区分静默命中和抑制命中，方便时间线阅读。
+func (p *Processor) mute(ctx context.Context, q *sqlc.Queries, alert sqlc.Alert, alertName string, now time.Time, action string) (pgtype.UUID, error) {
 	inc, err := q.GetOpenIncidentByFingerprint(ctx, sqlc.GetOpenIncidentByFingerprintParams{
 		ServiceID:   alert.ServiceID,
 		Fingerprint: alert.Fingerprint,
@@ -354,7 +385,7 @@ func (p *Processor) suppress(ctx context.Context, q *sqlc.Queries, alert sqlc.Al
 		}); err != nil {
 			return pgtype.UUID{}, err
 		}
-		if err := p.writeEvent(ctx, q, inc.ID, "silence_hit", alert.ID); err != nil {
+		if err := p.writeEvent(ctx, q, inc.ID, action, alert.ID); err != nil {
 			return pgtype.UUID{}, err
 		}
 		if err := p.maybeSuppressIncident(ctx, q, inc, alert, now); err != nil {
@@ -440,11 +471,11 @@ func (p *Processor) allFiringAlertsSilenced(ctx context.Context, q *sqlc.Queries
 			continue
 		}
 		sawFiring = true
-		silenced, err := p.matchesSilence(ctx, q, item, decodeLabels(item.Labels), now)
+		muted, err := p.alertMuted(ctx, q, item, decodeLabels(item.Labels), now)
 		if err != nil {
 			return false, err
 		}
-		if !silenced {
+		if !muted {
 			return false, nil
 		}
 	}
@@ -461,11 +492,11 @@ func (p *Processor) anyFiringAlertSilenced(ctx context.Context, q *sqlc.Queries,
 		if item.Status != "firing" {
 			continue
 		}
-		silenced, err := p.matchesSilence(ctx, q, item, decodeLabels(item.Labels), now)
+		muted, err := p.alertMuted(ctx, q, item, decodeLabels(item.Labels), now)
 		if err != nil {
 			return false, err
 		}
-		if silenced {
+		if muted {
 			return true, nil
 		}
 	}
@@ -498,11 +529,11 @@ func (p *Processor) ApplyActiveSilences(ctx context.Context) error {
 			if item.Status != "firing" {
 				continue
 			}
-			silenced, err := p.matchesSilence(ctx, q, item, decodeLabels(item.Labels), now)
+			muted, err := p.alertMuted(ctx, q, item, decodeLabels(item.Labels), now)
 			if err != nil {
 				return err
 			}
-			if silenced {
+			if muted {
 				hit = item
 				matched = true
 				break
@@ -517,6 +548,28 @@ func (p *Processor) ApplyActiveSilences(ctx context.Context) error {
 		if err := p.maybeSuppressIncident(ctx, q, inc, hit, now); err != nil {
 			return err
 		}
+	}
+	return tx.Commit(ctx)
+}
+
+// ApplyInhibitionRules 在规则变更后立刻作用到已打开故障。
+// 先按静默处理，再把被源故障盖住的目标打成 Suppressed，最后解除已经不再命中的抑制。
+func (p *Processor) ApplyInhibitionRules(ctx context.Context) error {
+	if err := p.ApplyActiveSilences(ctx); err != nil {
+		return err
+	}
+	now := p.now()
+	tx, err := p.db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	q := p.queries.WithTx(tx)
+	if err := p.suppressInhibitedOpen(ctx, q, now); err != nil {
+		return err
+	}
+	if err := p.liftUnmuted(ctx, q, now); err != nil {
+		return err
 	}
 	return tx.Commit(ctx)
 }
@@ -596,6 +649,224 @@ func (p *Processor) writeEvent(ctx context.Context, q *sqlc.Queries, incidentID 
 		Detail:     detail,
 	})
 	return err
+}
+
+// alertMuted 判断告警当前是否应保持抑制：命中静默，或被仍打开的源故障抑制。
+func (p *Processor) alertMuted(ctx context.Context, q *sqlc.Queries, alert sqlc.Alert, labels map[string]string, now time.Time) (bool, error) {
+	silenced, err := p.matchesSilence(ctx, q, alert, labels, now)
+	if err != nil || silenced {
+		return silenced, err
+	}
+	return p.matchesInhibition(ctx, q, alert, labels)
+}
+
+// matchesInhibition 按启用中的抑制规则判断目标告警是否该被盖住。
+// 规则要求：存在打开的源故障匹配 source_matchers，目标告警匹配 target_matchers，
+// 且 equal_labels 在两边取值相同。这与 Alertmanager inhibit_rules 一致。
+func (p *Processor) matchesInhibition(ctx context.Context, q *sqlc.Queries, alert sqlc.Alert, labels map[string]string) (bool, error) {
+	rules, err := q.ListEnabledInhibitionRules(ctx)
+	if err != nil {
+		return false, err
+	}
+	if len(rules) == 0 {
+		return false, nil
+	}
+	targetLabels, err := p.alertMatchLabels(ctx, q, alert, labels)
+	if err != nil {
+		return false, err
+	}
+	sources, err := q.ListOpenIncidents(ctx)
+	if err != nil {
+		return false, err
+	}
+	for _, rule := range rules {
+		if !matchersMatchMap(rule.TargetMatchers, targetLabels) {
+			continue
+		}
+		for _, source := range sources {
+			if source.Status == "Suppressed" || source.Status == "Resolved" {
+				continue
+			}
+			if source.Fingerprint == alert.Fingerprint && source.ServiceID == alert.ServiceID {
+				continue
+			}
+			sourceLabels, err := p.incidentMatchLabels(ctx, q, source)
+			if err != nil {
+				return false, err
+			}
+			if !matchersMatchMap(rule.SourceMatchers, sourceLabels) {
+				continue
+			}
+			if equalLabelsMatch(rule.EqualLabels, sourceLabels, targetLabels) {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
+// suppressInhibitedOpen 把当前已被抑制规则盖住的 Triggered 故障打成 Suppressed。
+func (p *Processor) suppressInhibitedOpen(ctx context.Context, q *sqlc.Queries, now time.Time) error {
+	incidents, err := q.ListOpenIncidents(ctx)
+	if err != nil {
+		return err
+	}
+	for _, inc := range incidents {
+		if inc.Status != "Triggered" {
+			continue
+		}
+		alerts, err := q.ListAlertsByIncident(ctx, inc.ID)
+		if err != nil {
+			return err
+		}
+		var hit sqlc.Alert
+		matched := false
+		for _, item := range alerts {
+			if item.Status != "firing" {
+				continue
+			}
+			inhibited, err := p.matchesInhibition(ctx, q, item, decodeLabels(item.Labels))
+			if err != nil {
+				return err
+			}
+			if inhibited {
+				hit = item
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			continue
+		}
+		if err := p.writeEvent(ctx, q, inc.ID, "inhibited", hit.ID); err != nil {
+			return err
+		}
+		if err := p.maybeSuppressIncident(ctx, q, inc, hit, now); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// liftUnmuted 把不再命中静默或抑制的 Suppressed 故障恢复成 Triggered。
+func (p *Processor) liftUnmuted(ctx context.Context, q *sqlc.Queries, now time.Time) error {
+	incidents, err := q.ListSuppressedIncidents(ctx)
+	if err != nil {
+		return err
+	}
+	for _, inc := range incidents {
+		alerts, err := q.ListAlertsByIncident(ctx, inc.ID)
+		if err != nil {
+			return err
+		}
+		var firingAlert pgtype.UUID
+		stillMuted := false
+		for _, item := range alerts {
+			if item.Status != "firing" {
+				continue
+			}
+			if !firingAlert.Valid {
+				firingAlert = item.ID
+			}
+			muted, err := p.alertMuted(ctx, q, item, decodeLabels(item.Labels), now)
+			if err != nil {
+				return err
+			}
+			if muted {
+				stillMuted = true
+				break
+			}
+		}
+		if !firingAlert.Valid || stillMuted {
+			continue
+		}
+		if _, err := q.LiftSuppressedIncident(ctx, sqlc.LiftSuppressedIncidentParams{
+			ID:        inc.ID,
+			UpdatedAt: pgtype.Timestamptz{Time: now, Valid: true},
+		}); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				continue
+			}
+			return err
+		}
+		if err := p.writeEvent(ctx, q, inc.ID, "unsuppressed", firingAlert); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// alertMatchLabels 给 matcher 准备标签：原始 labels，再加上 service / severity / title / fingerprint。
+func (p *Processor) alertMatchLabels(ctx context.Context, q *sqlc.Queries, alert sqlc.Alert, labels map[string]string) (map[string]string, error) {
+	out := map[string]string{}
+	for key, value := range labels {
+		out[key] = value
+	}
+	out["fingerprint"] = alert.Fingerprint
+	out["title"] = alert.Title
+	out["severity"] = alert.Severity
+	svc, err := q.GetService(ctx, alert.ServiceID)
+	if err != nil {
+		return nil, err
+	}
+	out["service"] = svc.Name
+	return out, nil
+}
+
+// incidentMatchLabels 用故障上第一条 firing 告警的标签代表源故障；没有告警时退回故障自身字段。
+func (p *Processor) incidentMatchLabels(ctx context.Context, q *sqlc.Queries, inc sqlc.Incident) (map[string]string, error) {
+	alerts, err := q.ListAlertsByIncident(ctx, inc.ID)
+	if err != nil {
+		return nil, err
+	}
+	for _, item := range alerts {
+		if item.Status == "firing" {
+			return p.alertMatchLabels(ctx, q, item, decodeLabels(item.Labels))
+		}
+	}
+	svc, err := q.GetService(ctx, inc.ServiceID)
+	if err != nil {
+		return nil, err
+	}
+	labels := map[string]string{
+		"fingerprint": inc.Fingerprint,
+		"title":       inc.Title,
+		"severity":    inc.Severity,
+		"service":     svc.Name,
+	}
+	if inc.AlertName.Valid {
+		labels["alertname"] = inc.AlertName.String
+	}
+	return labels, nil
+}
+
+// matchersMatchMap 要求 matcher 中每个键值都相等。空 matcher 匹配全部。
+func matchersMatchMap(raw []byte, labels map[string]string) bool {
+	if len(raw) == 0 {
+		return true
+	}
+	var matchers map[string]any
+	if err := json.Unmarshal(raw, &matchers); err != nil {
+		return false
+	}
+	for key, want := range matchers {
+		if fmt.Sprint(want) != labels[key] {
+			return false
+		}
+	}
+	return true
+}
+
+// equalLabelsMatch 要求列出的标签在源和目标上都存在且相等。缺一边就不算命中。
+func equalLabelsMatch(keys []string, source, target map[string]string) bool {
+	for _, key := range keys {
+		left, leftOK := source[key]
+		right, rightOK := target[key]
+		if !leftOK || !rightOK || left != right {
+			return false
+		}
+	}
+	return true
 }
 
 // decodeLabels 把 alerts.labels 的 JSON 解成 map。解码失败时返回空 map，避免整条处理失败。
