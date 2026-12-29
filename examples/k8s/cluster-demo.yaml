@@ -1,6 +1,6 @@
 # 集群验收用的演示对象。全部放在 easy-oncall，避免碰到其他业务命名空间。
 # Ingress 故意不用 alb，防止 AWS Load Balancer Controller 在管理集群里创建负载均衡器。
-# cluster 的 ALB webhook 会拒绝不存在的 IngressClass，所以先声明一个没有控制器的 class。
+# 有些集群的 admission webhook 会拒绝不存在的 IngressClass，所以先声明一个没有控制器的 class。
 apiVersion: networking.k8s.io/v1
 kind: IngressClass
 metadata:

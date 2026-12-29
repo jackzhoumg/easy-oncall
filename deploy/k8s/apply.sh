@@ -1,14 +1,18 @@
 #!/usr/bin/env bash
 # 把 Easy Oncall 控制面和 Operator 装到当前集群的 easy-oncall 命名空间。
-# 默认只允许 cluster，避免误装到生产上下文。
+# 默认拒绝名字里带 prod 的上下文，避免误装到生产集群。
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 ctx="$(kubectl config current-context)"
-allowed="${EASYONCALL_KUBE_CONTEXT:-cluster}"
 
-if [[ "$ctx" != "$allowed" ]]; then
-  echo "当前上下文是 $ctx，只允许 $allowed。若确认要装到别的集群，设置 EASYONCALL_KUBE_CONTEXT。" >&2
+if [[ -n "${EASYONCALL_KUBE_CONTEXT:-}" && "$ctx" != "$EASYONCALL_KUBE_CONTEXT" ]]; then
+  echo "当前上下文是 $ctx，与 EASYONCALL_KUBE_CONTEXT=$EASYONCALL_KUBE_CONTEXT 不一致。" >&2
+  exit 1
+fi
+
+if [[ "$ctx" == *prod* && "${EASYONCALL_ALLOW_PROD:-}" != "1" ]]; then
+  echo "当前上下文是 $ctx，名称包含 prod。确认要安装时设置 EASYONCALL_ALLOW_PROD=1。" >&2
   exit 1
 fi
 
