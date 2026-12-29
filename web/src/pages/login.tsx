@@ -10,22 +10,6 @@ type LoginPageProps = {
   onLoggedIn: (user: SessionUser) => void;
 };
 
-// 登录页左侧先讲值班痛点，再讲平台怎么接住。文案对应调研里的漏看、噪音和无人认领。
-const pains = [
-  "告警散落在多个群里，值班人很难判断自己有没有漏看。",
-  "重复告警刷屏，真正要处理的故障被淹没。",
-  "没人认领时，故障会停在原地，也不会自动找下一个人。",
-];
-
-const capabilities = [
-  "一个值班台收口待认领、即将升级和我的待办。",
-  "去重、聚合、静默和抑制，先把噪音压下去。",
-  "未认领会按排班升级，避免故障停在没人处理的状态。",
-  "企业微信和飞书里可以直接认领、延时或关闭。",
-  "内外网拨测失败后，会自动进入同一套值班闭环。",
-  "统计、知识库和周报，方便交接和复盘。",
-];
-
 const oidcErrorCopy: Record<string, string> = {
   not_provisioned: "这个公司账号还没有对应的本地成员。请管理员先开通账号，或打开“登录即创建账号”。",
   oidc_disabled: "单点登录还没启用。请管理员先在设置里配好身份源。",
@@ -40,8 +24,7 @@ const oidcErrorCopy: Record<string, string> = {
 };
 
 /**
- * 本地账号登录页。登录成功后服务端写入会话 Cookie，这里再把用户资料交给上层做 session restore 缓存。
- * 启用 OIDC 后，同一页还可以跳到公司身份源；回调成功后仍由本系统发自己的会话。
+ * 登录页只保留品牌和登录动作。OIDC 开启后公司账号是主路径，本地密码留给管理员和未接身份源的环境。
  */
 export function LoginPage({ onLoggedIn }: LoginPageProps) {
   const [username, setUsername] = useState("");
@@ -93,60 +76,35 @@ export function LoginPage({ onLoggedIn }: LoginPageProps) {
   }
 
   return (
-    <div className="grid min-h-svh bg-background lg:grid-cols-[minmax(22rem,34rem)_1fr]">
-      <aside className="relative order-2 flex flex-col justify-between overflow-hidden bg-rail px-7 py-8 text-rail-foreground lg:order-1 lg:px-10 lg:py-10">
-        <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_18%_8%,rgba(61,190,165,0.2),transparent_46%)]" />
-        <div className="relative">
-          <span className="grid size-10 place-items-center rounded-xl bg-sidebar-primary text-sm font-semibold text-sidebar-primary-foreground">
-            EO
-          </span>
-          <p className="mt-6 text-3xl font-semibold tracking-tight">Easy Oncall</p>
-          <p className="mt-3 max-w-md text-base leading-7 text-rail-foreground/78">
-            把散落的告警收成一条值班闭环：有人认领，没人认领就升级，处理过程留在同一处。
+    <div className="flex min-h-svh items-center justify-center bg-background px-6 py-12">
+      <div className="w-full max-w-[22.5rem]">
+        <div className="mb-8">
+          <p className="text-sm font-medium tracking-tight text-foreground">Easy Oncall</p>
+          <h1 className="mt-3 text-[1.75rem] font-semibold tracking-tight">登录 Easy Oncall</h1>
+          <p className="mt-2 text-sm leading-6 text-muted-foreground">
+            {oidcEnabled ? "先用公司账号进入值班台。" : "使用管理员创建的本地账号。"}
           </p>
-
-          <section className="mt-8">
-            <h2 className="text-sm font-medium text-rail-foreground/55">现在常见的问题</h2>
-            <ul className="mt-3 space-y-2.5">
-              {pains.map((item) => (
-                <li key={item} className="border-l-2 border-p2/70 pl-3 text-sm leading-6 text-rail-foreground/82">
-                  {item}
-                </li>
-              ))}
-            </ul>
-          </section>
-
-          <section className="mt-8">
-            <h2 className="text-sm font-medium text-rail-foreground/55">平台会接住这些事</h2>
-            <ul className="mt-3 grid gap-2.5 sm:grid-cols-2">
-              {capabilities.map((item) => (
-                <li key={item} className="rounded-lg border border-white/8 bg-white/4 px-3 py-2.5 text-sm leading-6 text-rail-foreground/86">
-                  {item}
-                </li>
-              ))}
-            </ul>
-          </section>
         </div>
-        <p className="relative mt-8 font-data text-xs text-rail-foreground/55">会话 12 小时，时区 Asia/Shanghai</p>
-      </aside>
-      <main className="order-1 flex items-center justify-center px-6 py-10 lg:order-2">
-        <form className="surface w-full max-w-md space-y-5 p-7" onSubmit={onSubmit}>
-          <div>
-            <h1 className="text-2xl font-semibold tracking-tight">登录 Easy Oncall</h1>
-            <p className="mt-2 text-sm leading-6 text-muted-foreground">
-              {oidcEnabled
-                ? "可以用公司账号登录，也可以继续使用管理员创建的本地账号。"
-                : "使用管理员创建的本地账号。没有账号时请联系管理员开通。"}
-            </p>
+
+        {oidcEnabled ? (
+          <Button type="button" className="h-10 w-full" onClick={() => (window.location.href = "/api/v1/oidc/start")}>
+            使用公司账号登录
+          </Button>
+        ) : null}
+
+        {forceSSO ? (
+          <p className="mt-3 text-sm leading-6 text-muted-foreground">普通成员必须走公司账号。管理员仍可用下面的本地密码登录。</p>
+        ) : null}
+
+        {oidcEnabled ? (
+          <div className="my-6 flex items-center gap-3 text-xs text-muted-foreground">
+            <span className="h-px flex-1 bg-border" />
+            或使用本地账号
+            <span className="h-px flex-1 bg-border" />
           </div>
-          {oidcEnabled ? (
-            <Button type="button" variant="outline" className="h-10 w-full" onClick={() => (window.location.href = "/api/v1/oidc/start")}>
-              使用公司账号登录
-            </Button>
-          ) : null}
-          {forceSSO ? (
-            <p className="text-sm text-muted-foreground">普通成员必须走公司账号。管理员仍可用下面的本地密码登录。</p>
-          ) : null}
+        ) : null}
+
+        <form className={oidcEnabled ? "space-y-4" : "mt-6 space-y-4"} onSubmit={onSubmit}>
           <div className="space-y-2">
             <Label htmlFor="username">用户名</Label>
             <Input
@@ -180,12 +138,16 @@ export function LoginPage({ onLoggedIn }: LoginPageProps) {
               </button>
             </div>
           </div>
-          {error ? <p className="text-sm text-destructive">{error}</p> : null}
-          <Button type="submit" className="h-10 w-full" disabled={pending}>
+          {error ? (
+            <p className="text-sm leading-6 text-destructive" role="alert">
+              {error}
+            </p>
+          ) : null}
+          <Button type="submit" variant={oidcEnabled ? "outline" : "default"} className="h-10 w-full" disabled={pending}>
             {pending ? "正在登录" : "登录"}
           </Button>
         </form>
-      </main>
+      </div>
     </div>
   );
 }

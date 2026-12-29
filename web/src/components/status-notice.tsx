@@ -19,7 +19,7 @@ export function StatusNotice({ title, nextStep, compact = false }: StatusNoticeP
     );
   }
   return (
-    <div className="rounded-md border border-border border-l-2 border-l-signal bg-card px-3 py-2.5">
+    <div className="border-l border-border pl-3">
       <p className="text-sm font-medium text-foreground">{title}</p>
       <p className="mt-0.5 text-sm leading-5 text-muted-foreground">{nextStep}</p>
     </div>

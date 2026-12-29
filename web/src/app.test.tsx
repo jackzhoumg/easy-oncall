@@ -428,7 +428,7 @@ test("logs out and returns to the login page", async () => {
   expect(sessionStorage.getItem("easy-oncall-user")).toBeNull();
 });
 
-test("login page explains the on-call pain and the platform response", async () => {
+test("login page keeps the form as the only task", async () => {
   render(
     <MemoryRouter initialEntries={["/"]}>
       <App />
@@ -436,10 +436,9 @@ test("login page explains the on-call pain and the platform response", async () 
   );
 
   expect(await screen.findByRole("heading", { name: "登录 Easy Oncall" })).toBeInTheDocument();
-  expect(screen.getByText("告警散落在多个群里，值班人很难判断自己有没有漏看。")).toBeInTheDocument();
-  expect(screen.getByText("未认领会按排班升级，避免故障停在没人处理的状态。")).toBeInTheDocument();
-  expect(screen.getByText("企业微信和飞书里可以直接认领、延时或关闭。")).toBeInTheDocument();
-  expect(screen.getByText("内外网拨测失败后，会自动进入同一套值班闭环。")).toBeInTheDocument();
+  expect(screen.getByLabelText("用户名")).toBeInTheDocument();
+  expect(screen.getByLabelText("密码")).toBeInTheDocument();
+  expect(screen.queryByText("告警散落在多个群里，值班人很难判断自己有没有漏看。")).not.toBeInTheDocument();
 });
 
 test("theme toggle persists dark mode", async () => {

@@ -61,88 +61,88 @@
 }
 
 :root {
-    --background: #e7edf3;
-    --foreground: #122033;
-    --card: #f8fbfd;
-    --card-foreground: #122033;
-    --popover: #f8fbfd;
-    --popover-foreground: #122033;
-    --primary: #0f3d4c;
-    --primary-foreground: #f4fbfb;
-    --secondary: #dce6ee;
-    --secondary-foreground: #122033;
-    --muted: #e4ebf1;
-    --muted-foreground: #5a6b7a;
-    --accent: #dcefeb;
-    --accent-foreground: #0f3d4c;
+    --background: #f4f6f8;
+    --foreground: #1a2330;
+    --card: #ffffff;
+    --card-foreground: #1a2330;
+    --popover: #ffffff;
+    --popover-foreground: #1a2330;
+    --primary: #1f4f46;
+    --primary-foreground: #f7fbfa;
+    --secondary: #e8edf1;
+    --secondary-foreground: #1a2330;
+    --muted: #eef2f5;
+    --muted-foreground: #5d6b78;
+    --accent: #e7f0ee;
+    --accent-foreground: #1f4f46;
     --destructive: #b42318;
-    --border: #c9d5e0;
-    --input: #c3d0dc;
-    --ring: #0f7a68;
-    --chart-1: #0f3d4c;
+    --border: #d7dee5;
+    --input: #cfd8e0;
+    --ring: #1f4f46;
+    --chart-1: #1f4f46;
     --chart-2: #b45309;
     --chart-3: #1d4e89;
-    --chart-4: #0f7a68;
-    --chart-5: #5a6b7a;
-    --radius: 0.55rem;
-    --sidebar: #0d1724;
-    --sidebar-foreground: #e6eef6;
-    --sidebar-primary: #3dbea5;
-    --sidebar-primary-foreground: #06211c;
-    --sidebar-accent: #173044;
-    --sidebar-accent-foreground: #f4fbfb;
-    --sidebar-border: #1d3044;
-    --sidebar-ring: #3dbea5;
-    --rail: #0d1724;
-    --rail-foreground: #e6eef6;
-    --signal: #0f7a68;
+    --chart-4: #3d6b62;
+    --chart-5: #5d6b78;
+    --radius: 0.45rem;
+    --sidebar: #151c24;
+    --sidebar-foreground: #e8eef3;
+    --sidebar-primary: #d7ebe6;
+    --sidebar-primary-foreground: #14352f;
+    --sidebar-accent: #222c38;
+    --sidebar-accent-foreground: #f4f7f8;
+    --sidebar-border: #24303c;
+    --sidebar-ring: #8fb8ae;
+    --rail: #151c24;
+    --rail-foreground: #e8eef3;
+    --signal: #1f4f46;
     --p1: #c0352b;
     --p2: #c2410c;
     --p3: #1d4e89;
     --unacked: #c2410c;
-    --panel-shadow: 0 10px 28px rgba(18, 32, 51, 0.06);
+    --panel-shadow: none;
 }
 
 .dark {
-    --background: #08111c;
-    --foreground: #e7eef6;
-    --card: #101b2b;
-    --card-foreground: #e7eef6;
-    --popover: #132033;
-    --popover-foreground: #e7eef6;
-    --primary: #7ed9c8;
-    --primary-foreground: #06211c;
-    --secondary: #18283b;
-    --secondary-foreground: #e7eef6;
-    --muted: #162436;
-    --muted-foreground: #93a7ba;
-    --accent: #16352f;
-    --accent-foreground: #d7fff6;
+    --background: #10151b;
+    --foreground: #e8eef3;
+    --card: #171e27;
+    --card-foreground: #e8eef3;
+    --popover: #1b232d;
+    --popover-foreground: #e8eef3;
+    --primary: #c5ddd7;
+    --primary-foreground: #14352f;
+    --secondary: #222b36;
+    --secondary-foreground: #e8eef3;
+    --muted: #1c2530;
+    --muted-foreground: #93a3b2;
+    --accent: #1d2c2a;
+    --accent-foreground: #d7ebe6;
     --destructive: #ffb4ab;
-    --border: #24364c;
-    --input: #2b4158;
-    --ring: #3dbea5;
-    --chart-1: #7ed9c8;
+    --border: #2a3542;
+    --input: #33404e;
+    --ring: #8fb8ae;
+    --chart-1: #c5ddd7;
     --chart-2: #ffb067;
     --chart-3: #8eb6ff;
-    --chart-4: #7dba96;
-    --chart-5: #93a7ba;
-    --sidebar: #070e18;
-    --sidebar-foreground: #e6eef6;
-    --sidebar-primary: #3dbea5;
-    --sidebar-primary-foreground: #06211c;
-    --sidebar-accent: #13283a;
-    --sidebar-accent-foreground: #f4fbfb;
-    --sidebar-border: #1b2c40;
-    --sidebar-ring: #3dbea5;
-    --rail: #070e18;
-    --rail-foreground: #e6eef6;
-    --signal: #3dbea5;
+    --chart-4: #8fb8ae;
+    --chart-5: #93a3b2;
+    --sidebar: #0d1218;
+    --sidebar-foreground: #e8eef3;
+    --sidebar-primary: #c5ddd7;
+    --sidebar-primary-foreground: #14352f;
+    --sidebar-accent: #1a232e;
+    --sidebar-accent-foreground: #f4f7f8;
+    --sidebar-border: #222c38;
+    --sidebar-ring: #8fb8ae;
+    --rail: #0d1218;
+    --rail-foreground: #e8eef3;
+    --signal: #8fb8ae;
     --p1: #ffb4ab;
     --p2: #ffd08a;
     --p3: #9ec5ff;
     --unacked: #ffd08a;
-    --panel-shadow: 0 16px 36px rgba(0, 0, 0, 0.28);
+    --panel-shadow: none;
 }
 
 @layer base {
@@ -151,9 +151,6 @@
   }
   body {
     @apply bg-background text-foreground antialiased;
-    background-image:
-      radial-gradient(1200px 480px at 12% -10%, color-mix(in srgb, var(--signal) 12%, transparent), transparent 60%),
-      linear-gradient(180deg, color-mix(in srgb, var(--background) 88%, #1a3350), var(--background));
   }
   html {
     @apply font-sans;
@@ -168,10 +165,9 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* 业务面板共用这一层：边框、内高光和轻阴影，让值班台有层次，而不是一块平板。 */
+/* 业务面板只保留一层浅边框，层次靠间距和字号，不靠阴影。 */
 @utility surface {
   border: 1px solid var(--border);
   background: var(--card);
   border-radius: var(--radius);
-  box-shadow: var(--panel-shadow), inset 0 1px 0 color-mix(in srgb, white 8%, transparent);
 }

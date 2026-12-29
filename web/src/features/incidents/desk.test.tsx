@@ -928,7 +928,7 @@ test("refreshes the desk so a new incident appears without a manual reload", asy
   });
 
   renderDesk();
-  expect(await screen.findByText("没有即将升级的故障")).toBeInTheDocument();
+  expect(await screen.findByText("现在没有待处理故障")).toBeInTheDocument();
   showNew = true;
   await vi.advanceTimersByTimeAsync(5000);
   expect((await screen.findAllByText("FreshAlert")).length).toBeGreaterThan(0);

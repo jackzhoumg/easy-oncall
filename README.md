@@ -110,7 +110,7 @@ cd provider && go build -o terraform-provider-easyoncall .
 - `ghcr.io/jackzhoumg/easy-oncall-web`
 - `ghcr.io/jackzhoumg/easy-oncall-operator`
 
-`main` 会发布 `0.3.0` 和 `latest`，同时带上 commit SHA。版本标签 `v*` 会发布对应版本号。镜像支持 `linux/amd64` 和 `linux/arm64`。
+`main` 会发布 `0.4.0` 和 `latest`，同时带上 commit SHA。版本标签 `v*` 会发布对应版本号。镜像支持 `linux/amd64` 和 `linux/arm64`。
 
 在目标集群安装控制面和 Operator：
 

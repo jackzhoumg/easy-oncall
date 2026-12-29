@@ -1,5 +1,4 @@
 import { useQueries } from "@tanstack/react-query";
-import { Bell, Inbox, UserRound } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { errorCopy, forbiddenCopy, StatusNotice } from "@/components/status-notice";
 import { Button } from "@/components/ui/button";
@@ -48,7 +47,6 @@ function sortOldest(items: Incident[]) {
  * 故障列表靠 React Query 的 refetchInterval 轮询，新告警进来后不必手动刷新。
  */
 export function DeskPage() {
-  // React Query：me 用来判断“我的待办”；未关闭故障走 refetchInterval 轮询，新告警会自己出现。
   const meQuery = useMeQuery();
   const usersQuery = useUsersQuery();
   const schedulesQuery = useSchedulesQuery();
@@ -59,7 +57,6 @@ export function DeskPage() {
   const detailQuery = useIncidentDetailQuery(openId);
 
   const scheduleIds = schedulesQuery.data?.items.map((item) => item.id) ?? [];
-  // 排班数量不固定，用 useQueries 并行请求每张表的当前值班人。
   const oncallQueries = useQueries({
     queries: scheduleIds.map((id) => ({
       queryKey: ["oncall", id],
@@ -67,7 +64,6 @@ export function DeskPage() {
     })),
   });
 
-  // 用户 id → 显示名，把 /oncall 返回的 user_id 翻成页面上的人名。
   const usersById = useMemo(() => {
     const map = new Map<string, string>();
     for (const user of usersQuery.data?.items ?? []) {
@@ -83,11 +79,9 @@ export function DeskPage() {
 
   const incidents = incidentsQuery.data ?? [];
   const currentUserId = meQuery.data?.id;
-  // 同一批未关闭故障切成三块：未认领（即将升级）、分给我的、全部进行中。
   const mine = incidents.filter((item) => item.assignee_id === currentUserId && isOpenIncident(item.status));
   const escalating = sortOldest(incidents.filter((item) => item.status === "Triggered"));
   const open = incidents.filter((item) => isOpenIncident(item.status));
-  // 默认焦点优先给最早未认领的，其次是自己的待办，最后才是任意未关闭故障。
   const defaultFocusId = escalating[0]?.id ?? mine[0]?.id ?? open[0]?.id ?? null;
   const activeFocusId =
     focusedId && incidents.some((item) => item.id === focusedId) ? focusedId : defaultFocusId;
@@ -97,7 +91,6 @@ export function DeskPage() {
     mine[0] ??
     open[0] ??
     null;
-  // 抽屉优先用列表缓存里的故障；列表里暂时没有时，再退回详情查询结果。
   const drawerIncident = openId
     ? (incidents.find((item) => item.id === openId) ?? detailQuery.data ?? null)
     : null;
@@ -105,21 +98,18 @@ export function DeskPage() {
   const resetResolve = mutations.resolve.reset;
   const resetSnooze = mutations.snooze.reset;
 
-  // 切换焦点或打开另一条故障时，清掉上一次操作的错误状态，避免提示串到新故障上。
   useEffect(() => {
     resetAck();
     resetResolve();
     resetSnooze();
   }, [focusedId, openId, resetAck, resetResolve, resetSnooze]);
 
-  // 值班台快捷键：A 认领、R 关闭。mutation 会带上故障 version，做乐观并发控制。
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (isTypingTarget(event.target)) return;
       if (event.metaKey || event.ctrlKey || event.altKey) return;
       const key = event.key.toLowerCase();
       if (key !== "a" && key !== "r") return;
-      // 抽屉打开时快捷键作用在抽屉里的故障，否则作用在当前焦点行。
       const target = openId ? drawerIncident : focused;
       if (!target) return;
       event.preventDefault();
@@ -138,37 +128,36 @@ export function DeskPage() {
   const loading = meQuery.isLoading || incidentsQuery.isLoading;
   const actionFailed = mutations.ack.isError || mutations.resolve.isError || mutations.snooze.isError;
 
+  const oncallLabel = schedulesQuery.isLoading
+    ? "正在读取排班"
+    : scheduleIds.length === 0
+      ? "当前没有值班人"
+      : oncallPending
+        ? "正在读取值班人"
+        : oncallNames.length === 0
+          ? "当前没有值班人"
+          : oncallNames.join("、");
+
   return (
-    <section className="space-y-4">
+    <section className="space-y-6">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-semibold">值班台</h1>
-          <p className="mt-1 max-w-xl text-sm text-muted-foreground">先看待认领和即将升级，行内即可认领或关闭。</p>
+          <h1 className="text-xl font-semibold">值班台</h1>
+          <p className="mt-1 text-sm text-muted-foreground">先处理未认领，再看自己的待办。</p>
         </div>
-        <p className="font-data text-xs text-muted-foreground">快捷键 A 认领，R 关闭</p>
+        <p className="font-data text-xs text-muted-foreground">A 认领 · R 关闭</p>
       </div>
 
-      {/* 状态卡：值班人和未关闭计数分开，点计数会滚到对应队列。 */}
-      <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
-        <div className="surface px-4 py-3">
-          <p className="text-xs font-medium text-muted-foreground">当前值班人</p>
-          {schedulesQuery.isLoading ? (
-            <p className="mt-1 text-sm text-muted-foreground">正在读取排班</p>
-          ) : schedulesQuery.isError ? (
+      <div className="flex flex-wrap items-end gap-x-8 gap-y-4 border-b border-border pb-5">
+        <div className="min-w-40">
+          <p className="text-xs text-muted-foreground">当前值班人</p>
+          {schedulesQuery.isError ? (
             <div className="mt-2 space-y-2">
               <StatusNotice title="排班加载失败" nextStep={errorCopy.schedules} />
               <Button type="button" variant="outline" onClick={() => void schedulesQuery.refetch()}>
                 重试
               </Button>
             </div>
-          ) : scheduleIds.length === 0 ? (
-            <StatusNotice
-              compact
-              title="当前没有值班人"
-              nextStep="请管理员创建排班。创建后这里会显示当前值班人，你也可以先处理下方故障。"
-            />
-          ) : oncallPending ? (
-            <p className="mt-1 text-sm text-muted-foreground">正在读取值班人</p>
           ) : oncallError ? (
             <div className="mt-2 space-y-2">
               <StatusNotice title="值班人加载失败" nextStep={errorCopy.oncall} />
@@ -182,39 +171,31 @@ export function DeskPage() {
                 重试
               </Button>
             </div>
-          ) : oncallNames.length === 0 ? (
-            <StatusNotice
-              compact
-              title="当前没有值班人"
-              nextStep="排班已存在，但此刻算不出值班人。请管理员检查参与人和开始时间，或先处理未认领故障。"
-            />
           ) : (
-            <p className="mt-1 text-lg font-semibold tracking-tight">{oncallNames.join("、")}</p>
+            <p className="mt-1 text-base font-medium tracking-tight">{oncallLabel}</p>
           )}
+          {scheduleIds.length === 0 && !schedulesQuery.isLoading && !schedulesQuery.isError ? (
+            <p className="mt-1 text-xs leading-5 text-muted-foreground">请管理员创建排班。</p>
+          ) : null}
+          {scheduleIds.length > 0 && !oncallPending && !oncallError && oncallNames.length === 0 ? (
+            <p className="mt-1 text-xs leading-5 text-muted-foreground">排班已存在，但此刻算不出值班人。请管理员检查参与人和开始时间，或先处理未认领故障。</p>
+          ) : null}
         </div>
         {[
-          { label: "未认领", count: escalating.length, target: "desk-escalating", icon: Bell, tone: "text-unacked" },
-          { label: "分给我", count: mine.length, target: "desk-mine", icon: UserRound, tone: "text-signal" },
-          { label: "未关闭", count: open.length, target: "desk-open", icon: Inbox, tone: "text-p3" },
-        ].map((item) => {
-          const Icon = item.icon;
-          return (
-            <button
-              key={item.label}
-              type="button"
-              className="surface flex items-center justify-between px-4 py-3.5 text-left hover:border-signal/40"
-              onClick={() => document.getElementById(item.target)?.scrollIntoView({ behavior: "smooth", block: "start" })}
-            >
-              <span>
-                <span className="block text-xs text-muted-foreground">{item.label}</span>
-                <span className="mt-1 block font-data text-3xl tabular-nums">{item.count}</span>
-              </span>
-              <span className={`grid size-10 place-items-center rounded-lg bg-muted ${item.tone}`}>
-                <Icon className="size-4" aria-hidden="true" />
-              </span>
-            </button>
-          );
-        })}
+          { label: "未认领", count: escalating.length, target: "desk-escalating" },
+          { label: "分给我", count: mine.length, target: "desk-mine" },
+          { label: "未关闭", count: open.length, target: "desk-open" },
+        ].map((item) => (
+          <button
+            key={item.label}
+            type="button"
+            className="text-left"
+            onClick={() => document.getElementById(item.target)?.scrollIntoView({ behavior: "smooth", block: "start" })}
+          >
+            <span className="block text-xs text-muted-foreground">{item.label}</span>
+            <span className="mt-1 block font-data text-2xl tabular-nums">{item.count}</span>
+          </button>
+        ))}
       </div>
 
       {loading ? <p className="text-sm text-muted-foreground">正在加载值班台</p> : null}
@@ -244,7 +225,6 @@ export function DeskPage() {
         </div>
       ) : null}
 
-      {/* 三块面板共享焦点 id，A/R 快捷键才能作用到当前高亮行。 */}
       {!loadError && !loading ? (
         <DeskPanels
           mine={mine}
@@ -256,7 +236,6 @@ export function DeskPage() {
         />
       ) : null}
 
-      {/* 值班台抽屉用本地 state，不写 URL；关掉后仍停在值班台。 */}
       <IncidentDrawer incidentId={openId} onClose={() => setOpenId(null)} actionFailed={actionFailed} />
     </section>
   );
