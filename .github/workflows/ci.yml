@@ -1,0 +1,70 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    name: Backend
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:19.0
+        env:
+          POSTGRES_USER: easyoncall
+          POSTGRES_PASSWORD: easyoncall
+          POSTGRES_DB: easyoncall
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U easyoncall -d easyoncall"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      EASYONCALL_DATABASE_URL: postgres://easyoncall:easyoncall@127.0.0.1:5432/easyoncall?sslmode=disable
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.27.5"
+          cache-dependency-path: |
+            go.sum
+            provider/go.sum
+            operator/go.sum
+      - name: Check gofmt
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "$unformatted"
+            exit 1
+          fi
+      - name: Vet
+        run: |
+          go vet ./...
+          cd provider && go vet ./...
+          cd ../operator && go vet ./...
+      - name: Test
+        run: make test
+
+  web:
+    name: Web
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "26.15.1"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+      - run: npm test -- --run
+      - run: npm run build
