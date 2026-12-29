@@ -1,6 +1,12 @@
 # Easy Oncall
 
+[![CI](https://github.com/jackzhoumg/easy-oncall/actions/workflows/ci.yml/badge.svg)](https://github.com/jackzhoumg/easy-oncall/actions/workflows/ci.yml)
+[![Images](https://github.com/jackzhoumg/easy-oncall/actions/workflows/images.yml/badge.svg)](https://github.com/jackzhoumg/easy-oncall/actions/workflows/images.yml)
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+
 值班与告警响应服务。第一期提供值班闭环；第二期增加内外网拨测、Monitor、Probe 和状态页；第三期提供 Terraform Provider、Operator/CRD 和 Service/Ingress 注解自动发现。
+
+这是一个面向公开使用的开源项目，许可证为 [Apache-2.0](LICENSE)。
 
 ## 环境要求
 
@@ -95,15 +101,15 @@ cd provider && go build -o terraform-provider-easyoncall .
 # 把二进制放到 Terraform 插件目录后，在 examples/terraform 里 terraform apply
 ```
 
-镜像发布到 GitHub Container Registry：
+镜像由 GitHub Actions 构建，推到 GitHub Container Registry：
 
-```bash
-docker buildx build --platform linux/amd64 -t ghcr.io/jackzhoumg/easy-oncall-api:0.3.0 -f deploy/compose/api.Dockerfile --push .
-docker buildx build --platform linux/amd64 -t ghcr.io/jackzhoumg/easy-oncall-worker:0.3.0 -f deploy/compose/worker.Dockerfile --push .
-docker buildx build --platform linux/amd64 -t ghcr.io/jackzhoumg/easy-oncall-probe:0.3.0 -f deploy/compose/probe.Dockerfile --push .
-docker buildx build --platform linux/amd64 -t ghcr.io/jackzhoumg/easy-oncall-web:0.3.0 -f deploy/compose/web.Dockerfile --push .
-docker buildx build --platform linux/amd64 -t ghcr.io/jackzhoumg/easy-oncall-operator:0.3.0 -f operator/Dockerfile --push .
-```
+- `ghcr.io/jackzhoumg/easy-oncall-api`
+- `ghcr.io/jackzhoumg/easy-oncall-worker`
+- `ghcr.io/jackzhoumg/easy-oncall-probe`
+- `ghcr.io/jackzhoumg/easy-oncall-web`
+- `ghcr.io/jackzhoumg/easy-oncall-operator`
+
+`main` 会发布 `0.3.0` 和 `latest`，同时带上 commit SHA。版本标签 `v*` 会发布对应版本号。镜像支持 `linux/amd64` 和 `linux/arm64`。
 
 在 `cluster` 安装控制面和 Operator：
 
@@ -132,3 +138,5 @@ make db-up
 ```bash
 make test
 ```
+
+Pull Request 和 `main` 推送会自动跑 GitHub Actions。贡献方式见 [CONTRIBUTING.md](CONTRIBUTING.md)。

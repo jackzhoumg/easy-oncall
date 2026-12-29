@@ -1,6 +1,7 @@
 package monitor
 
 import (
+	"context"
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
@@ -233,35 +234,35 @@ func runDNS(spec map[string]any, timeout time.Duration) CheckResult {
 	if qtype == "" {
 		qtype = "A"
 	}
-	resolver := net.Resolver{}
-	ctxTimeout := timeout
-	_ = ctxTimeout
+	// DNS 查询必须带超时，否则探测点会被慢解析拖死。
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	resolver := net.DefaultResolver
 	start := time.Now()
 	var values []string
 	var err error
 	switch strings.ToUpper(qtype) {
 	case "A", "AAAA":
 		var ips []net.IP
-		ips, err = net.LookupIP(name)
+		ips, err = resolver.LookupIP(ctx, "ip", name)
 		for _, ip := range ips {
 			values = append(values, ip.String())
 		}
 	case "CNAME":
 		var cname string
-		cname, err = net.LookupCNAME(name)
+		cname, err = resolver.LookupCNAME(ctx, name)
 		values = []string{strings.TrimSuffix(cname, ".")}
 	case "MX":
 		var mxs []*net.MX
-		mxs, err = net.LookupMX(name)
+		mxs, err = resolver.LookupMX(ctx, name)
 		for _, mx := range mxs {
 			values = append(values, strings.TrimSuffix(mx.Host, "."))
 		}
 	case "TXT":
-		values, err = net.LookupTXT(name)
+		values, err = resolver.LookupTXT(ctx, name)
 	default:
 		return CheckResult{OK: false, Error: "unsupported_record_type"}
 	}
-	_ = resolver
 	latency := int(time.Since(start).Milliseconds())
 	if err != nil {
 		return CheckResult{OK: false, LatencyMS: latency, Error: err.Error()}
