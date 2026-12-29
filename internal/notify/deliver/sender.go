@@ -253,7 +253,8 @@ func (s *Sender) SyncIncident(ctx context.Context, incidentID string) error {
 		}
 		_ = channel.Update(ctx, msg)
 	}
-	groupChs, err := s.groupChannelsForSync(ctx, policy, appCh, groupCh, deliveries)
+	// 群状态跟进需要 incidentID，才能核对时间线上是否发生过管理员兜底（no_notify_target）。
+	groupChs, err := s.groupChannelsForSync(ctx, inc.ID, policy, appCh, groupCh, deliveries)
 	if err != nil {
 		return err
 	}
@@ -268,7 +269,8 @@ func (s *Sender) SyncIncident(ctx context.Context, incidentID string) error {
 	return nil
 }
 
-func (s *Sender) groupChannelsForSync(ctx context.Context, policy sqlc.EscalationPolicy, appCh, groupCh *sqlc.NotificationChannel, deliveries []sqlc.NotificationDelivery) ([]sqlc.NotificationChannel, error) {
+func (s *Sender) groupChannelsForSync(ctx context.Context, incidentID pgtype.UUID, policy sqlc.EscalationPolicy, appCh, groupCh *sqlc.NotificationChannel, deliveries []sqlc.NotificationDelivery) ([]sqlc.NotificationChannel, error) {
+	// 策略模式：群状态跟进优先跟随“已经成功发出去的群渠道”，这样状态变更会打到真正收到过告警的群。
 	var out []sqlc.NotificationChannel
 	seen := map[[16]byte]bool{}
 	for _, d := range deliveries {
@@ -291,12 +293,17 @@ func (s *Sender) groupChannelsForSync(ctx context.Context, policy sqlc.Escalatio
 	if len(out) > 0 {
 		return out, nil
 	}
+	// 没有成功群投递时，先用服务策略自己的群渠道；这与正常发送路径一致。
 	if groupCh != nil {
 		return []sqlc.NotificationChannel{*groupCh}, nil
 	}
+	// 服务策略配了应用渠道但没有群渠道，说明发送侧本来就不会发群消息，状态同步也不应另找群。
 	if appCh != nil {
 		return nil, nil
 	}
+	// 回退模式：服务策略既无应用也无群渠道时，不能一律改用内置策略群渠道。
+	// sendToUser 只在 payload.Reason == "no_notify_target" 且服务策略无渠道时才走内置渠道；
+	// 若升级仍解析到了通知对象，发送侧不会发群消息，状态同步也不能事后补发内置群跟进。
 	builtin, err := s.queries.GetBuiltinEscalationPolicy(ctx)
 	if err != nil {
 		if err == pgx.ErrNoRows {
@@ -307,6 +314,13 @@ func (s *Sender) groupChannelsForSync(ctx context.Context, policy sqlc.Escalatio
 	if builtin.ID == policy.ID {
 		return nil, nil
 	}
+	fellBack, err := s.adminFallbackHappened(ctx, incidentID, builtin, deliveries)
+	if err != nil {
+		return nil, err
+	}
+	if !fellBack {
+		return nil, nil
+	}
 	_, builtinGroup, err := s.policyChannels(ctx, builtin)
 	if err != nil {
 		return nil, err
@@ -315,6 +329,37 @@ func (s *Sender) groupChannelsForSync(ctx context.Context, policy sqlc.Escalatio
 		return nil, nil
 	}
 	return []sqlc.NotificationChannel{*builtinGroup}, nil
+}
+
+// adminFallbackHappened 判断这次故障是否真正走过管理员兜底。
+// 证据二选一即可：时间线有 no_notify_target 事件，或已有成功投递打到内置策略的应用/群渠道。
+// 前者覆盖“兜底已触发但群投递记录缺失”的情况；后者覆盖投递成功、事件偶发缺失的情况。
+func (s *Sender) adminFallbackHappened(ctx context.Context, incidentID pgtype.UUID, builtin sqlc.EscalationPolicy, deliveries []sqlc.NotificationDelivery) (bool, error) {
+	events, err := s.queries.ListIncidentEvents(ctx, incidentID)
+	if err != nil {
+		return false, err
+	}
+	for _, event := range events {
+		if event.Action == "no_notify_target" {
+			return true, nil
+		}
+	}
+	builtinApp, builtinGroup, err := s.policyChannels(ctx, builtin)
+	if err != nil {
+		return false, err
+	}
+	for _, d := range deliveries {
+		if d.Status != "sent" {
+			continue
+		}
+		if builtinApp != nil && d.ChannelID.Bytes == builtinApp.ID.Bytes {
+			return true, nil
+		}
+		if builtinGroup != nil && d.ChannelID.Bytes == builtinGroup.ID.Bytes {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func (s *Sender) TestChannel(ctx context.Context, channelID string, user sqlc.User) error {

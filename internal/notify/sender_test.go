@@ -357,6 +357,134 @@ func TestAdminFallbackGroupStatusFollowUpUsesBuiltinChannel(t *testing.T) {
 	}
 }
 
+func TestAdminFallbackGroupStatusFollowUpWithoutSuccessfulGroupDelivery(t *testing.T) {
+	h := newSendHarness(t)
+	ctx := context.Background()
+	hash, err := auth.HashPassword("pass")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.queries.CreateUser(ctx, sqlc.CreateUserParams{
+		Username: "admin", PasswordHash: hash, DisplayName: "Admin", Role: "admin",
+		WecomUserid: pgtype.Text{String: "adminwx", Valid: true},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var appID, botID pgtype.UUID
+	if err := h.db.QueryRow(ctx, `select app_channel_id, group_channel_id from escalation_policies where id = $1`, h.policyID).Scan(&appID, &botID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.db.Exec(ctx, `update escalation_policies set app_channel_id = null, group_channel_id = null where id = $1`, h.policyID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.db.Exec(ctx, `delete from escalation_steps where policy_id = $1`, h.policyID); err != nil {
+		t.Fatal(err)
+	}
+
+	builtin, err := h.queries.CreateEscalationPolicy(ctx, sqlc.CreateEscalationPolicyParams{
+		Name: "admin-only", AckTimeoutSeconds: 1800, AckEscalateSeconds: 900, LoopLastLevel: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.queries.MarkEscalationPolicyBuiltin(ctx, builtin.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.db.Exec(ctx, `update escalation_policies set app_channel_id = $2, group_channel_id = $3 where id = $1`, builtin.ID, appID, botID); err != nil {
+		t.Fatal(err)
+	}
+
+	id := h.createIncident()
+	if err := h.engine.Start(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.engine.Drain(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if h.botHits.Load() == 0 {
+		t.Fatal("admin fallback must send via the builtin group channel")
+	}
+	var missingTarget int
+	if err := h.db.QueryRow(ctx, `select count(*) from incident_events where incident_id = $1 and action = 'no_notify_target'`, id).Scan(&missingTarget); err != nil {
+		t.Fatal(err)
+	}
+	if missingTarget == 0 {
+		t.Fatal("admin fallback must record no_notify_target")
+	}
+	// 模拟群投递记录缺失：后续状态同步不能再依赖成功群投递，只能按管理员兜底证据回退内置群渠道。
+	if _, err := h.db.Exec(ctx, `delete from notification_deliveries where incident_id = $1`, id); err != nil {
+		t.Fatal(err)
+	}
+
+	botBefore := h.botHits.Load()
+	if _, err := h.db.Exec(ctx, `update incidents set status = 'Acknowledged', version = version + 1 where id = $1`, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.sender.SyncIncident(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if h.botHits.Load() <= botBefore {
+		t.Fatal("status change must still follow up on the builtin group channel after admin fallback even without a successful group delivery")
+	}
+}
+
+func TestStatusSyncSkipsBuiltinGroupWhenNotifyTargetResolved(t *testing.T) {
+	h := newSendHarness(t)
+	ctx := context.Background()
+
+	var appID, botID pgtype.UUID
+	if err := h.db.QueryRow(ctx, `select app_channel_id, group_channel_id from escalation_policies where id = $1`, h.policyID).Scan(&appID, &botID); err != nil {
+		t.Fatal(err)
+	}
+	// 服务策略保留升级步骤（能解析到通知对象），但清空渠道，模拟“有人可通知、策略却没配渠道”。
+	if _, err := h.db.Exec(ctx, `update escalation_policies set app_channel_id = null, group_channel_id = null where id = $1`, h.policyID); err != nil {
+		t.Fatal(err)
+	}
+
+	builtin, err := h.queries.CreateEscalationPolicy(ctx, sqlc.CreateEscalationPolicyParams{
+		Name: "admin-only", AckTimeoutSeconds: 1800, AckEscalateSeconds: 900, LoopLastLevel: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.queries.MarkEscalationPolicyBuiltin(ctx, builtin.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.db.Exec(ctx, `update escalation_policies set app_channel_id = $2, group_channel_id = $3 where id = $1`, builtin.ID, appID, botID); err != nil {
+		t.Fatal(err)
+	}
+
+	id := h.createIncident()
+	if err := h.engine.Start(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.engine.Drain(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if h.botHits.Load() != 0 {
+		t.Fatal("send must not post a group message when the service policy has no channels and a notify target was resolved")
+	}
+	var missingTarget int
+	if err := h.db.QueryRow(ctx, `select count(*) from incident_events where incident_id = $1 and action = 'no_notify_target'`, id).Scan(&missingTarget); err != nil {
+		t.Fatal(err)
+	}
+	if missingTarget != 0 {
+		t.Fatal("resolved notify target must not record no_notify_target")
+	}
+
+	botBefore := h.botHits.Load()
+	if _, err := h.db.Exec(ctx, `update incidents set status = 'Acknowledged', version = version + 1 where id = $1`, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.sender.SyncIncident(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if h.botHits.Load() != botBefore {
+		t.Fatal("status sync must not post a builtin-group follow-up when admin fallback did not happen")
+	}
+}
+
 func TestNotifyJobSendsAppThenGroup(t *testing.T) {
 	h := newSendHarness(t)
 	id := h.createIncident()
