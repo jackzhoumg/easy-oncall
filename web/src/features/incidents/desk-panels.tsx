@@ -2,6 +2,7 @@ import { emptyCopy, StatusNotice } from "@/components/status-notice";
 import { IncidentList } from "@/features/incidents/list";
 import type { Incident } from "@/features/incidents/types";
 
+/** 值班台面板入参。三块列表共用 focusedId，快捷键才能作用到当前高亮行。 */
 type DeskPanelsProps = {
   mine: Incident[];
   escalating: Incident[];
@@ -11,6 +12,7 @@ type DeskPanelsProps = {
   onFocusId: (id: string) => void;
 };
 
+/** 值班台里的一块故障面板。hotkeys 关掉，因为快捷键由 DeskPage 统一处理，避免三块列表抢键盘。 */
 function Panel({
   title,
   hint,
@@ -46,9 +48,11 @@ function Panel({
   );
 }
 
+/** 值班台三块面板：即将升级、我的待办、进行中。焦点 id 在三块之间共享。 */
 export function DeskPanels({ mine, escalating, open, onOpen, focusedId, onFocusId }: DeskPanelsProps) {
   return (
     <div className="space-y-6">
+      {/* 即将升级放最上面：未认领越久越可能按策略升到下一级。 */}
       <Panel
         title="即将升级"
         hint="仍未认领的故障，按创建时间从早到晚排列。"

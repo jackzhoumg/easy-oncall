@@ -10,6 +10,7 @@ import (
 	"github.com/jackzhoumg/easy-oncall/internal/store/sqlc"
 )
 
+// userDetailResponse 是用户详情。不返回密码哈希。IM 绑定字段用于发应用消息和识别卡片操作人。
 type userDetailResponse struct {
 	ID           string `json:"id"`
 	Username     string `json:"username"`
@@ -20,6 +21,7 @@ type userDetailResponse struct {
 	Phone        string `json:"phone,omitempty"`
 }
 
+// createUserRequest 是创建用户请求。密码只在创建时传入，入库前会 bcrypt 哈希。
 type createUserRequest struct {
 	Username     string `json:"username"`
 	Password     string `json:"password"`
@@ -30,6 +32,7 @@ type createUserRequest struct {
 	Phone        string `json:"phone"`
 }
 
+// updateUserRequest 是更新用户请求。空字段表示不改；Password 非空时单独更新哈希。
 type updateUserRequest struct {
 	Password     string `json:"password"`
 	DisplayName  string `json:"display_name"`
@@ -39,22 +42,26 @@ type updateUserRequest struct {
 	Phone        string `json:"phone"`
 }
 
+// teamResponse 是团队及其成员 ID 列表。升级步骤可以把 team 当作通知目标。
 type teamResponse struct {
 	ID        string   `json:"id"`
 	Name      string   `json:"name"`
 	MemberIDs []string `json:"member_ids"`
 }
 
+// teamRequest 是创建团队请求。
 type teamRequest struct {
 	Name      string   `json:"name"`
 	MemberIDs []string `json:"member_ids"`
 }
 
+// teamUpdateRequest 是更新团队请求。MemberIDs 为 nil 表示不改成员；非 nil 则整表替换。
 type teamUpdateRequest struct {
 	Name      string    `json:"name"`
 	MemberIDs *[]string `json:"member_ids"`
 }
 
+// userDetail 把用户行转成 API 响应，去掉密码哈希。
 func userDetail(u sqlc.User) userDetailResponse {
 	return userDetailResponse{
 		ID:           formatUUID(u.ID),
@@ -67,10 +74,12 @@ func userDetail(u sqlc.User) userDetailResponse {
 	}
 }
 
+// validRole 只接受 admin 和 member。admin 才能改配置。
 func validRole(role string) bool {
 	return role == "admin" || role == "member"
 }
 
+// handleListUsers 分页列出用户。
 func (s *Server) handleListUsers(w http.ResponseWriter, r *http.Request) {
 	page := parsePage(r)
 	total, err := s.queries.CountUsers(r.Context())
@@ -90,12 +99,14 @@ func (s *Server) handleListUsers(w http.ResponseWriter, r *http.Request) {
 	writeList(w, out, page, total)
 }
 
+// handleCreateUser 创建用户。用户名冲突返回 409。密码用 bcrypt 哈希后入库。
 func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 	var req createUserRequest
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_json")
 		return
 	}
+	// 校验必填字段和角色。
 	if req.Username == "" || req.Password == "" || req.DisplayName == "" || !validRole(req.Role) {
 		writeError(w, http.StatusBadRequest, "invalid_user")
 		return
@@ -125,6 +136,7 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, userDetail(user))
 }
 
+// handleGetUser 返回单个用户。
 func (s *Server) handleGetUser(w http.ResponseWriter, r *http.Request) {
 	id, err := pathID(r)
 	if err != nil {
@@ -143,6 +155,7 @@ func (s *Server) handleGetUser(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, userDetail(user))
 }
 
+// handleUpdateUser 更新用户资料、角色、IM 绑定，可选改密码。不能把最后一个 admin 降级。
 func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 	id, err := pathID(r)
 	if err != nil {
@@ -175,6 +188,7 @@ func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_user")
 		return
 	}
+	// 最后一个 admin 不能降成 member，否则系统无人能改配置，兜底通知也会失去对象。
 	if existing.Role == "admin" && role != "admin" {
 		admins, err := s.queries.CountAdmins(r.Context())
 		if err != nil {
@@ -210,12 +224,14 @@ func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal_error")
 		return
 	}
+	// 管理员被降级后，修复内置 admin-only 策略，让兜底通知指向仍存在的 admin。
 	if existing.Role == "admin" && role != "admin" {
 		if err := s.repairBuiltinPolicyReferences(r.Context()); err != nil {
 			writeError(w, http.StatusInternalServerError, "internal_error")
 			return
 		}
 	}
+	// 密码单独更新，避免把哈希逻辑混进资料更新语句。
 	if req.Password != "" {
 		hash, err := auth.HashPassword(req.Password)
 		if err != nil {
@@ -233,6 +249,8 @@ func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, userDetail(user))
 }
 
+// handleDeleteUser 删除用户前检查：不能删掉最后一个 admin；若仍被升级步骤、排班或换班引用则拒绝。
+// 删除管理员后会修复内置策略，保证兜底通知仍指向某个现存 admin。
 func (s *Server) handleDeleteUser(w http.ResponseWriter, r *http.Request) {
 	id, err := pathID(r)
 	if err != nil {
@@ -248,6 +266,7 @@ func (s *Server) handleDeleteUser(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal_error")
 		return
 	}
+	// 删除放进事务：修策略、清会话、清团队关系、删用户要么一起成功。
 	tx, err := s.db.Begin(r.Context())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error")
@@ -267,6 +286,7 @@ func (s *Server) handleDeleteUser(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// 先把内置策略从即将删除的用户上挪走，再检查业务引用。
 	if err := s.repairBuiltinPolicyReferencesWith(r.Context(), q, id); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error")
 		return
@@ -301,6 +321,7 @@ func (s *Server) handleDeleteUser(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "conflict")
 		return
 	}
+	// 先删会话和团队成员关系，再删用户，避免外键挡住删除。
 	if err := q.DeleteUserSessions(r.Context(), id); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error")
 		return
@@ -324,6 +345,7 @@ func (s *Server) handleDeleteUser(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// teamWithMembers 组装团队响应，附带成员 ID 列表。
 func (s *Server) teamWithMembers(r *http.Request, team sqlc.Team) (teamResponse, error) {
 	ids, err := s.queries.ListTeamMemberIDs(r.Context(), team.ID)
 	if err != nil {
@@ -340,6 +362,7 @@ func (s *Server) teamWithMembers(r *http.Request, team sqlc.Team) (teamResponse,
 	}, nil
 }
 
+// replaceTeamMembers 先清空再写入成员。任一成员 ID 非法或不存在则返回 errInvalidMember。
 func (s *Server) replaceTeamMembers(r *http.Request, q *sqlc.Queries, teamID pgtype.UUID, memberIDs []string) error {
 	if err := q.DeleteTeamMembers(r.Context(), teamID); err != nil {
 		return err
@@ -359,8 +382,10 @@ func (s *Server) replaceTeamMembers(r *http.Request, q *sqlc.Queries, teamID pgt
 	return nil
 }
 
+// errInvalidMember 表示团队成员 ID 非法或用户不存在。
 var errInvalidMember = errors.New("invalid member")
 
+// handleListTeams 分页列出团队及成员。
 func (s *Server) handleListTeams(w http.ResponseWriter, r *http.Request) {
 	page := parsePage(r)
 	total, err := s.queries.CountTeams(r.Context())
@@ -385,6 +410,7 @@ func (s *Server) handleListTeams(w http.ResponseWriter, r *http.Request) {
 	writeList(w, out, page, total)
 }
 
+// handleCreateTeam 创建团队并写入成员。名称冲突返回 409。
 func (s *Server) handleCreateTeam(w http.ResponseWriter, r *http.Request) {
 	var req teamRequest
 	if err := decodeJSON(r, &req); err != nil {
@@ -431,6 +457,7 @@ func (s *Server) handleCreateTeam(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, resp)
 }
 
+// handleGetTeam 返回单个团队及成员。
 func (s *Server) handleGetTeam(w http.ResponseWriter, r *http.Request) {
 	id, err := pathID(r)
 	if err != nil {
@@ -454,6 +481,7 @@ func (s *Server) handleGetTeam(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, resp)
 }
 
+// handleUpdateTeam 更新团队名称；若传入 member_ids 则整表替换成员。
 func (s *Server) handleUpdateTeam(w http.ResponseWriter, r *http.Request) {
 	id, err := pathID(r)
 	if err != nil {
@@ -515,6 +543,7 @@ func (s *Server) handleUpdateTeam(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, resp)
 }
 
+// handleDeleteTeam 删除团队。仍被升级步骤引用时返回 409。
 func (s *Server) handleDeleteTeam(w http.ResponseWriter, r *http.Request) {
 	id, err := pathID(r)
 	if err != nil {

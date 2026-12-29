@@ -11,12 +11,14 @@ import (
 
 // Query is a half-open window [From, To). Alerts are filtered by starts_at
 // because the alerts table has no created_at. Incidents use created_at.
+// Query 是半开时间窗 [From, To)。告警表没有 created_at，所以用 starts_at 过滤。
 type Query struct {
 	From      pgtype.Timestamptz
 	To        pgtype.Timestamptz
 	ServiceID pgtype.UUID
 }
 
+// FingerprintCount 是出现次数最多的告警指纹，用来发现反复抖动的告警。
 type FingerprintCount struct {
 	Fingerprint string `json:"fingerprint"`
 	Count       int64  `json:"count"`
@@ -24,12 +26,15 @@ type FingerprintCount struct {
 
 // UserStat attributes acks to the first ack event actor. If that event is
 // missing, assignee_id is used as a fallback.
+// UserStat 把认领记到第一次 ack 事件的操作人；若事件缺失，则回退到 assignee_id。
 type UserStat struct {
 	UserID           string  `json:"user_id"`
 	AckCount         int64   `json:"ack_count"`
 	AvgHandleSeconds float64 `json:"avg_handle_seconds"`
 }
 
+// Result 是值班运营看板常用指标：
+// MTTA = 平均认领时间，MTTR = 平均恢复时间，NoiseReduction = 告警被收敛成故障后的降噪比例。
 type Result struct {
 	AlertCount      int64              `json:"alert_count"`
 	IncidentCount   int64              `json:"incident_count"`
@@ -43,6 +48,7 @@ type Result struct {
 	UserStats       []UserStat         `json:"user_stats"`
 }
 
+// NoiseReduction 计算 1 - 故障数/告警数。告警很多但故障很少，说明去重和聚合有效。
 func NoiseReduction(alertCount, incidentCount int64) float64 {
 	if alertCount == 0 {
 		return 0
@@ -50,6 +56,7 @@ func NoiseReduction(alertCount, incidentCount int64) float64 {
 	return 1 - float64(incidentCount)/float64(alertCount)
 }
 
+// Overview 汇总时间窗内的告警与故障统计。分母为 0 时比率保持 0，避免除零。
 func Overview(ctx context.Context, db *store.DB, q Query) (Result, error) {
 	queries := sqlc.New(db)
 	alertCount, err := queries.CountStatsAlerts(ctx, sqlc.CountStatsAlertsParams{
@@ -142,6 +149,7 @@ func Overview(ctx context.Context, db *store.DB, q Query) (Result, error) {
 		TopFingerprints: make([]FingerprintCount, 0, len(topRows)),
 		UserStats:       make([]UserStat, 0, len(userRows)),
 	}
+	// 分母为 0 时比率保持 0，避免除零。
 	if incidentCount > 0 {
 		out.AckRate = float64(acked) / float64(incidentCount)
 		out.EscalateRate = float64(escalated) / float64(incidentCount)
@@ -165,6 +173,7 @@ func Overview(ctx context.Context, db *store.DB, q Query) (Result, error) {
 	return out, nil
 }
 
+// formatUUID 把 UUID 格式化成带连字符的小写字符串；无效值返回空串。
 func formatUUID(id pgtype.UUID) string {
 	if !id.Valid {
 		return ""

@@ -12,27 +12,33 @@ import (
 	"github.com/jackzhoumg/easy-oncall/internal/notify"
 )
 
+// Bot 是企业微信群机器人。只能往群里发文本，不能接收按钮回调。
 type Bot struct {
 	WebhookURL string
 	Client     *http.Client
 }
 
+// NewBot 创建企业微信群机器人。client 为空时使用带超时的默认 HTTP 客户端。
 func NewBot(webhookURL string, client *http.Client) *Bot {
 	return &Bot{WebhookURL: webhookURL, Client: notify.HTTPClient(client)}
 }
 
+// Send 往群里发一条告警文本，并尽量 @ 到值班人。
 func (b *Bot) Send(ctx context.Context, msg notify.Message) error {
 	return b.post(ctx, botText(msg, false))
 }
 
+// Update 在故障状态变化后往群里再发一条跟进文本。群机器人不能改已发出的消息。
 func (b *Bot) Update(ctx context.Context, msg notify.Message) error {
 	return b.post(ctx, botText(msg, true))
 }
 
+// ParseCallback 群机器人不接收按钮回调，始终返回错误。
 func (b *Bot) ParseCallback(r *http.Request) (notify.Action, error) {
 	return notify.Action{}, fmt.Errorf("wecom bot does not accept callbacks")
 }
 
+// post 向 webhook POST JSON，并检查企业微信返回的 errcode。
 func (b *Bot) post(ctx context.Context, payload map[string]any) error {
 	raw, err := json.Marshal(payload)
 	if err != nil {
@@ -62,6 +68,7 @@ func (b *Bot) post(ctx context.Context, payload map[string]any) error {
 	return nil
 }
 
+// botText 组装群消息。优先 @ 企业微信 userid，其次手机号，都没有则在文本末尾写显示名。
 func botText(msg notify.Message, followUp bool) map[string]any {
 	content := fmt.Sprintf("[%s] %s\n状态: %s", msg.Severity, msg.Title, notify.StatusLabel(msg.Status))
 	if followUp || msg.Kind == "status" {

@@ -29,6 +29,7 @@ const (
 	maxRequestBodyBytes = 1 << 20
 )
 
+// Server 是 HTTP API 的聚合根：持有配置、数据库、升级引擎和通知发送器。
 type Server struct {
 	cfg      config.Config
 	db       *store.DB
@@ -37,6 +38,7 @@ type Server struct {
 	sender   *deliver.Sender
 }
 
+// New 组装 HTTP Server：创建升级引擎和通知发送器，并把 Sender 注入引擎作为 Notifier。
 func New(cfg config.Config, db *store.DB) *Server {
 	engine := escalate.NewEngine(db)
 	sender := deliver.NewSender(db, []byte(cfg.MasterKey))
@@ -50,6 +52,9 @@ func New(cfg config.Config, db *store.DB) *Server {
 	}
 }
 
+// Handler 注册全部路由。
+// 需要登录的接口包一层 requireAuth / requireAdmin（middleware）。
+// 告警接入和 IM 回调不走用户会话，分别用集成密钥和平台回调令牌鉴权。
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.handleHealthz)
@@ -134,12 +139,14 @@ func (s *Server) Handler() http.Handler {
 	return s.withSession(mux)
 }
 
+// handleHealthz 给负载均衡或 Kubernetes 探活。返回 200 表示进程还在听端口。
 func (s *Server) handleHealthz(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write([]byte("ok"))
 }
 
+// BootstrapAdmin 在库中还没有 admin 用户时创建初始管理员。已存在则直接返回，保证可重复启动。
 func (s *Server) BootstrapAdmin(ctx context.Context) error {
 	_, err := s.queries.GetUserByUsername(ctx, "admin")
 	if err == nil {
@@ -168,14 +175,17 @@ func (s *Server) BootstrapAdmin(ctx context.Context) error {
 	return err
 }
 
+// currentNotifyAdmin 选出内置策略要通知的管理员，优先用户名为 admin 的账号。
 func (s *Server) currentNotifyAdmin(ctx context.Context) (sqlc.User, error) {
 	return s.pickNotifyAdmin(ctx, s.queries, pgtype.UUID{}, false)
 }
 
+// currentNotifyAdminExcluding 在删除或降级某个 admin 时，选出另一个仍可用的管理员。
 func (s *Server) currentNotifyAdminExcluding(ctx context.Context, exclude pgtype.UUID) (sqlc.User, error) {
 	return s.pickNotifyAdmin(ctx, s.queries, exclude, true)
 }
 
+// pickNotifyAdmin 优先取用户名 admin；没有则取库里第一个 admin。excluding 为 true 时跳过 exclude。
 func (s *Server) pickNotifyAdmin(ctx context.Context, q *sqlc.Queries, exclude pgtype.UUID, excluding bool) (sqlc.User, error) {
 	admin, err := q.GetUserByUsername(ctx, "admin")
 	if err == nil && admin.Role == "admin" && (!excluding || admin.ID != exclude) {
@@ -195,6 +205,7 @@ func (s *Server) pickNotifyAdmin(ctx context.Context, q *sqlc.Queries, exclude p
 	return admin, nil
 }
 
+// restoreAdminOnlyPolicyName 把内置策略名称恢复成 admin-only，防止被误改后找不到兜底策略。
 func (s *Server) restoreAdminOnlyPolicyName(ctx context.Context, q *sqlc.Queries, policy sqlc.EscalationPolicy) (sqlc.EscalationPolicy, error) {
 	if policy.Name == adminOnlyPolicyName {
 		return policy, nil
@@ -215,6 +226,7 @@ func (s *Server) restoreAdminOnlyPolicyName(ctx context.Context, q *sqlc.Queries
 	return updated, nil
 }
 
+// markBuiltinPolicy 把策略标记为 builtin，并恢复 admin-only 名称。
 func (s *Server) markBuiltinPolicy(ctx context.Context, q *sqlc.Queries, policy sqlc.EscalationPolicy) (sqlc.EscalationPolicy, error) {
 	if policy.Builtin {
 		return s.restoreAdminOnlyPolicyName(ctx, q, policy)
@@ -226,6 +238,8 @@ func (s *Server) markBuiltinPolicy(ctx context.Context, q *sqlc.Queries, policy 
 	return s.restoreAdminOnlyPolicyName(ctx, q, marked)
 }
 
+// loadBuiltinAdminOnlyPolicy 加载或创建内置 admin-only 策略。
+// 查找顺序：已标记 builtin → 名为 admin-only → unrouted 服务当前绑定的策略 → 新建。
 func (s *Server) loadBuiltinAdminOnlyPolicy(ctx context.Context, q *sqlc.Queries) (sqlc.EscalationPolicy, error) {
 	policy, err := q.GetBuiltinEscalationPolicy(ctx)
 	if err == nil {
@@ -267,6 +281,7 @@ func (s *Server) loadBuiltinAdminOnlyPolicy(ctx context.Context, q *sqlc.Queries
 	return s.markBuiltinPolicy(ctx, q, created)
 }
 
+// ensureAdminOnlyPolicy 保证内置策略只有一步：通知指定 admin。步骤不对就删掉重写。
 func (s *Server) ensureAdminOnlyPolicy(ctx context.Context, q *sqlc.Queries, policyID pgtype.UUID, admin sqlc.User) error {
 	steps, err := q.ListEscalationSteps(ctx, policyID)
 	if err != nil {
@@ -288,14 +303,17 @@ func (s *Server) ensureAdminOnlyPolicy(ctx context.Context, q *sqlc.Queries, pol
 	return err
 }
 
+// repairBuiltinPolicyReferences 在管理员变动后，把内置策略重新指向一个现存 admin。
 func (s *Server) repairBuiltinPolicyReferences(ctx context.Context) error {
 	return s.repairBuiltinPolicyReferencesExcluding(ctx, pgtype.UUID{})
 }
 
+// repairBuiltinPolicyReferencesExcluding 修复内置策略时排除即将删除或降级的用户。
 func (s *Server) repairBuiltinPolicyReferencesExcluding(ctx context.Context, exclude pgtype.UUID) error {
 	return s.repairBuiltinPolicyReferencesWith(ctx, s.queries, exclude)
 }
 
+// repairBuiltinPolicyReferencesWith 在指定 Queries（可处于事务中）上修复内置策略指向。
 func (s *Server) repairBuiltinPolicyReferencesWith(ctx context.Context, q *sqlc.Queries, exclude pgtype.UUID) error {
 	var admin sqlc.User
 	var err error
@@ -314,6 +332,8 @@ func (s *Server) repairBuiltinPolicyReferencesWith(ctx context.Context, q *sqlc.
 	return s.ensureAdminOnlyPolicy(ctx, q, policy.ID, admin)
 }
 
+// BootstrapDefaults 确保内置 admin-only 升级策略和 unrouted 服务存在。
+// 找不到归属服务的告警会落到 unrouted，并通知管理员，避免告警石沉大海。
 func (s *Server) BootstrapDefaults(ctx context.Context) error {
 	admin, err := s.currentNotifyAdmin(ctx)
 	if err != nil {
@@ -354,6 +374,7 @@ func (s *Server) BootstrapDefaults(ctx context.Context) error {
 	return err
 }
 
+// pageParams 是解析后的分页参数。Limit/Offset 直接给 SQL 用。
 type pageParams struct {
 	Page     int
 	PageSize int
@@ -361,6 +382,7 @@ type pageParams struct {
 	Offset   int32
 }
 
+// listResponse 是列表接口的统一 JSON 外壳。
 type listResponse struct {
 	Items    any   `json:"items"`
 	Page     int   `json:"page"`
@@ -368,6 +390,7 @@ type listResponse struct {
 	Total    int64 `json:"total"`
 }
 
+// parsePage 解析 page / page_size。非法值回退默认；page_size 上限 100，防止一次拉太多行。
 func parsePage(r *http.Request) pageParams {
 	page := 1
 	pageSize := 20
@@ -392,6 +415,7 @@ func parsePage(r *http.Request) pageParams {
 	}
 }
 
+// writeList 写出带分页信息的列表响应。
 func writeList(w http.ResponseWriter, items any, page pageParams, total int64) {
 	writeJSON(w, http.StatusOK, listResponse{
 		Items:    items,
@@ -401,18 +425,22 @@ func writeList(w http.ResponseWriter, items any, page pageParams, total int64) {
 	})
 }
 
+// writeJSON 写出 JSON 响应并设置 Content-Type。
 func writeJSON(w http.ResponseWriter, status int, body any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(body)
 }
 
+// writeError 写出 {"error": code} 形式的错误响应。
 func writeError(w http.ResponseWriter, status int, code string) {
 	writeJSON(w, status, map[string]string{"error": code})
 }
 
+// errBodyTooLarge 表示请求体超过 1MiB。
 var errBodyTooLarge = errors.New("request body too large")
 
+// decodeJSON 限制请求体最大 1MiB，防止超大 payload 把内存打满。
 func decodeJSON(r *http.Request, dst any) error {
 	raw, err := io.ReadAll(io.LimitReader(r.Body, maxRequestBodyBytes+1))
 	if err != nil {
@@ -424,6 +452,7 @@ func decodeJSON(r *http.Request, dst any) error {
 	return json.Unmarshal(raw, dst)
 }
 
+// formatUUID 把 UUID 格式化成带连字符的小写字符串；无效值返回空串。
 func formatUUID(id pgtype.UUID) string {
 	if !id.Valid {
 		return ""
@@ -432,6 +461,7 @@ func formatUUID(id pgtype.UUID) string {
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
 }
 
+// parseUUID 把字符串解析成 pgtype.UUID。
 func parseUUID(s string) (pgtype.UUID, error) {
 	var id pgtype.UUID
 	if err := id.Scan(s); err != nil {
@@ -440,6 +470,7 @@ func parseUUID(s string) (pgtype.UUID, error) {
 	return id, nil
 }
 
+// optionalText 空字符串存成 SQL NULL。
 func optionalText(v string) pgtype.Text {
 	if v == "" {
 		return pgtype.Text{}
@@ -447,6 +478,7 @@ func optionalText(v string) pgtype.Text {
 	return pgtype.Text{String: v, Valid: true}
 }
 
+// textOrEmpty 把可空文本转成字符串，NULL 变成空串。
 func textOrEmpty(v pgtype.Text) string {
 	if !v.Valid {
 		return ""
@@ -454,16 +486,19 @@ func textOrEmpty(v pgtype.Text) string {
 	return v.String
 }
 
+// isUniqueViolation 识别 PostgreSQL 唯一约束冲突（SQLSTATE 23505），HTTP 层通常映射成 409。
 func isUniqueViolation(err error) bool {
 	var pgErr *pgconn.PgError
 	return errors.As(err, &pgErr) && pgErr.Code == "23505"
 }
 
+// isForeignKeyViolation 识别 PostgreSQL 外键冲突（SQLSTATE 23503），通常表示仍被其他表引用。
 func isForeignKeyViolation(err error) bool {
 	var pgErr *pgconn.PgError
 	return errors.As(err, &pgErr) && pgErr.Code == "23503"
 }
 
+// pathID 从路径参数 id 解析 UUID。
 func pathID(r *http.Request) (pgtype.UUID, error) {
 	return parseUUID(r.PathValue("id"))
 }

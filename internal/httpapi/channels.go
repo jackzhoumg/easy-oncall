@@ -12,6 +12,7 @@ import (
 	"github.com/jackzhoumg/easy-oncall/internal/store/sqlc"
 )
 
+// channelRequest 是创建/更新通知渠道的请求。不同 Type 需要不同密钥字段。
 type channelRequest struct {
 	Name              string `json:"name"`
 	Type              string `json:"type"`
@@ -28,6 +29,7 @@ type channelRequest struct {
 	EncryptKey        string `json:"encrypt_key"`
 }
 
+// channelResponse 是渠道列表/详情。只回 SecretSuffix，不回完整密钥。
 type channelResponse struct {
 	ID           string `json:"id"`
 	Name         string `json:"name"`
@@ -36,6 +38,7 @@ type channelResponse struct {
 	Enabled      bool   `json:"enabled"`
 }
 
+// channelDetail 把渠道行转成 API 响应，去掉密文。
 func channelDetail(row sqlc.NotificationChannel) channelResponse {
 	return channelResponse{
 		ID:           formatUUID(row.ID),
@@ -46,6 +49,7 @@ func channelDetail(row sqlc.NotificationChannel) channelResponse {
 	}
 }
 
+// validChannelType 只接受四种插件类型：企业微信/飞书的机器人和应用。
 func validChannelType(t string) bool {
 	switch t {
 	case "wecom_bot", "wecom_app", "feishu_bot", "feishu_app":
@@ -55,6 +59,7 @@ func validChannelType(t string) bool {
 	}
 }
 
+// channelSecretMap 按渠道类型收集密钥字段。返回的 primary 用来计算 secret_suffix。
 func channelSecretMap(req channelRequest) (map[string]string, string, error) {
 	secret := map[string]string{}
 	primary := ""
@@ -107,6 +112,7 @@ func channelSecretMap(req channelRequest) (map[string]string, string, error) {
 	return secret, primary, nil
 }
 
+// handleListChannels 分页列出通知渠道。
 func (s *Server) handleListChannels(w http.ResponseWriter, r *http.Request) {
 	page := parsePage(r)
 	total, err := s.queries.CountNotificationChannels(r.Context())
@@ -126,6 +132,7 @@ func (s *Server) handleListChannels(w http.ResponseWriter, r *http.Request) {
 	writeList(w, out, page, total)
 }
 
+// handleCreateChannel 把渠道密钥 JSON 用 AES-GCM 加密后入库。接口只回 secret_suffix，不回完整密钥。
 func (s *Server) handleCreateChannel(w http.ResponseWriter, r *http.Request) {
 	var req channelRequest
 	if err := decodeJSON(r, &req); err != nil {
@@ -138,6 +145,7 @@ func (s *Server) handleCreateChannel(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_channel")
 		return
 	}
+	// 按类型收集密钥，再用 AES-GCM 加密后入库。
 	secret, primary, err := channelSecretMap(req)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_channel")
@@ -174,6 +182,7 @@ func (s *Server) handleCreateChannel(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, channelDetail(row))
 }
 
+// handleGetChannel 返回单个渠道，不含完整密钥。
 func (s *Server) handleGetChannel(w http.ResponseWriter, r *http.Request) {
 	id, err := pathID(r)
 	if err != nil {
@@ -192,6 +201,7 @@ func (s *Server) handleGetChannel(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, channelDetail(row))
 }
 
+// handleUpdateChannel 更新渠道名称、启用状态；若请求带了密钥字段，则解密旧密钥、合并后再 AES-GCM 加密。
 func (s *Server) handleUpdateChannel(w http.ResponseWriter, r *http.Request) {
 	id, err := pathID(r)
 	if err != nil {
@@ -225,6 +235,7 @@ func (s *Server) handleUpdateChannel(w http.ResponseWriter, r *http.Request) {
 	if req.Type == "" {
 		req.Type = existing.Type
 	}
+	// 只有请求碰到了密钥字段才重新加密；只改名字时沿用旧密文。
 	if channelSecretTouched(req) {
 		plain, err := crypto.Decrypt([]byte(s.cfg.MasterKey), existing.SecretCiphertext)
 		if err != nil {
@@ -267,6 +278,7 @@ func (s *Server) handleUpdateChannel(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, channelDetail(row))
 }
 
+// handleDeleteChannel 删除渠道。仍被升级策略引用，或已有投递记录时返回 409。
 func (s *Server) handleDeleteChannel(w http.ResponseWriter, r *http.Request) {
 	id, err := pathID(r)
 	if err != nil {
@@ -310,6 +322,7 @@ func (s *Server) handleDeleteChannel(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// handleTestChannel 向当前登录用户发一条测试通知，用来验证渠道配置是否可用。
 func (s *Server) handleTestChannel(w http.ResponseWriter, r *http.Request) {
 	id, err := pathID(r)
 	if err != nil {
@@ -336,10 +349,12 @@ func (s *Server) handleTestChannel(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
+// channelSecretTouched 判断更新请求是否改动了任一密钥字段。
 func channelSecretTouched(req channelRequest) bool {
 	return req.WebhookURL != "" || req.Secret != "" || req.AppSecret != "" || req.CorpID != "" || req.AgentID != "" || req.AppID != "" || req.VerificationToken != "" || req.EncryptKey != "" || req.Token != "" || req.EncodingAESKey != ""
 }
 
+// mergeChannelRequest 更新渠道时，请求里留空的密钥字段沿用旧值，避免前端为了改名字而必须重填全部 secret。
 func mergeChannelRequest(channelType string, existing map[string]string, req channelRequest) channelRequest {
 	req.Type = channelType
 	if strings.TrimSpace(req.WebhookURL) == "" {
@@ -375,6 +390,7 @@ func mergeChannelRequest(channelType string, existing map[string]string, req cha
 	return req
 }
 
+// firstNonEmpty 返回第一个非空字符串，用于兼容 secret / app_secret 等别名字段。
 func firstNonEmpty(values ...string) string {
 	for _, v := range values {
 		if strings.TrimSpace(v) != "" {
@@ -384,6 +400,7 @@ func firstNonEmpty(values ...string) string {
 	return ""
 }
 
+// parseOptionalChannelID 空字符串表示清空渠道绑定；否则解析 UUID。
 func parseOptionalChannelID(raw string) (pgtype.UUID, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {

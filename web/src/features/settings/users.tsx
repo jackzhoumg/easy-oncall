@@ -7,6 +7,7 @@ import { useSettingsMutations, useUserDetailsQuery, type UserDetail } from "@/fe
 
 const selectClass = "h-8 w-full rounded-lg border border-input bg-background px-2 text-sm";
 
+/** 新建用户的空表单。角色默认 member，避免误建成管理员。 */
 function defaultUserForm() {
   return {
     username: "",
@@ -19,19 +20,26 @@ function defaultUserForm() {
   };
 }
 
+/**
+ * 用户与 IM 绑定。没有企微 userid / 飞书 open_id / 手机号时，应用私聊和群 @ 都发不出去。
+ * 当前产品不支持解绑：已有绑定被清空时，前端直接拦住，不发请求。
+ */
 export function UsersPanel() {
+  // React Query：用户详情列表。创建/更新成功后 invalidate ["users"]，故障页名单也会刷新。
   const usersQuery = useUserDetailsQuery();
   const mutations = useSettingsMutations();
   const [editing, setEditing] = useState<UserDetail | null>(null);
   const [unbindBlocked, setUnbindBlocked] = useState(false);
   const [form, setForm] = useState(defaultUserForm);
 
+  /** 清空用户表单，并关掉解绑拦截提示。 */
   function resetForm() {
     setEditing(null);
     setUnbindBlocked(false);
     setForm(defaultUserForm());
   }
 
+  /** 进入编辑。密码留空，提交时表示不改密码。 */
   function fill(user: UserDetail) {
     setEditing(user);
     setUnbindBlocked(false);
@@ -46,6 +54,7 @@ export function UsersPanel() {
     });
   }
 
+  /** 已有 IM 绑定被清空时返回 true。当前产品不支持解绑，提交前拦住。 */
   function clearedExistingBinding(user: UserDetail) {
     return (
       (Boolean(user.wecom_userid) && form.wecom_userid.trim() === "") ||
@@ -54,6 +63,7 @@ export function UsersPanel() {
     );
   }
 
+  /** 创建用户或保存绑定。编辑时先检查是否试图解绑。 */
   async function submit(event: FormEvent) {
     event.preventDefault();
     if (editing) {
@@ -67,6 +77,7 @@ export function UsersPanel() {
         body: {
           display_name: form.display_name,
           role: form.role,
+          // 编辑时密码留空表示不改密码。
           password: form.password || undefined,
           wecom_userid: form.wecom_userid,
           feishu_open_id: form.feishu_open_id,
@@ -97,6 +108,7 @@ export function UsersPanel() {
       </div>
       {usersQuery.isLoading ? <p className="text-sm text-muted-foreground">正在加载用户</p> : null}
       {usersQuery.isError ? <StatusNotice title="用户加载失败" nextStep="检查网络后重试，或确认用户接口可用。" /> : null}
+      {/* 用户列表：一眼能看出企微 / 飞书 / 手机是否已绑定，没绑就收不到对应通知。 */}
       {items.length > 0 ? (
         <ul className="divide-y divide-border border border-border bg-card">
           {items.map((item) => (
@@ -120,6 +132,7 @@ export function UsersPanel() {
       ) : !usersQuery.isLoading && !usersQuery.isError ? (
         <StatusNotice title="还没有用户" nextStep="先创建管理员和值班成员，再绑定 IM 身份。" />
       ) : null}
+      {/* 用户表单：新建要填用户名和密码；编辑时用户名不可改。 */}
       <form className="grid gap-3 border border-border bg-card p-4 md:grid-cols-2" onSubmit={(event) => void submit(event)}>
         {!editing ? (
           <div className="space-y-1">

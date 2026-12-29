@@ -11,6 +11,7 @@ import (
 	"github.com/jackzhoumg/easy-oncall/internal/store/sqlc"
 )
 
+// scheduleRequest 是创建/更新排班的请求。Rotation 只能是 daily / weekly / hours。
 type scheduleRequest struct {
 	Name          string   `json:"name"`
 	Rotation      string   `json:"rotation"`
@@ -19,6 +20,7 @@ type scheduleRequest struct {
 	StartsAt      string   `json:"starts_at"`
 }
 
+// scheduleResponse 是排班的 JSON 形态。Participants 按轮换顺序排列。
 type scheduleResponse struct {
 	ID            string   `json:"id"`
 	Name          string   `json:"name"`
@@ -28,12 +30,14 @@ type scheduleResponse struct {
 	StartsAt      string   `json:"starts_at"`
 }
 
+// overrideRequest 是临时换班请求，窗口为 [starts_at, ends_at)。
 type overrideRequest struct {
 	UserID   string `json:"user_id"`
 	StartsAt string `json:"starts_at"`
 	EndsAt   string `json:"ends_at"`
 }
 
+// overrideResponse 是一条换班记录。
 type overrideResponse struct {
 	ID         string `json:"id"`
 	ScheduleID string `json:"schedule_id"`
@@ -42,10 +46,12 @@ type overrideResponse struct {
 	EndsAt     string `json:"ends_at"`
 }
 
+// onCallResponse 返回某一时刻的主值班人。
 type onCallResponse struct {
 	UserID string `json:"user_id"`
 }
 
+// formatTime 把数据库时间格式化成 RFC3339 UTC 字符串；无效时间返回空串。
 func formatTime(ts pgtype.Timestamptz) string {
 	if !ts.Valid {
 		return ""
@@ -53,6 +59,7 @@ func formatTime(ts pgtype.Timestamptz) string {
 	return ts.Time.UTC().Format(time.RFC3339)
 }
 
+// parseTime 解析 RFC3339 时间字符串。
 func parseTime(raw string) (pgtype.Timestamptz, error) {
 	t, err := time.Parse(time.RFC3339, raw)
 	if err != nil {
@@ -61,6 +68,7 @@ func parseTime(raw string) (pgtype.Timestamptz, error) {
 	return pgtype.Timestamptz{Time: t, Valid: true}, nil
 }
 
+// uuidStrings 把 UUID 切片转成字符串切片，供 JSON 输出。
 func uuidStrings(ids []pgtype.UUID) []string {
 	out := make([]string, 0, len(ids))
 	for _, id := range ids {
@@ -69,6 +77,7 @@ func uuidStrings(ids []pgtype.UUID) []string {
 	return out
 }
 
+// scheduleDetail 把排班行转成 API 响应。
 func scheduleDetail(row sqlc.Schedule) scheduleResponse {
 	resp := scheduleResponse{
 		ID:           formatUUID(row.ID),
@@ -84,6 +93,7 @@ func scheduleDetail(row sqlc.Schedule) scheduleResponse {
 	return resp
 }
 
+// overrideDetail 把换班行转成 API 响应。
 func overrideDetail(row sqlc.ScheduleOverride) overrideResponse {
 	return overrideResponse{
 		ID:         formatUUID(row.ID),
@@ -94,10 +104,12 @@ func overrideDetail(row sqlc.ScheduleOverride) overrideResponse {
 	}
 }
 
+// validRotation 校验轮换方式。hours 还要求 interval_hours > 0。
 func validRotation(rotation string) bool {
 	return rotation == "daily" || rotation == "weekly" || rotation == "hours"
 }
 
+// parseParticipants 解析参与人 ID，并确认每个用户都存在。空列表视为非法。
 func (s *Server) parseParticipants(r *http.Request, raw []string) ([]pgtype.UUID, error) {
 	if len(raw) == 0 {
 		return nil, errors.New("participants required")
@@ -116,6 +128,7 @@ func (s *Server) parseParticipants(r *http.Request, raw []string) ([]pgtype.UUID
 	return out, nil
 }
 
+// intervalHoursValue 处理 interval_hours：hours 轮换必须为正；daily/weekly 可省略。
 func intervalHoursValue(rotation string, raw *int32) (pgtype.Int4, error) {
 	if rotation != "hours" {
 		if raw == nil {
@@ -129,6 +142,7 @@ func intervalHoursValue(rotation string, raw *int32) (pgtype.Int4, error) {
 	return pgtype.Int4{Int32: *raw, Valid: true}, nil
 }
 
+// toRotateSchedule 把数据库排班转成 rotate 包计算值班人的结构。
 func toRotateSchedule(row sqlc.Schedule) schedule.Schedule {
 	hours := 0
 	if row.IntervalHours.Valid {
@@ -142,6 +156,7 @@ func toRotateSchedule(row sqlc.Schedule) schedule.Schedule {
 	}
 }
 
+// toRotateOverrides 把换班记录转成 rotate 包使用的 Override 列表。
 func toRotateOverrides(rows []sqlc.ScheduleOverride) []schedule.Override {
 	out := make([]schedule.Override, 0, len(rows))
 	for _, row := range rows {
@@ -154,14 +169,17 @@ func toRotateOverrides(rows []sqlc.ScheduleOverride) []schedule.Override {
 	return out
 }
 
+// overrideEnded 判断换班窗口是否已经结束。已结束的换班不允许再改或删，避免改写历史值班。
 func overrideEnded(row sqlc.ScheduleOverride, now time.Time) bool {
 	return row.EndsAt.Valid && !row.EndsAt.Time.After(now)
 }
 
+// pathOverrideID 从路径取出 override_id。
 func pathOverrideID(r *http.Request) (pgtype.UUID, error) {
 	return parseUUID(r.PathValue("override_id"))
 }
 
+// handleListSchedules 分页列出排班。
 func (s *Server) handleListSchedules(w http.ResponseWriter, r *http.Request) {
 	page := parsePage(r)
 	total, err := s.queries.CountSchedules(r.Context())
@@ -181,12 +199,14 @@ func (s *Server) handleListSchedules(w http.ResponseWriter, r *http.Request) {
 	writeList(w, out, page, total)
 }
 
+// handleCreateSchedule 创建排班。名称冲突返回 409。
 func (s *Server) handleCreateSchedule(w http.ResponseWriter, r *http.Request) {
 	var req scheduleRequest
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_json")
 		return
 	}
+	// 校验名称、轮换方式、开始时间和参与人。
 	if req.Name == "" || !validRotation(req.Rotation) || req.StartsAt == "" {
 		writeError(w, http.StatusBadRequest, "invalid_schedule")
 		return
@@ -224,6 +244,7 @@ func (s *Server) handleCreateSchedule(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, scheduleDetail(row))
 }
 
+// loadSchedule 按路径 ID 加载排班。失败时已经写好 HTTP 错误，调用方只需看 ok。
 func (s *Server) loadSchedule(w http.ResponseWriter, r *http.Request) (sqlc.Schedule, bool) {
 	id, err := pathID(r)
 	if err != nil {
@@ -242,6 +263,7 @@ func (s *Server) loadSchedule(w http.ResponseWriter, r *http.Request) (sqlc.Sche
 	return row, true
 }
 
+// handleGetSchedule 返回单个排班。
 func (s *Server) handleGetSchedule(w http.ResponseWriter, r *http.Request) {
 	row, ok := s.loadSchedule(w, r)
 	if !ok {
@@ -250,6 +272,7 @@ func (s *Server) handleGetSchedule(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, scheduleDetail(row))
 }
 
+// handleUpdateSchedule 部分更新排班。未传的字段沿用旧值。
 func (s *Server) handleUpdateSchedule(w http.ResponseWriter, r *http.Request) {
 	existing, ok := s.loadSchedule(w, r)
 	if !ok {
@@ -325,6 +348,7 @@ func (s *Server) handleUpdateSchedule(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, scheduleDetail(row))
 }
 
+// handleDeleteSchedule 删除排班。若仍被升级步骤引用则 409，避免升级时找不到值班人。
 func (s *Server) handleDeleteSchedule(w http.ResponseWriter, r *http.Request) {
 	row, ok := s.loadSchedule(w, r)
 	if !ok {
@@ -349,6 +373,7 @@ func (s *Server) handleDeleteSchedule(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// handleGetOnCall 查询某排班在指定时刻的值班人。可用 query at=RFC3339 回看历史或预览未来班次。
 func (s *Server) handleGetOnCall(w http.ResponseWriter, r *http.Request) {
 	row, ok := s.loadSchedule(w, r)
 	if !ok {
@@ -368,6 +393,7 @@ func (s *Server) handleGetOnCall(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal_error")
 		return
 	}
+	// 先看换班窗口，没有命中再按轮换周期取参与人。
 	userID, err := schedule.OnCall(toRotateSchedule(row), toRotateOverrides(overrides), at)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_schedule")
@@ -376,6 +402,7 @@ func (s *Server) handleGetOnCall(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, onCallResponse{UserID: userID})
 }
 
+// handleListOverrides 列出某排班下的全部换班记录。
 func (s *Server) handleListOverrides(w http.ResponseWriter, r *http.Request) {
 	row, ok := s.loadSchedule(w, r)
 	if !ok {
@@ -393,6 +420,7 @@ func (s *Server) handleListOverrides(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
+// parseOverrideRequest 校验换班用户存在，且 ends_at 晚于 starts_at。
 func (s *Server) parseOverrideRequest(r *http.Request, req overrideRequest) (pgtype.UUID, pgtype.Timestamptz, pgtype.Timestamptz, error) {
 	userID, err := parseUUID(req.UserID)
 	if err != nil {
@@ -415,6 +443,7 @@ func (s *Server) parseOverrideRequest(r *http.Request, req overrideRequest) (pgt
 	return userID, startsAt, endsAt, nil
 }
 
+// handleCreateOverride 为排班新增一条临时换班。
 func (s *Server) handleCreateOverride(w http.ResponseWriter, r *http.Request) {
 	sched, ok := s.loadSchedule(w, r)
 	if !ok {
@@ -443,6 +472,7 @@ func (s *Server) handleCreateOverride(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, overrideDetail(row))
 }
 
+// loadOverride 按排班 ID 和换班 ID 加载记录，防止跨排班访问别人的 override。
 func (s *Server) loadOverride(w http.ResponseWriter, r *http.Request, scheduleID pgtype.UUID) (sqlc.ScheduleOverride, bool) {
 	id, err := pathOverrideID(r)
 	if err != nil {
@@ -461,6 +491,7 @@ func (s *Server) loadOverride(w http.ResponseWriter, r *http.Request, scheduleID
 	return row, true
 }
 
+// handleGetOverride 返回单条换班记录。
 func (s *Server) handleGetOverride(w http.ResponseWriter, r *http.Request) {
 	sched, ok := s.loadSchedule(w, r)
 	if !ok {
@@ -473,6 +504,7 @@ func (s *Server) handleGetOverride(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, overrideDetail(row))
 }
 
+// handleUpdateOverride 更新尚未结束的换班。已结束的返回 409。
 func (s *Server) handleUpdateOverride(w http.ResponseWriter, r *http.Request) {
 	sched, ok := s.loadSchedule(w, r)
 	if !ok {
@@ -510,6 +542,7 @@ func (s *Server) handleUpdateOverride(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, overrideDetail(row))
 }
 
+// handleDeleteOverride 删除尚未结束的换班。已结束的返回 409。
 func (s *Server) handleDeleteOverride(w http.ResponseWriter, r *http.Request) {
 	sched, ok := s.loadSchedule(w, r)
 	if !ok {

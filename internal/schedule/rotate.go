@@ -7,8 +7,10 @@ import (
 	_ "time/tzdata"
 )
 
+// shanghai 是值班计算使用的时区。空白导入 time/tzdata，保证精简容器里也能加载 Asia/Shanghai。
 var shanghai = mustLoadShanghai()
 
+// mustLoadShanghai 加载 Asia/Shanghai。精简容器缺时区数据时，回退到固定 UTC+8。
 func mustLoadShanghai() *time.Location {
 	loc, err := time.LoadLocation("Asia/Shanghai")
 	if err != nil {
@@ -18,6 +20,7 @@ func mustLoadShanghai() *time.Location {
 }
 
 // Schedule is the rotation configuration used to pick the current on-call user.
+// Schedule 描述一轮值班：轮换方式、参与人顺序、起始时间。
 type Schedule struct {
 	Rotation      string
 	IntervalHours int
@@ -26,6 +29,7 @@ type Schedule struct {
 }
 
 // Override replaces the rotated on-call user for a time window.
+// Override 是临时换班：在 [StartsAt, EndsAt) 窗口内覆盖轮换结果。
 type Override struct {
 	UserID   string
 	StartsAt time.Time
@@ -42,6 +46,8 @@ var (
 
 // OnCall returns the single primary on-call user for schedule s at time at.
 // Overrides covering at take precedence. Rotation is computed in Asia/Shanghai.
+// OnCall 计算某一时刻的主值班人。
+// 先从后往前检查 override，命中则直接返回；否则按“已过去的周期数 % 人数”取参与人。
 func OnCall(s Schedule, overrides []Override, at time.Time) (string, error) {
 	if len(s.Participants) == 0 {
 		return "", errNoParticipants
@@ -73,6 +79,7 @@ func OnCall(s Schedule, overrides []Override, at time.Time) (string, error) {
 	return s.Participants[idx], nil
 }
 
+// rotationPeriod 把 daily / weekly / hours 转成一个班次的时长。
 func rotationPeriod(s Schedule) (time.Duration, error) {
 	switch s.Rotation {
 	case "daily":

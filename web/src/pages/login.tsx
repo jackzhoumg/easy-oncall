@@ -9,6 +9,9 @@ type LoginPageProps = {
   onLoggedIn: (user: SessionUser) => void;
 };
 
+/**
+ * 本地账号登录页。登录成功后服务端写入会话 Cookie，这里再把用户资料交给上层做 session restore 缓存。
+ */
 export function LoginPage({ onLoggedIn }: LoginPageProps) {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
@@ -16,6 +19,7 @@ export function LoginPage({ onLoggedIn }: LoginPageProps) {
   const [pending, setPending] = useState(false);
 
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
+    // 拦住浏览器默认提交，否则页面会整页刷新，React 状态会丢。
     event.preventDefault();
     setPending(true);
     setError("");

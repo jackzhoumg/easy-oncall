@@ -1,5 +1,6 @@
 import { formatShanghai } from "@/lib/time";
 
+/** 时间轴上的一段值班。override 表示临时覆盖，ended 表示覆盖已结束、只读。 */
 export type TimelineSlot = {
   user: string;
   start: string;
@@ -8,17 +9,20 @@ export type TimelineSlot = {
   ended?: boolean;
 };
 
+/** 周视图入参。days 为上海日期；onSelect 有值且段未结束时，整段可点去做覆盖。 */
 type WeekTimelineProps = {
   days: string[];
   slots: TimelineSlot[];
   onSelect?: (slot: TimelineSlot) => void;
 };
 
+/** 上海时区某一天的起止毫秒。日界按 +08:00，和排班页其它时间计算保持一致。 */
 function dayBounds(day: string) {
   const start = new Date(`${day}T00:00:00+08:00`).getTime();
   return { start, end: start + 24 * 60 * 60 * 1000 };
 }
 
+/** 一段值班只要和这一天有交集，就会出现在这一列。跨午夜的段会同时出现在两天。 */
 function slotOverlapsDay(slot: TimelineSlot, day: string) {
   const bounds = dayBounds(day);
   const start = new Date(slot.start).getTime();
@@ -26,7 +30,12 @@ function slotOverlapsDay(slot: TimelineSlot, day: string) {
   return start < bounds.end && end > bounds.start;
 }
 
+/**
+ * 周视图时间轴。days 长度为 1 时给月视图当单日格子用。
+ * 传入 onSelect 且段未结束时，整段可点，用来新建或编辑临时覆盖。
+ */
 export function WeekTimeline({ days, slots, onSelect }: WeekTimelineProps) {
+  // 月视图传入单日时走紧凑布局，不再强制最小宽度，才能塞进 7 列格子。
   const compact = days.length === 1;
   return (
     <div className={compact ? undefined : "overflow-x-auto"}>
@@ -37,6 +46,7 @@ export function WeekTimeline({ days, slots, onSelect }: WeekTimelineProps) {
         }}
       >
         {days.map((day) => {
+          // 跨午夜的值班段会同时出现在相邻两天，因为按上海日界做交集判断。
           const daySlots = slots.filter((slot) => slotOverlapsDay(slot, day));
           return (
             <section key={day} className="border border-border bg-card">
@@ -48,6 +58,7 @@ export function WeekTimeline({ days, slots, onSelect }: WeekTimelineProps) {
                   const content = (
                     <>
                       <span className="block text-sm font-medium">{slot.user}</span>
+                      {/* 起止时间按 Asia/Shanghai 展示，和排班页其它时间一致。 */}
                       <span className="mt-1 block font-data text-[11px] text-muted-foreground">
                         {formatShanghai(slot.start)}
                       </span>
@@ -55,6 +66,7 @@ export function WeekTimeline({ days, slots, onSelect }: WeekTimelineProps) {
                       {slot.override ? <span className="mt-1 block text-xs text-signal">临时覆盖</span> : null}
                     </>
                   );
+                  // 没有 onSelect（非管理员）或覆盖已结束：渲染只读块，不能点进去改。
                   if (!onSelect || slot.ended) {
                     return (
                       <div key={`${slot.start}-${slot.end}-${slot.user}`} className="border-b border-border px-2 py-2 last:border-b-0">

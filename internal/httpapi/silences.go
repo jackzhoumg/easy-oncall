@@ -12,6 +12,7 @@ import (
 	"github.com/jackzhoumg/easy-oncall/internal/store/sqlc"
 )
 
+// silenceRequest 是创建/更新静默窗口的请求。Matchers 为空表示匹配该范围内全部告警。
 type silenceRequest struct {
 	ServiceID *string           `json:"service_id"`
 	Matchers  map[string]string `json:"matchers"`
@@ -20,6 +21,7 @@ type silenceRequest struct {
 	Comment   string            `json:"comment"`
 }
 
+// silenceResponse 是静默窗口的 JSON 形态。
 type silenceResponse struct {
 	ID        string            `json:"id"`
 	ServiceID string            `json:"service_id,omitempty"`
@@ -30,6 +32,7 @@ type silenceResponse struct {
 	Comment   string            `json:"comment"`
 }
 
+// silenceDetail 把静默行转成 API 响应，并把 matchers JSON 解成 map。
 func silenceDetail(row sqlc.Silence) silenceResponse {
 	matchers := map[string]string{}
 	if len(row.Matchers) > 0 {
@@ -52,6 +55,7 @@ func silenceDetail(row sqlc.Silence) silenceResponse {
 	return resp
 }
 
+// handleListSilences 分页列出静默窗口。
 func (s *Server) handleListSilences(w http.ResponseWriter, r *http.Request) {
 	page := parsePage(r)
 	total, err := s.queries.CountSilences(r.Context())
@@ -71,6 +75,8 @@ func (s *Server) handleListSilences(w http.ResponseWriter, r *http.Request) {
 	writeList(w, out, page, total)
 }
 
+// handleCreateSilence 创建静默窗口，并立刻把匹配的打开故障打成 Suppressed。
+// 同时入队 lift_silence 任务，到期后由 worker 解除抑制。
 func (s *Server) handleCreateSilence(w http.ResponseWriter, r *http.Request) {
 	user, _ := currentUser(r)
 	req, serviceID, matchers, startsAt, endsAt, ok := s.decodeSilence(w, r, true)
@@ -93,11 +99,13 @@ func (s *Server) handleCreateSilence(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal_error")
 		return
 	}
+	// 入队 lift_silence，到期后 worker 解除抑制。
 	if err := s.enqueueLiftSilence(r, row); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error")
 		return
 	}
 	before := s.suppressedIncidentIDs(r)
+	// 立刻把匹配的打开故障打成 Suppressed，不必等下一条告警进来。
 	if err := alert.ApplyActiveSilences(r.Context(), s.db); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error")
 		return
@@ -106,6 +114,7 @@ func (s *Server) handleCreateSilence(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, silenceDetail(row))
 }
 
+// syncNewlySuppressedIncidents 对新被静默的故障取消未执行通知，并刷新 IM 卡片。
 func (s *Server) syncNewlySuppressedIncidents(r *http.Request, before map[string]struct{}) {
 	rows, err := s.queries.ListSuppressedIncidents(r.Context())
 	if err != nil {
@@ -125,6 +134,7 @@ func (s *Server) syncNewlySuppressedIncidents(r *http.Request, before map[string
 	}
 }
 
+// handleGetSilence 返回单个静默窗口。
 func (s *Server) handleGetSilence(w http.ResponseWriter, r *http.Request) {
 	id, err := pathID(r)
 	if err != nil {
@@ -143,6 +153,7 @@ func (s *Server) handleGetSilence(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, silenceDetail(row))
 }
 
+// handleUpdateSilence 更新静默窗口。结束后重新评估抑制，并给解除静默的故障补启动升级。
 func (s *Server) handleUpdateSilence(w http.ResponseWriter, r *http.Request) {
 	id, err := pathID(r)
 	if err != nil {
@@ -198,11 +209,13 @@ func (s *Server) handleUpdateSilence(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal_error")
 		return
 	}
+	// 结束时间可能被改，重新按 unique key 覆盖 lift_silence 任务。
 	if err := s.enqueueLiftSilence(r, row); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error")
 		return
 	}
 	before := s.suppressedIncidentIDs(r)
+	// 窗口缩短或匹配条件变化后，立刻解除不再命中的抑制。
 	if err := alert.LiftExpiredSuppressions(r.Context(), s.db); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error")
 		return
@@ -215,6 +228,7 @@ func (s *Server) handleUpdateSilence(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, silenceDetail(row))
 }
 
+// enqueueLiftSilence 用 unique key lift_silence:<id> 入队到期任务。同一静默只会有一条待执行任务。
 func (s *Server) enqueueLiftSilence(r *http.Request, silence sqlc.Silence) error {
 	payload, err := json.Marshal(map[string]string{"silence_id": formatUUID(silence.ID)})
 	if err != nil {
@@ -229,6 +243,7 @@ func (s *Server) enqueueLiftSilence(r *http.Request, silence sqlc.Silence) error
 	return err
 }
 
+// handleDeleteSilence 删除静默窗口，并立刻解除不再被其他静默覆盖的故障。
 func (s *Server) handleDeleteSilence(w http.ResponseWriter, r *http.Request) {
 	id, err := pathID(r)
 	if err != nil {
@@ -260,6 +275,7 @@ func (s *Server) handleDeleteSilence(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// suppressedIncidentIDs 拍一张当前被静默故障的快照，用于对比操作前后哪些故障状态变了。
 func (s *Server) suppressedIncidentIDs(r *http.Request) map[string]struct{} {
 	out := map[string]struct{}{}
 	rows, err := s.queries.ListSuppressedIncidents(r.Context())
@@ -272,6 +288,7 @@ func (s *Server) suppressedIncidentIDs(r *http.Request) map[string]struct{} {
 	return out
 }
 
+// syncLiftedIncidents 对解除静默的故障同步 IM 卡片。
 func (s *Server) syncLiftedIncidents(r *http.Request, before map[string]struct{}) {
 	if s.sender == nil {
 		return
@@ -291,6 +308,7 @@ func (s *Server) syncLiftedIncidents(r *http.Request, before map[string]struct{}
 	}
 }
 
+// decodeSilence 解析静默请求。创建时要求 starts_at < ends_at；更新时允许部分字段留空。
 func (s *Server) decodeSilence(w http.ResponseWriter, r *http.Request, creating bool) (silenceRequest, pgtype.UUID, []byte, pgtype.Timestamptz, pgtype.Timestamptz, bool) {
 	var req silenceRequest
 	if err := decodeJSON(r, &req); err != nil {

@@ -9,6 +9,7 @@ import (
 	"github.com/jackzhoumg/easy-oncall/internal/store/sqlc"
 )
 
+// escalationStepRequest 是升级策略中的一级：等多久、通知谁。TargetType 为 user / team / schedule。
 type escalationStepRequest struct {
 	StepOrder   int32  `json:"step_order"`
 	WaitSeconds int32  `json:"wait_seconds"`
@@ -16,6 +17,7 @@ type escalationStepRequest struct {
 	TargetID    string `json:"target_id"`
 }
 
+// escalationStepResponse 是升级步骤的 JSON 形态。
 type escalationStepResponse struct {
 	ID          string `json:"id"`
 	StepOrder   int32  `json:"step_order"`
@@ -24,6 +26,8 @@ type escalationStepResponse struct {
 	TargetID    string `json:"target_id"`
 }
 
+// escalationPolicyRequest 是创建/更新升级策略的请求。
+// AckTimeoutSeconds 是认领后多久提醒；AckEscalateSeconds 是提醒后多久升到最后一级。
 type escalationPolicyRequest struct {
 	Name               string                  `json:"name"`
 	AckTimeoutSeconds  int32                   `json:"ack_timeout_seconds"`
@@ -34,6 +38,7 @@ type escalationPolicyRequest struct {
 	Steps              []escalationStepRequest `json:"steps"`
 }
 
+// escalationPolicyResponse 是升级策略及其步骤、通知渠道。
 type escalationPolicyResponse struct {
 	ID                 string                   `json:"id"`
 	Name               string                   `json:"name"`
@@ -45,10 +50,12 @@ type escalationPolicyResponse struct {
 	Steps              []escalationStepResponse `json:"steps"`
 }
 
+// validTargetType 升级目标只能是用户、团队或排班。
 func validTargetType(t string) bool {
 	return t == "user" || t == "team" || t == "schedule"
 }
 
+// policyWithSteps 组装策略响应，附带全部升级步骤。
 func (s *Server) policyWithSteps(r *http.Request, policy sqlc.EscalationPolicy) (escalationPolicyResponse, error) {
 	steps, err := s.queries.ListEscalationSteps(r.Context(), policy.ID)
 	if err != nil {
@@ -81,6 +88,7 @@ func (s *Server) policyWithSteps(r *http.Request, policy sqlc.EscalationPolicy) 
 	return resp, nil
 }
 
+// validateSteps 校验升级步骤：至少一级、step_order 不重复、目标类型只能是 user/team/schedule，且目标必须存在。
 func (s *Server) validateSteps(r *http.Request, q *sqlc.Queries, steps []escalationStepRequest) error {
 	if len(steps) == 0 {
 		return errInvalidSteps
@@ -118,6 +126,7 @@ func (s *Server) validateSteps(r *http.Request, q *sqlc.Queries, steps []escalat
 
 var errInvalidSteps = errors.New("invalid steps")
 
+// insertSteps 写入升级步骤。wait_seconds 未填时默认 300 秒。
 func (s *Server) insertSteps(r *http.Request, q *sqlc.Queries, policyID pgtype.UUID, steps []escalationStepRequest) error {
 	for _, step := range steps {
 		wait := step.WaitSeconds
@@ -141,6 +150,7 @@ func (s *Server) insertSteps(r *http.Request, q *sqlc.Queries, policyID pgtype.U
 	return nil
 }
 
+// policyDefaults 给未填写的超时和循环开关补默认值：认领超时 30 分钟，再升级 15 分钟，默认允许最后一级循环。
 func policyDefaults(req escalationPolicyRequest) (ackTimeout, ackEscalate int32, loop bool) {
 	ackTimeout = req.AckTimeoutSeconds
 	if ackTimeout <= 0 {
@@ -157,6 +167,7 @@ func policyDefaults(req escalationPolicyRequest) (ackTimeout, ackEscalate int32,
 	return ackTimeout, ackEscalate, loop
 }
 
+// handleListEscalationPolicies 分页列出升级策略及步骤。
 func (s *Server) handleListEscalationPolicies(w http.ResponseWriter, r *http.Request) {
 	page := parsePage(r)
 	total, err := s.queries.CountEscalationPolicies(r.Context())
@@ -181,6 +192,7 @@ func (s *Server) handleListEscalationPolicies(w http.ResponseWriter, r *http.Req
 	writeList(w, out, page, total)
 }
 
+// handleCreateEscalationPolicy 创建升级策略。策略、步骤、渠道绑定放在同一事务里。
 func (s *Server) handleCreateEscalationPolicy(w http.ResponseWriter, r *http.Request) {
 	var req escalationPolicyRequest
 	if err := decodeJSON(r, &req); err != nil {
@@ -191,6 +203,7 @@ func (s *Server) handleCreateEscalationPolicy(w http.ResponseWriter, r *http.Req
 		writeError(w, http.StatusBadRequest, "invalid_policy")
 		return
 	}
+	// 先校验步骤合法，再开事务写入策略和步骤。
 	if err := s.validateSteps(r, s.queries, req.Steps); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_steps")
 		return
@@ -239,6 +252,7 @@ func (s *Server) handleCreateEscalationPolicy(w http.ResponseWriter, r *http.Req
 	writeJSON(w, http.StatusCreated, resp)
 }
 
+// handleGetEscalationPolicy 返回单个升级策略及步骤。
 func (s *Server) handleGetEscalationPolicy(w http.ResponseWriter, r *http.Request) {
 	id, err := pathID(r)
 	if err != nil {
@@ -262,6 +276,7 @@ func (s *Server) handleGetEscalationPolicy(w http.ResponseWriter, r *http.Reques
 	writeJSON(w, http.StatusOK, resp)
 }
 
+// handleUpdateEscalationPolicy 更新策略。内置 admin-only 策略不允许改名，步骤也由系统维护。
 func (s *Server) handleUpdateEscalationPolicy(w http.ResponseWriter, r *http.Request) {
 	id, err := pathID(r)
 	if err != nil {
@@ -286,6 +301,7 @@ func (s *Server) handleUpdateEscalationPolicy(w http.ResponseWriter, r *http.Req
 	if name == "" {
 		name = existing.Name
 	}
+	// 内置策略是兜底通知路径，禁止改名，避免运维找不到它。
 	if existing.Builtin && name != adminOnlyPolicyName {
 		writeError(w, http.StatusConflict, "conflict")
 		return
@@ -335,6 +351,7 @@ func (s *Server) handleUpdateEscalationPolicy(w http.ResponseWriter, r *http.Req
 		return
 	}
 	if existing.Builtin {
+		// 内置策略的步骤固定为“通知当前 admin”，更新时由系统重写，不接受客户端 steps。
 		admin, err := s.currentNotifyAdmin(r.Context())
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "internal_error")
@@ -345,6 +362,7 @@ func (s *Server) handleUpdateEscalationPolicy(w http.ResponseWriter, r *http.Req
 			return
 		}
 	} else if req.Steps != nil {
+		// 普通策略更新步骤时先删后插，保证 step_order 与请求一致。
 		if err := q.DeleteEscalationSteps(r.Context(), id); err != nil {
 			writeError(w, http.StatusInternalServerError, "internal_error")
 			return
@@ -371,6 +389,7 @@ func (s *Server) handleUpdateEscalationPolicy(w http.ResponseWriter, r *http.Req
 	writeJSON(w, http.StatusOK, resp)
 }
 
+// applyPolicyChannels 绑定应用渠道和群渠道。应用渠道必须是 wecom_app / feishu_app，群渠道必须是对应机器人。
 func (s *Server) applyPolicyChannels(r *http.Request, q *sqlc.Queries, policy sqlc.EscalationPolicy, req escalationPolicyRequest) (sqlc.EscalationPolicy, error) {
 	if req.AppChannelID == nil && req.GroupChannelID == nil {
 		return policy, nil
@@ -416,6 +435,7 @@ func (s *Server) applyPolicyChannels(r *http.Request, q *sqlc.Queries, policy sq
 	})
 }
 
+// handleDeleteEscalationPolicy 禁止删除内置策略；仍被服务引用时返回 409，避免服务失去升级路径。
 func (s *Server) handleDeleteEscalationPolicy(w http.ResponseWriter, r *http.Request) {
 	id, err := pathID(r)
 	if err != nil {

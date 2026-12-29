@@ -11,6 +11,7 @@ import {
 } from "@/components/ui/command";
 import { fetchOpenIncidents, incidentKeys } from "@/features/incidents/queries";
 
+/** 命令面板可跳转的页面。和侧栏入口保持同一组路径。 */
 const pages = [
   { to: "/", label: "值班台" },
   { to: "/incidents", label: "故障" },
@@ -19,20 +20,28 @@ const pages = [
   { to: "/settings", label: "设置" },
 ];
 
+/**
+ * 命令面板（command palette）：⌘K / Ctrl+K 打开，可搜页面或未关闭故障。
+ * 故障列表只在面板打开时请求（enabled: open），避免壳层一挂载就打接口。
+ * queryKey 复用 incidentKeys，这样认领后 invalidate 也能刷新面板里的结果。
+ */
 export function CommandPalette() {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const navigate = useNavigate();
+  // React Query：面板打开才拉未关闭故障。queryKey 复用 incidentKeys，认领后 invalidate 也能刷新这里。
   const incidentsQuery = useQuery({
     queryKey: [...incidentKeys.all, "open"],
     enabled: open,
     queryFn: fetchOpenIncidents,
   });
 
+  // 全局监听 ⌘K / Ctrl+K。面板挂在 AppShell，所以每个业务页都能打开。
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key.toLowerCase() !== "k") return;
       if (!(event.metaKey || event.ctrlKey)) return;
+      // 拦住浏览器默认的“搜索/地址栏”快捷键，改成开关命令面板。
       event.preventDefault();
       setOpen((current) => !current);
     };
@@ -42,13 +51,16 @@ export function CommandPalette() {
 
   const needle = query.trim().toLowerCase();
   const searchingIncidents = open && incidentsQuery.isLoading;
+  // 页面名本地过滤，不打接口。
   const pageMatches = useMemo(() => {
     if (!needle) return pages;
     return pages.filter((page) => page.label.toLowerCase().includes(needle));
   }, [needle]);
 
+  // 故障在前端过滤：标题、告警名、id、级别、状态都能搜到。
   const matches = useMemo(() => {
     const items = incidentsQuery.data ?? [];
+    // 没输入时只展示前 8 条，避免面板被长列表撑满。
     if (!needle) return items.slice(0, 8);
     return items
       .filter((item) => {
@@ -64,6 +76,7 @@ export function CommandPalette() {
       onOpenChange={setOpen}
       title="命令面板"
       description="搜索故障或跳转页面"
+      // 自己做过滤，因为故障搜索要同时匹配标题、ID、级别，不能只靠 cmdk 默认的 value 匹配。
       shouldFilter={false}
     >
       <CommandInput placeholder="搜索故障或跳转页面" value={query} onValueChange={setQuery} />
@@ -73,6 +86,7 @@ export function CommandPalette() {
             ? "正在搜索故障"
             : "没有匹配结果。换个关键词，或从左侧入口进入对应页面。"}
         </CommandEmpty>
+        {/* 页面组：选中后 navigate 并关掉面板。 */}
         <CommandGroup heading="页面">
           {pageMatches.map((page) => (
             <CommandItem
@@ -87,6 +101,7 @@ export function CommandPalette() {
             </CommandItem>
           ))}
         </CommandGroup>
+        {/* 故障组：选中后跳到 /incidents?incident=，故障页会据此打开抽屉。 */}
         <CommandGroup heading="故障">
           {searchingIncidents ? (
             <CommandItem value="正在搜索故障" disabled>
@@ -103,6 +118,7 @@ export function CommandPalette() {
               key={incident.id}
               value={`${incident.title} ${incident.id} ${incident.alert_name ?? ""} ${incident.severity} ${incident.status}`}
               onSelect={() => {
+                // 用查询参数打开故障页抽屉，刷新后仍能回到同一条故障。
                 navigate(`/incidents?incident=${encodeURIComponent(incident.id)}`);
                 setOpen(false);
                 setQuery("");

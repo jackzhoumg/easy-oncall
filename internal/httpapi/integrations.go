@@ -11,6 +11,7 @@ import (
 	"github.com/jackzhoumg/easy-oncall/internal/store/sqlc"
 )
 
+// integrationRequest 是创建/更新告警接入集成的请求。Type 只能是 webhook 或 alertmanager。
 type integrationRequest struct {
 	Name             string  `json:"name"`
 	Type             string  `json:"type"`
@@ -18,6 +19,7 @@ type integrationRequest struct {
 	Enabled          *bool   `json:"enabled"`
 }
 
+// integrationResponse 是集成的 JSON 形态。Key 只在创建时返回一次，之后只显示 KeySuffix。
 type integrationResponse struct {
 	ID               string `json:"id"`
 	Name             string `json:"name"`
@@ -28,6 +30,7 @@ type integrationResponse struct {
 	Enabled          bool   `json:"enabled"`
 }
 
+// integrationDetail 组装集成响应。plainKey 为空时 JSON 里不出现 key 字段。
 func integrationDetail(row sqlc.Integration, plainKey string) integrationResponse {
 	resp := integrationResponse{
 		ID:        formatUUID(row.ID),
@@ -43,6 +46,7 @@ func integrationDetail(row sqlc.Integration, plainKey string) integrationRespons
 	return resp
 }
 
+// handleListIntegrations 分页列出集成，不返回明文密钥。
 func (s *Server) handleListIntegrations(w http.ResponseWriter, r *http.Request) {
 	page := parsePage(r)
 	total, err := s.queries.CountIntegrations(r.Context())
@@ -62,6 +66,7 @@ func (s *Server) handleListIntegrations(w http.ResponseWriter, r *http.Request) 
 	writeList(w, out, page, total)
 }
 
+// handleCreateIntegration 生成接入密钥。明文 key 只在创建响应里出现一次，之后列表只显示后缀。
 func (s *Server) handleCreateIntegration(w http.ResponseWriter, r *http.Request) {
 	var req integrationRequest
 	if err := decodeJSON(r, &req); err != nil {
@@ -79,6 +84,7 @@ func (s *Server) handleCreateIntegration(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusBadRequest, "invalid_service")
 		return
 	}
+	// 生成高熵随机密钥：明文只回给调用方一次，库里只存 SHA-256 哈希。
 	plain, hash, err := auth.NewToken()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error")
@@ -111,6 +117,7 @@ func (s *Server) handleCreateIntegration(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusCreated, integrationDetail(row, plain))
 }
 
+// handleGetIntegration 返回单个集成，不含明文密钥。
 func (s *Server) handleGetIntegration(w http.ResponseWriter, r *http.Request) {
 	id, err := pathID(r)
 	if err != nil {
@@ -129,6 +136,7 @@ func (s *Server) handleGetIntegration(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, integrationDetail(row, ""))
 }
 
+// handleUpdateIntegration 更新集成名称、默认服务和启用状态。不能改类型或轮换密钥。
 func (s *Server) handleUpdateIntegration(w http.ResponseWriter, r *http.Request) {
 	id, err := pathID(r)
 	if err != nil {
@@ -183,6 +191,7 @@ func (s *Server) handleUpdateIntegration(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, integrationDetail(row, ""))
 }
 
+// handleDeleteIntegration 删除集成。已有告警引用时返回 409，避免历史告警变成孤儿。
 func (s *Server) handleDeleteIntegration(w http.ResponseWriter, r *http.Request) {
 	id, err := pathID(r)
 	if err != nil {
@@ -217,6 +226,7 @@ func (s *Server) handleDeleteIntegration(w http.ResponseWriter, r *http.Request)
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// parseOptionalServiceID 解析可选的默认服务 ID，并确认服务存在。空值表示不绑定默认服务。
 func (s *Server) parseOptionalServiceID(r *http.Request, raw *string) (pgtype.UUID, error) {
 	if raw == nil || strings.TrimSpace(*raw) == "" {
 		return pgtype.UUID{}, nil
@@ -231,6 +241,7 @@ func (s *Server) parseOptionalServiceID(r *http.Request, raw *string) (pgtype.UU
 	return id, nil
 }
 
+// keySuffix 返回明文密钥末 4 位，供列表展示，避免回传完整接入密钥。
 func keySuffix(plain string) string {
 	if len(plain) <= 4 {
 		return plain

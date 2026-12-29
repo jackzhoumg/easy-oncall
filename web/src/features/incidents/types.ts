@@ -1,5 +1,7 @@
+/** 故障状态机：未认领 → 已认领 / 已延时 → 已关闭；静默命中则为已抑制。 */
 export type IncidentStatus = "Triggered" | "Acknowledged" | "Snoozed" | "Resolved" | "Suppressed";
 
+/** 列表里的故障摘要。version 用于乐观并发：提交动作时带上，避免覆盖别人刚改过的状态。 */
 export type Incident = {
   id: string;
   service_id?: string;
@@ -21,6 +23,7 @@ export type Incident = {
   no_notify_target?: boolean;
 };
 
+/** 故障时间线上的一条事件，例如认领、升级、通知。 */
 export type IncidentEvent = {
   id: string;
   actor_id?: string;
@@ -30,6 +33,7 @@ export type IncidentEvent = {
   created_at: string;
 };
 
+/** 聚合进这条故障的原始 Alert。fingerprint 相同的告警会被降噪合并。 */
 export type IncidentAlert = {
   id: string;
   fingerprint: string;
@@ -38,11 +42,13 @@ export type IncidentAlert = {
   status: string;
 };
 
+/** 详情 = 摘要 + 事件时间线 + 关联 Alert。 */
 export type IncidentDetail = Incident & {
   events: IncidentEvent[];
   alerts: IncidentAlert[];
 };
 
+/** 用户目录条目。页面用 display_name 展示，提交仍用 id。 */
 export type DirectoryUser = {
   id: string;
   username: string;
@@ -50,16 +56,19 @@ export type DirectoryUser = {
   display_name: string;
 };
 
+/** 服务摘要。故障筛选和统计过滤只需要 id 和名称。 */
 export type ServiceItem = {
   id: string;
   name: string;
 };
 
+/** 排班摘要。抽屉转交和值班台查当前值班人用。 */
 export type ScheduleItem = {
   id: string;
   name: string;
 };
 
+/** 后端英文状态到中文展示文案。 */
 export const statusLabel: Record<string, string> = {
   Triggered: "未认领",
   Acknowledged: "已认领",
@@ -68,6 +77,7 @@ export const statusLabel: Record<string, string> = {
   Suppressed: "已抑制",
 };
 
+/** 时间线动作到中文文案。未知 action 会原样显示，避免新事件类型把页面弄空白。 */
 export const eventLabel: Record<string, string> = {
   create: "创建",
   ack: "认领",
@@ -80,18 +90,25 @@ export const eventLabel: Record<string, string> = {
   notify: "通知",
 };
 
+/** 旧数据可能没有 version，提交时至少带 1，避免后端当成缺字段。 */
 export function incidentVersion(incident: Pick<Incident, "version">) {
   return incident.version && incident.version > 0 ? incident.version : 1;
 }
 
+/** 只有未认领故障可以 ack。 */
 export function canAck(status: string) {
   return status === "Triggered";
 }
 
+/** 只有已认领故障可以取消认领，回到未认领。 */
 export function canUnack(status: string) {
   return status === "Acknowledged";
 }
 
+/**
+ * 需要值班人额外注意的标签：无人认领、无人可通知、监控已恢复但故障还没关。
+ * 这些不是状态机状态，而是运营侧的提醒。
+ */
 export function incidentAttentionLabels(incident: Pick<Incident, "status" | "monitor_recovered" | "unclaimed" | "no_notify_target">) {
   const labels: string[] = [];
   if (incident.status === "Triggered" && incident.unclaimed) labels.push("无人认领");
@@ -100,14 +117,17 @@ export function incidentAttentionLabels(incident: Pick<Incident, "status" | "mon
   return labels;
 }
 
+/** 只有已认领故障可以延时。未认领应先 ack，已关闭不能再延。 */
 export function canSnooze(status: string) {
   return status === "Acknowledged";
 }
 
+/** 未认领、已认领、已延时都可以关闭。已抑制和已关闭不能再关。 */
 export function canResolve(status: string) {
   return status === "Triggered" || status === "Acknowledged" || status === "Snoozed";
 }
 
+/** 未关闭：值班台“进行中”列表用这个判断，已抑制也算还开着。 */
 export function isOpenIncident(status: string) {
   return status !== "Resolved";
 }

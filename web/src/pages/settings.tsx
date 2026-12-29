@@ -8,6 +8,7 @@ import { SilencesPanel } from "@/features/settings/silences";
 import { UsersPanel } from "@/features/settings/users";
 import type { SessionUser } from "@/lib/session";
 
+/** 设置页五个分区。用按钮切换，不写进路由，刷新后回到默认的“接入”。 */
 const sections = [
   { id: "integrations", label: "接入" },
   { id: "services", label: "服务与路由" },
@@ -16,11 +17,17 @@ const sections = [
   { id: "silences", label: "静默" },
 ] as const;
 
+/** 分区 id 从 sections 推导，避免手写字符串和按钮列表对不上。 */
 type SectionId = (typeof sections)[number]["id"];
 
+/**
+ * 设置页仅管理员可进。用本地 state 切换分区，而不是再拆一层路由，
+ * 因为这些配置都在同一页完成，刷新后回到默认的“接入”即可。
+ */
 export function SettingsPage({ user }: { user: SessionUser | null }) {
   const isAdmin = user?.role === "admin";
   const [section, setSection] = useState<SectionId>("integrations");
+  // 接入密钥只在创建成功后显示一次，所以状态放在页面层，切走分区再回来仍能看到。
   const [createdKey, setCreatedKey] = useState<string | null>(null);
 
   if (!isAdmin) {
@@ -38,6 +45,7 @@ export function SettingsPage({ user }: { user: SessionUser | null }) {
         <h1 className="text-2xl font-semibold">设置</h1>
         <p className="mt-1 text-sm text-muted-foreground">设置区与值班台分开。接入配置以桌面为主。</p>
       </div>
+      {/* 分区切换：一次只挂载当前面板，避免五个设置查询同时打满。 */}
       <div className="flex flex-wrap gap-2">
         {sections.map((item) => (
           <Button
@@ -50,6 +58,7 @@ export function SettingsPage({ user }: { user: SessionUser | null }) {
           </Button>
         ))}
       </div>
+      {/* 接入密钥状态放在页面层：切走再回来仍能看到刚创建的一次性 key。 */}
       {section === "integrations" ? (
         <IntegrationsPanel
           createdKey={createdKey}

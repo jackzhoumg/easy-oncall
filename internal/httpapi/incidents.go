@@ -16,6 +16,7 @@ import (
 	"github.com/jackzhoumg/easy-oncall/internal/store/sqlc"
 )
 
+// incidentResponse 是故障列表/详情的 JSON 形态。Version 给前端做乐观锁；Unclaimed / NoNotifyTarget 来自时间线事件。
 type incidentResponse struct {
 	ID               string `json:"id"`
 	ServiceID        string `json:"service_id"`
@@ -38,6 +39,7 @@ type incidentResponse struct {
 	NoNotifyTarget   bool   `json:"no_notify_target"`
 }
 
+// incidentEventResponse 是故障时间线上的一条事件，例如 ack、notified、comment。
 type incidentEventResponse struct {
 	ID        string          `json:"id"`
 	ActorID   string          `json:"actor_id,omitempty"`
@@ -47,6 +49,7 @@ type incidentEventResponse struct {
 	CreatedAt string          `json:"created_at"`
 }
 
+// incidentAlertResponse 是挂在故障下的一条原始告警摘要。
 type incidentAlertResponse struct {
 	ID          string `json:"id"`
 	Fingerprint string `json:"fingerprint"`
@@ -55,12 +58,14 @@ type incidentAlertResponse struct {
 	Status      string `json:"status"`
 }
 
+// incidentDetailResponse 在故障字段之外附带时间线和关联告警。
 type incidentDetailResponse struct {
 	incidentResponse
 	Events []incidentEventResponse `json:"events"`
 	Alerts []incidentAlertResponse `json:"alerts"`
 }
 
+// createIncidentRequest 是人工建单请求。IdempotencyKey 用于 HTTP 幂等，重复提交返回已有故障。
 type createIncidentRequest struct {
 	ServiceID      string `json:"service_id"`
 	Title          string `json:"title"`
@@ -68,6 +73,7 @@ type createIncidentRequest struct {
 	IdempotencyKey string `json:"idempotency_key"`
 }
 
+// incidentActionRequest 是认领/延时/改派/关闭的请求体。Version 必须等于当前故障版本，否则 409。
 type incidentActionRequest struct {
 	Version         int    `json:"version"`
 	DurationMinutes int    `json:"duration_minutes"`
@@ -75,10 +81,12 @@ type incidentActionRequest struct {
 	ScheduleID      string `json:"schedule_id"`
 }
 
+// commentRequest 是故障评论请求。
 type commentRequest struct {
 	Body string `json:"body"`
 }
 
+// incidentDetail 把数据库故障行转成 API 响应，空的可空字段不会出现在 JSON 里。
 func incidentDetail(row sqlc.Incident) incidentResponse {
 	resp := incidentResponse{
 		ID:               formatUUID(row.ID),
@@ -114,6 +122,7 @@ func incidentDetail(row sqlc.Incident) incidentResponse {
 	return resp
 }
 
+// handleListIncidents 分页列出故障，可按服务、严重级别、状态过滤。
 func (s *Server) handleListIncidents(w http.ResponseWriter, r *http.Request) {
 	page := parsePage(r)
 	filters, ok := parseIncidentFilters(w, r)
@@ -149,6 +158,7 @@ func (s *Server) handleListIncidents(w http.ResponseWriter, r *http.Request) {
 	writeList(w, out, page, total)
 }
 
+// handleGetIncident 返回故障详情，包括时间线和关联告警。
 func (s *Server) handleGetIncident(w http.ResponseWriter, r *http.Request) {
 	id, err := pathID(r)
 	if err != nil {
@@ -183,6 +193,7 @@ func (s *Server) handleGetIncident(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// attachIncidentFlags 给列表项补上 Unclaimed / NoNotifyTarget。读事件失败时保持默认 false，不让列表接口整体失败。
 func (s *Server) attachIncidentFlags(r *http.Request, row sqlc.Incident, resp *incidentResponse) {
 	events, err := s.queries.ListIncidentEvents(r.Context(), row.ID)
 	if err != nil {
@@ -191,6 +202,7 @@ func (s *Server) attachIncidentFlags(r *http.Request, row sqlc.Incident, resp *i
 	s.attachIncidentFlagsFromEvents(row, events, resp)
 }
 
+// attachIncidentFlagsFromEvents 仅对 Triggered 故障扫描时间线：升级耗尽标未认领，找不到通知对象标 NoNotifyTarget。
 func (s *Server) attachIncidentFlagsFromEvents(row sqlc.Incident, events []sqlc.IncidentEvent, resp *incidentResponse) {
 	if row.Status != "Triggered" {
 		return
@@ -205,6 +217,8 @@ func (s *Server) attachIncidentFlagsFromEvents(row sqlc.Incident, events []sqlc.
 	}
 }
 
+// handleCreateIncident 支持人工建单。
+// Idempotency-Key（或 body 里的 idempotency_key）会写成固定指纹；重复提交返回已有故障，这是 HTTP 幂等键模式。
 func (s *Server) handleCreateIncident(w http.ResponseWriter, r *http.Request) {
 	user, _ := currentUser(r)
 	var req createIncidentRequest
@@ -212,6 +226,7 @@ func (s *Server) handleCreateIncident(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_json")
 		return
 	}
+	// 校验标题、服务、严重级别。缺省严重级别按 P3。
 	req.Title = strings.TrimSpace(req.Title)
 	if req.ServiceID == "" || req.Title == "" {
 		writeError(w, http.StatusBadRequest, "invalid_incident")
@@ -239,6 +254,7 @@ func (s *Server) handleCreateIncident(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// 幂等键优先读 body，其次读 Idempotency-Key 头。命中已有指纹则直接返回旧故障。
 	idempotencyKey := strings.TrimSpace(req.IdempotencyKey)
 	if idempotencyKey == "" {
 		idempotencyKey = strings.TrimSpace(r.Header.Get("Idempotency-Key"))
@@ -267,6 +283,7 @@ func (s *Server) handleCreateIncident(w http.ResponseWriter, r *http.Request) {
 	now := time.Now().UTC()
 	ts := pgtype.Timestamptz{Time: now, Valid: true}
 
+	// 写库放进事务：建故障和时间线事件要么一起成功，要么一起回滚。
 	tx, err := s.db.Begin(r.Context())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error")
@@ -275,6 +292,7 @@ func (s *Server) handleCreateIncident(w http.ResponseWriter, r *http.Request) {
 	defer tx.Rollback(r.Context())
 	q := s.queries.WithTx(tx)
 
+	// 事务内再查一次幂等键，挡住两个并发请求同时通过前面的预检查。
 	if idempotencyKey != "" {
 		existing, err := q.GetIncidentByFingerprint(r.Context(), fingerprint)
 		if err == nil {
@@ -319,30 +337,37 @@ func (s *Server) handleCreateIncident(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal_error")
 		return
 	}
+	// 提交后再启动升级。失败也不回滚建单，worker 的 MaybeStartOpen 会兜底补启动。
 	_ = s.escalate.MaybeStart(r.Context(), formatUUID(row.ID))
 	writeJSON(w, http.StatusCreated, incidentDetail(row))
 }
 
+// handleAckIncident 认领故障：Triggered → Acknowledged。
 func (s *Server) handleAckIncident(w http.ResponseWriter, r *http.Request) {
 	s.handleIncidentAction(w, r, "ack")
 }
 
+// handleUnackIncident 取消认领：Acknowledged → Triggered，并重新启动升级。
 func (s *Server) handleUnackIncident(w http.ResponseWriter, r *http.Request) {
 	s.handleIncidentAction(w, r, "unack")
 }
 
+// handleSnoozeIncident 延时故障：Acknowledged → Snoozed，到期后由 worker 拉回 Triggered。
 func (s *Server) handleSnoozeIncident(w http.ResponseWriter, r *http.Request) {
 	s.handleIncidentAction(w, r, "snooze")
 }
 
+// handleReassignIncident 改派处理人，可指定用户或按排班取当前值班人。
 func (s *Server) handleReassignIncident(w http.ResponseWriter, r *http.Request) {
 	s.handleIncidentAction(w, r, "reassign")
 }
 
+// handleResolveIncident 人工关闭故障。
 func (s *Server) handleResolveIncident(w http.ResponseWriter, r *http.Request) {
 	s.handleIncidentAction(w, r, "resolve")
 }
 
+// handleIncidentAction 解析路径 ID 和 JSON 后，交给 applyIncidentAction。UI 操作的 source 固定为 ui。
 func (s *Server) handleIncidentAction(w http.ResponseWriter, r *http.Request, actionType string) {
 	user, _ := currentUser(r)
 	id, err := pathID(r)
@@ -358,10 +383,12 @@ func (s *Server) handleIncidentAction(w http.ResponseWriter, r *http.Request, ac
 	s.applyIncidentAction(w, r, formatUUID(id), actionType, "ui", user, req)
 }
 
+// imActionSource 判断这次操作是否来自企业微信/飞书卡片，以便改用 IM 平台要求的响应格式。
 func imActionSource(source string) bool {
 	return source == "wecom" || source == "feishu"
 }
 
+// writeActionError 按来源写失败响应：IM 回 toast/文本，UI 回 JSON error code。
 func (s *Server) writeActionError(w http.ResponseWriter, r *http.Request, source string, status int, code, imMessage string) {
 	if imActionSource(source) {
 		s.writeIMCallbackResult(w, r, source, false, imMessage)
@@ -370,6 +397,7 @@ func (s *Server) writeActionError(w http.ResponseWriter, r *http.Request, source
 	writeError(w, status, code)
 }
 
+// writeActionSuccess 按来源写成功响应：IM 回中文提示，UI 回最新故障 JSON。
 func (s *Server) writeActionSuccess(w http.ResponseWriter, r *http.Request, source, actionType string, row sqlc.Incident) {
 	if imActionSource(source) {
 		s.writeIMCallbackResult(w, r, source, true, imActionSuccessMessage(actionType))
@@ -378,6 +406,7 @@ func (s *Server) writeActionSuccess(w http.ResponseWriter, r *http.Request, sour
 	writeJSON(w, http.StatusOK, incidentDetail(row))
 }
 
+// imActionSuccessMessage 把操作类型转成卡片回调成功时的中文提示。
 func imActionSuccessMessage(actionType string) string {
 	switch actionType {
 	case "ack":
@@ -393,7 +422,11 @@ func imActionSuccessMessage(actionType string) string {
 	}
 }
 
+// applyIncidentAction 是 UI 和 IM 卡片共用的故障操作入口。
+// 客户端必须带上当前 version；对不上且尚未到达目标状态则 409。
+// 真正写库用 UpdateIncidentLocked（WHERE version = ?），这是乐观锁：并发操作只有一个能成功。
 func (s *Server) applyIncidentAction(w http.ResponseWriter, r *http.Request, incidentID, actionType, source string, user sqlc.User, req incidentActionRequest) {
+	// 校验故障 ID 和乐观锁 version。version 缺失直接拒绝，避免无版本写入。
 	id, err := parseUUID(incidentID)
 	if err != nil {
 		s.writeActionError(w, r, source, http.StatusBadRequest, "invalid_id", "无效的卡片操作")
@@ -421,6 +454,7 @@ func (s *Server) applyIncidentAction(w http.ResponseWriter, r *http.Request, inc
 		s.writeActionError(w, r, source, http.StatusInternalServerError, "internal_error", "操作失败")
 		return
 	}
+	// version 不匹配时，若故障已经处于该操作的目标状态，按成功返回，兼容卡片重复点击。
 	if int(row.Version) != req.Version {
 		if alreadyInResultingState(actionType, row.Status) {
 			s.writeActionSuccess(w, r, source, actionType, row)
@@ -432,6 +466,7 @@ func (s *Server) applyIncidentAction(w http.ResponseWriter, r *http.Request, inc
 
 	assigneeID := req.AssigneeID
 	if actionType == "reassign" {
+		// 改派目标可以是用户 ID，也可以是排班 ID（取该时刻值班人）。
 		resolved, err := s.resolveReassignTarget(r, q, req)
 		if err != nil {
 			s.writeActionError(w, r, source, http.StatusBadRequest, "invalid_assignee", "操作失败")
@@ -445,6 +480,7 @@ func (s *Server) applyIncidentAction(w http.ResponseWriter, r *http.Request, inc
 		s.writeActionError(w, r, source, http.StatusInternalServerError, "internal_error", "操作失败")
 		return
 	}
+	// 状态机：根据当前状态和动作算出下一状态。非法流转返回 invalid_transition。
 	current := incident.Incident{
 		Status:              row.Status,
 		Version:             int(row.Version),
@@ -461,6 +497,7 @@ func (s *Server) applyIncidentAction(w http.ResponseWriter, r *http.Request, inc
 		s.writeActionError(w, r, source, http.StatusBadRequest, "invalid_transition", "操作失败")
 		return
 	}
+	// 幂等：已经处于目标状态时 Apply 不增加 version，直接当成功返回。
 	if next.Version == current.Version {
 		s.writeActionSuccess(w, r, source, actionType, row)
 		return
@@ -468,6 +505,7 @@ func (s *Server) applyIncidentAction(w http.ResponseWriter, r *http.Request, inc
 
 	now := time.Now().UTC()
 	params := lockedUpdateFrom(row, next, now)
+	// 乐观锁写库：WHERE version = 旧值。并发时只有一个请求能更新成功。
 	updated, err := q.UpdateIncidentLocked(r.Context(), params)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -489,6 +527,7 @@ func (s *Server) applyIncidentAction(w http.ResponseWriter, r *http.Request, inc
 		s.writeActionError(w, r, source, http.StatusInternalServerError, "internal_error", "操作失败")
 		return
 	}
+	// 认领/取消认领/延时/关闭后，删掉尚未执行的升级和通知任务，避免状态已变仍继续呼叫。
 	if cancelsIncidentJobs(actionType) {
 		if err := q.DeleteUnlockedJobsByIncidentID(r.Context(), formatUUID(updated.ID)); err != nil {
 			s.writeActionError(w, r, source, http.StatusInternalServerError, "internal_error", "操作失败")
@@ -496,6 +535,7 @@ func (s *Server) applyIncidentAction(w http.ResponseWriter, r *http.Request, inc
 		}
 	}
 	if actionType == "snooze" {
+		// 入队 snooze 任务，到期后 worker 把故障拉回 Triggered。
 		if err := enqueueSnoozeJob(r, q, updated.ID, now.Add(time.Duration(req.DurationMinutes)*time.Minute)); err != nil {
 			s.writeActionError(w, r, source, http.StatusInternalServerError, "internal_error", "操作失败")
 			return
@@ -505,6 +545,7 @@ func (s *Server) applyIncidentAction(w http.ResponseWriter, r *http.Request, inc
 		s.writeActionError(w, r, source, http.StatusInternalServerError, "internal_error", "操作失败")
 		return
 	}
+	// 提交后再安排后续任务：认领则排 ack 超时；取消认领则重新启动升级。
 	if actionType == "ack" {
 		if err := s.escalate.OnAck(r.Context(), formatUUID(updated.ID)); err != nil {
 			s.writeActionError(w, r, source, http.StatusInternalServerError, "internal_error", "操作失败")
@@ -517,12 +558,14 @@ func (s *Server) applyIncidentAction(w http.ResponseWriter, r *http.Request, inc
 			return
 		}
 	}
+	// 同步 IM 卡片是尽力而为，失败不回滚已经成功的状态变更。
 	if s.sender != nil {
 		_ = s.sender.SyncIncident(r.Context(), formatUUID(updated.ID))
 	}
 	s.writeActionSuccess(w, r, source, actionType, updated)
 }
 
+// handleCommentIncident 给故障追加一条评论事件，不改变故障状态。
 func (s *Server) handleCommentIncident(w http.ResponseWriter, r *http.Request) {
 	user, _ := currentUser(r)
 	id, err := pathID(r)
@@ -583,12 +626,14 @@ func (s *Server) handleCommentIncident(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// incidentFilters 是列表查询的可选过滤条件。Valid 为 false 表示该条件未传。
 type incidentFilters struct {
 	ServiceID pgtype.UUID
 	Severity  pgtype.Text
 	Status    pgtype.Text
 }
 
+// parseIncidentFilters 解析 service_id / service、severity、status。非法值直接写 400 并返回 false。
 func parseIncidentFilters(w http.ResponseWriter, r *http.Request) (incidentFilters, bool) {
 	var filters incidentFilters
 	if raw := strings.TrimSpace(r.URL.Query().Get("service_id")); raw != "" {
@@ -626,6 +671,7 @@ func parseIncidentFilters(w http.ResponseWriter, r *http.Request) (incidentFilte
 	return filters, true
 }
 
+// resolveReassignTarget 解析改派目标：有 schedule_id 则取当前值班人，否则校验 assignee_id 对应用户存在。
 func (s *Server) resolveReassignTarget(r *http.Request, q *sqlc.Queries, req incidentActionRequest) (string, error) {
 	if req.ScheduleID != "" {
 		scheduleID, err := parseUUID(req.ScheduleID)
@@ -655,6 +701,7 @@ func (s *Server) resolveReassignTarget(r *http.Request, q *sqlc.Queries, req inc
 	return formatUUID(userID), nil
 }
 
+// lockedUpdateFrom 根据状态机结果组装乐观锁更新参数：认领写处理人和时间，关闭写 resolved_at，延时写 snoozed_until。
 func lockedUpdateFrom(row sqlc.Incident, next incident.Incident, now time.Time) sqlc.UpdateIncidentLockedParams {
 	params := sqlc.UpdateIncidentLockedParams{
 		ID:             row.ID,
@@ -700,10 +747,12 @@ func lockedUpdateFrom(row sqlc.Incident, next incident.Incident, now time.Time) 
 	return params
 }
 
+// writeIncidentEvent 以 ui 为来源写一条故障时间线事件。
 func writeIncidentEvent(r *http.Request, q *sqlc.Queries, incidentID, actorID pgtype.UUID, action string, detail map[string]any) error {
 	return writeIncidentEventFrom(r, q, incidentID, actorID, "ui", action, detail)
 }
 
+// writeIncidentEventFrom 写入时间线，source 区分 ui / wecom / feishu，方便事后审计操作来自哪里。
 func writeIncidentEventFrom(r *http.Request, q *sqlc.Queries, incidentID, actorID pgtype.UUID, source, action string, detail map[string]any) error {
 	_, err := q.CreateIncidentEvent(r.Context(), sqlc.CreateIncidentEventParams{
 		IncidentID: incidentID,
@@ -715,6 +764,7 @@ func writeIncidentEventFrom(r *http.Request, q *sqlc.Queries, incidentID, actorI
 	return err
 }
 
+// enqueueSnoozeJob 用 unique key snooze:<incident> 入队延时到期任务。重复延时会覆盖同一条任务的 run_at。
 func enqueueSnoozeJob(r *http.Request, q *sqlc.Queries, incidentID pgtype.UUID, runAt time.Time) error {
 	id := formatUUID(incidentID)
 	payload, err := json.Marshal(map[string]string{"incident_id": id})
@@ -730,6 +780,7 @@ func enqueueSnoozeJob(r *http.Request, q *sqlc.Queries, incidentID pgtype.UUID, 
 	return err
 }
 
+// alreadyInResultingState 判断故障是否已经处于该操作的目标状态，用于兼容卡片重复点击。
 func alreadyInResultingState(actionType, status string) bool {
 	switch actionType {
 	case "ack":
@@ -743,10 +794,12 @@ func alreadyInResultingState(actionType, status string) bool {
 	}
 }
 
+// cancelsIncidentJobs 表示该操作会取消尚未执行的升级/通知任务。
 func cancelsIncidentJobs(actionType string) bool {
 	return actionType == "ack" || actionType == "unack" || actionType == "snooze" || actionType == "resolve"
 }
 
+// snoozedTotalMinutes 累加时间线上所有 snooze 事件的时长，供状态机检查 24 小时上限。
 func snoozedTotalMinutes(events []sqlc.IncidentEvent) int {
 	total := 0
 	for _, event := range events {
@@ -764,6 +817,7 @@ func snoozedTotalMinutes(events []sqlc.IncidentEvent) int {
 	return total
 }
 
+// incidentEventsDetail 把时间线行转成 API 响应。
 func incidentEventsDetail(rows []sqlc.IncidentEvent) []incidentEventResponse {
 	out := make([]incidentEventResponse, 0, len(rows))
 	for _, row := range rows {
@@ -785,6 +839,7 @@ func incidentEventsDetail(rows []sqlc.IncidentEvent) []incidentEventResponse {
 	return out
 }
 
+// incidentAlertsDetail 把关联告警转成 API 响应。
 func incidentAlertsDetail(rows []sqlc.Alert) []incidentAlertResponse {
 	out := make([]incidentAlertResponse, 0, len(rows))
 	for _, row := range rows {
@@ -799,6 +854,7 @@ func incidentAlertsDetail(rows []sqlc.Alert) []incidentAlertResponse {
 	return out
 }
 
+// manualFingerprint 为没有幂等键的人工建单生成随机指纹，避免和监控告警指纹冲突。
 func manualFingerprint() (string, error) {
 	var buf [16]byte
 	if _, err := rand.Read(buf[:]); err != nil {
@@ -807,6 +863,7 @@ func manualFingerprint() (string, error) {
 	return "manual-" + hex.EncodeToString(buf[:]), nil
 }
 
+// mustJSON 序列化失败时回退成空对象，避免时间线 detail 写成非法 JSON。
 func mustJSON(v any) []byte {
 	raw, err := json.Marshal(v)
 	if err != nil {
@@ -815,6 +872,7 @@ func mustJSON(v any) []byte {
 	return raw
 }
 
+// mustUUID 解析失败时返回无效 UUID，调用方应保证传入的是合法 ID。
 func mustUUID(raw string) pgtype.UUID {
 	id, err := parseUUID(raw)
 	if err != nil {

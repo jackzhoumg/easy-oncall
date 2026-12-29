@@ -13,6 +13,7 @@ import {
 
 const selectClass = "h-8 w-full rounded-lg border border-input bg-background px-2 text-sm";
 
+/** 新建渠道的空表单。切换类型时仍保留其它字段，但提交时后端只认当前类型需要的密钥。 */
 const emptyForm = {
   name: "",
   type: "wecom_bot",
@@ -28,13 +29,19 @@ const emptyForm = {
   encrypt_key: "",
 };
 
+/**
+ * 通知渠道面板。群机器人走 Webhook，应用渠道要配回调密钥，才能接收认领按钮。
+ * 测试通知单独展示成功/失败，方便管理员确认渠道真的能发出去。
+ */
 export function ChannelsPanel() {
+  // React Query：渠道列表和 IM 回调地址。测试通知不改列表，所以不 invalidate。
   const channelsQuery = useChannelsQuery();
   const callbackQuery = useCallbackSettingsQuery();
   const mutations = useSettingsMutations();
   const [form, setForm] = useState(emptyForm);
   const [testResult, setTestResult] = useState<{ id: string; ok: boolean; error?: string } | null>(null);
 
+  /** 创建通知渠道。成功后清空表单，密钥不会再完整显示在列表里。 */
   async function submit(event: FormEvent) {
     event.preventDefault();
     await mutations.createChannel.mutateAsync({
@@ -54,6 +61,7 @@ export function ChannelsPanel() {
     setForm(emptyForm);
   }
 
+  /** 发一条测试通知。成功/失败都写到 testResult，方便管理员确认渠道真的能发出去。 */
   async function testChannel(channel: ChannelItem) {
     setTestResult(null);
     try {
@@ -79,6 +87,7 @@ export function ChannelsPanel() {
         {callbackQuery.isError ? (
           <StatusNotice title="回调地址加载失败" nextStep="确认当前账号是管理员后重试，或调用 GET /api/v1/settings/callback。" />
         ) : null}
+        {/* 应用渠道要配回调，IM 上的认领按钮才能打回本系统。platform_token 必须带上。 */}
         {callbackQuery.data ? (
           <p className="mt-1 text-sm text-muted-foreground">
             企微回调 URL：<span className="font-data">{callbackQuery.data.wecom_callback_path}</span>
@@ -107,6 +116,7 @@ export function ChannelsPanel() {
         )
       ) : null}
 
+      {/* 渠道列表：密钥只显示末尾 4 位。可测试、启停、删除。 */}
       {items.length > 0 ? (
         <ul className="divide-y divide-border border border-border bg-card">
           {items.map((item) => (
@@ -142,6 +152,7 @@ export function ChannelsPanel() {
         </ul>
       ) : null}
 
+      {/* 新建渠道表单：先选类型，再只展示该类型需要的 Webhook 或应用密钥字段。 */}
       <form className="space-y-3 border border-border bg-card p-4" onSubmit={(event) => void submit(event)}>
         <div className="grid gap-3 md:grid-cols-2">
           <div className="space-y-1">
@@ -167,6 +178,7 @@ export function ChannelsPanel() {
             </select>
           </label>
         </div>
+        {/* 按渠道类型只展示需要的字段，避免把企微应用密钥填进群机器人表单。 */}
         {form.type === "wecom_bot" || form.type === "feishu_bot" ? (
           <div className="space-y-1">
             <Label htmlFor="webhook-url">Webhook URL</Label>
@@ -222,6 +234,7 @@ export function ChannelsPanel() {
   );
 }
 
+/** 渠道表单里的通用字段。Encrypt Key 和可选签名密钥允许为空。 */
 function Field({ label, value, onChange }: { label: string; value: string; onChange: (value: string) => void }) {
   const id = label.replace(/\s+/g, "-").toLowerCase();
   return (
