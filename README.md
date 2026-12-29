@@ -118,6 +118,13 @@ bash deploy/k8s/apply.sh
 kubectl apply -f examples/k8s/cluster-demo.yaml
 ```
 
+默认会在 `easy-oncall` 命名空间启动一份演示用 PostgreSQL。如果集群已经有共享 PostgreSQL，先创建独立数据库和用户，再传入连接串：
+
+```bash
+EASYONCALL_DATABASE_URL='postgres://easyoncall:PASSWORD@db.example:5432/easyoncall?sslmode=require' \
+  bash deploy/k8s/apply.sh
+```
+
 控制面只部署在 `easy-oncall` 命名空间。Web 和 API 用端口转发访问：
 
 ```bash

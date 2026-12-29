@@ -1,83 +1,9 @@
 # 控制面只放在 easy-oncall 命名空间。Service 名用 api，这样现有 nginx 配置不用改。
+# 数据库默认由 postgres.yaml 提供；如果设置了外部 EASYONCALL_DATABASE_URL，apply.sh 会跳过集群内 Postgres。
 apiVersion: v1
 kind: Namespace
 metadata:
   name: easy-oncall
----
-apiVersion: v1
-kind: Service
-metadata:
-  name: postgres
-  namespace: easy-oncall
-spec:
-  selector:
-    app: postgres
-  ports:
-    - port: 5432
-      targetPort: 5432
----
-apiVersion: v1
-kind: PersistentVolumeClaim
-metadata:
-  name: postgres
-  namespace: easy-oncall
-spec:
-  accessModes: ["ReadWriteOnce"]
-  resources:
-    requests:
-      storage: 8Gi
----
-apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: postgres
-  namespace: easy-oncall
-spec:
-  replicas: 1
-  selector:
-    matchLabels:
-      app: postgres
-  template:
-    metadata:
-      labels:
-        app: postgres
-    spec:
-      containers:
-        - name: postgres
-          image: postgres:19.0
-          imagePullPolicy: IfNotPresent
-          ports:
-            - containerPort: 5432
-          env:
-            - name: POSTGRES_USER
-              value: easyoncall
-            - name: POSTGRES_DB
-              value: easyoncall
-            - name: POSTGRES_PASSWORD
-              valueFrom:
-                secretKeyRef:
-                  name: easy-oncall
-                  key: postgres-password
-            - name: PGDATA
-              value: /var/lib/postgresql/data/pgdata
-          volumeMounts:
-            - name: data
-              mountPath: /var/lib/postgresql/data
-          readinessProbe:
-            exec:
-              command: ["pg_isready", "-U", "easyoncall", "-d", "easyoncall"]
-            periodSeconds: 5
-          resources:
-            requests:
-              cpu: 50m
-              memory: 128Mi
-            limits:
-              cpu: 500m
-              memory: 512Mi
-      volumes:
-        - name: data
-          persistentVolumeClaim:
-            claimName: postgres
 ---
 apiVersion: v1
 kind: Service
