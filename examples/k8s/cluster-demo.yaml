@@ -1,0 +1,122 @@
+# 集群验收用的演示对象。全部放在 easy-oncall，避免碰到其他业务命名空间。
+# Ingress 故意不用 alb，防止 AWS Load Balancer Controller 在管理集群里创建负载均衡器。
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: checkout
+  namespace: easy-oncall
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: checkout
+  template:
+    metadata:
+      labels:
+        app: checkout
+    spec:
+      containers:
+        - name: checkout
+          image: nginx:1.30.9
+          ports:
+            - containerPort: 80
+          volumeMounts:
+            - name: conf
+              mountPath: /etc/nginx/conf.d
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              cpu: 100m
+              memory: 64Mi
+      volumes:
+        - name: conf
+          configMap:
+            name: checkout-nginx
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: checkout-nginx
+  namespace: easy-oncall
+data:
+  default.conf: |
+    server {
+      listen 80;
+      location /healthz { return 200 'ok'; }
+      location / { return 200 'ok'; }
+    }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: checkout
+  namespace: easy-oncall
+  annotations:
+    oncall.easy.dev/enabled: "true"
+    oncall.easy.dev/path: /healthz
+    oncall.easy.dev/port: "80"
+    oncall.easy.dev/service: checkout
+spec:
+  selector:
+    app: checkout
+  ports:
+    - port: 80
+      targetPort: 80
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: checkout
+  namespace: easy-oncall
+  annotations:
+    oncall.easy.dev/enabled: "true"
+    oncall.easy.dev/service: checkout
+spec:
+  ingressClassName: easy-oncall-none
+  rules:
+    - host: checkout.easy-oncall.test
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: checkout
+                port:
+                  number: 80
+---
+apiVersion: oncall.easy.dev/v1alpha1
+kind: Probe
+metadata:
+  name: in-cluster
+spec:
+  location: internal
+  allowPrivateTargets: true
+---
+apiVersion: oncall.easy.dev/v1alpha1
+kind: Probe
+metadata:
+  name: public
+spec:
+  location: external
+  allowPrivateTargets: false
+---
+apiVersion: oncall.easy.dev/v1alpha1
+kind: Monitor
+metadata:
+  name: checkout-api
+  namespace: easy-oncall
+spec:
+  type: http
+  interval: 30s
+  timeout: 5s
+  probes: ["in-cluster"]
+  http:
+    url: http://checkout.easy-oncall.svc:80/healthz
+    method: GET
+    expectedStatus: [200]
+  alert:
+    service: checkout
+    severity: P2

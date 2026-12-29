@@ -1,0 +1,240 @@
+# 控制面只放在 easy-oncall 命名空间。Service 名用 api，这样现有 nginx 配置不用改。
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: easy-oncall
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+  namespace: easy-oncall
+spec:
+  selector:
+    app: postgres
+  ports:
+    - port: 5432
+      targetPort: 5432
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: postgres
+  namespace: easy-oncall
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 8Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: postgres
+  namespace: easy-oncall
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: postgres
+  template:
+    metadata:
+      labels:
+        app: postgres
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:19.0
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 5432
+          env:
+            - name: POSTGRES_USER
+              value: easyoncall
+            - name: POSTGRES_DB
+              value: easyoncall
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: easy-oncall
+                  key: postgres-password
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql/data
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-U", "easyoncall", "-d", "easyoncall"]
+            periodSeconds: 5
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: postgres
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: api
+  namespace: easy-oncall
+spec:
+  selector:
+    app: api
+  ports:
+    - port: 8080
+      targetPort: 8080
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api
+  namespace: easy-oncall
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: api
+  template:
+    metadata:
+      labels:
+        app: api
+    spec:
+      containers:
+        - name: api
+          image: ghcr.io/jackzhoumg/easy-oncall-api:0.3.0
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8080
+          env:
+            - name: EASYONCALL_HTTP_ADDR
+              value: ":8080"
+            - name: EASYONCALL_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: easy-oncall
+                  key: database-url
+            - name: EASYONCALL_MASTER_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: easy-oncall
+                  key: master-key
+            - name: EASYONCALL_BOOTSTRAP_ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: easy-oncall
+                  key: bootstrap-admin-password
+            - name: EASYONCALL_API_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: easy-oncall
+                  key: api-token
+            - name: EASYONCALL_SESSION_COOKIE
+              value: easy_oncall_session
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 300m
+              memory: 256Mi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: worker
+  namespace: easy-oncall
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: worker
+  template:
+    metadata:
+      labels:
+        app: worker
+    spec:
+      containers:
+        - name: worker
+          image: ghcr.io/jackzhoumg/easy-oncall-worker:0.3.0
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: EASYONCALL_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: easy-oncall
+                  key: database-url
+            - name: EASYONCALL_MASTER_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: easy-oncall
+                  key: master-key
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 300m
+              memory: 256Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: web
+  namespace: easy-oncall
+spec:
+  selector:
+    app: web
+  ports:
+    - port: 80
+      targetPort: 80
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+  namespace: easy-oncall
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: web
+  template:
+    metadata:
+      labels:
+        app: web
+    spec:
+      containers:
+        - name: web
+          image: ghcr.io/jackzhoumg/easy-oncall-web:0.3.0
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 80
+          readinessProbe:
+            httpGet:
+              path: /
+              port: 80
+            periodSeconds: 5
+          resources:
+            requests:
+              cpu: 20m
+              memory: 32Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi

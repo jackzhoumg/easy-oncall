@@ -95,6 +95,30 @@ cd provider && go build -o terraform-provider-easyoncall .
 # 把二进制放到 Terraform 插件目录后，在 examples/terraform 里 terraform apply
 ```
 
+镜像发布到 GitHub Container Registry：
+
+```bash
+docker buildx build --platform linux/amd64 -t ghcr.io/jackzhoumg/easy-oncall-api:0.3.0 -f deploy/compose/api.Dockerfile --push .
+docker buildx build --platform linux/amd64 -t ghcr.io/jackzhoumg/easy-oncall-worker:0.3.0 -f deploy/compose/worker.Dockerfile --push .
+docker buildx build --platform linux/amd64 -t ghcr.io/jackzhoumg/easy-oncall-probe:0.3.0 -f deploy/compose/probe.Dockerfile --push .
+docker buildx build --platform linux/amd64 -t ghcr.io/jackzhoumg/easy-oncall-web:0.3.0 -f deploy/compose/web.Dockerfile --push .
+docker buildx build --platform linux/amd64 -t ghcr.io/jackzhoumg/easy-oncall-operator:0.3.0 -f operator/Dockerfile --push .
+```
+
+在 `mgmt-eks` 安装控制面和 Operator：
+
+```bash
+bash deploy/k8s/apply.sh
+kubectl apply -f examples/k8s/cluster-demo.yaml
+```
+
+控制面只部署在 `easy-oncall` 命名空间。Web 和 API 用端口转发访问：
+
+```bash
+kubectl -n easy-oncall port-forward svc/web 8081:80
+kubectl -n easy-oncall port-forward svc/api 8080:8080
+```
+
 ## 测试
 
 先启动 PostgreSQL：
