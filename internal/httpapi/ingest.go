@@ -94,6 +94,7 @@ func (s *Server) authenticateIntegration(w http.ResponseWriter, r *http.Request)
 }
 
 // integrationKey 从 Authorization: Bearer 或路径参数取出集成密钥。
+// Bearer 优先，这样 Alertmanager 可以用 credentials_file，URL 里不再出现密钥。
 func integrationKey(r *http.Request) string {
 	authz := strings.TrimSpace(r.Header.Get("Authorization"))
 	const prefix = "Bearer "

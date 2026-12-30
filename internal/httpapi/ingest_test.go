@@ -233,6 +233,50 @@ func TestWebhookIngestCreatesAlertAndProcessJob(t *testing.T) {
 	}
 }
 
+func TestAlertmanagerBearerRouteAcceptsAuthorizationHeader(t *testing.T) {
+	srv := newTestServer(t)
+	adminCookie := login(t, srv, "admin", "admin-pass")
+	key := createIntegration(t, srv, adminCookie, "alertmanager", "")
+
+	missing := doJSONAuth(t, srv, "", "", "/api/v1/alertmanager", map[string]any{
+		"alerts": []map[string]any{
+			{"status": "firing", "labels": map[string]any{"alertname": "HighError", "severity": "critical"}},
+		},
+	})
+	if missing.Code != http.StatusUnauthorized {
+		t.Fatalf("missing bearer got %d body %s", missing.Code, missing.Body.String())
+	}
+
+	res := doJSONAuth(t, srv, "", key, "/api/v1/alertmanager", map[string]any{
+		"alerts": []map[string]any{
+			{"status": "firing", "labels": map[string]any{"alertname": "HighError", "severity": "critical"}},
+		},
+	})
+	if res.Code != http.StatusOK && res.Code != http.StatusAccepted {
+		t.Fatalf("bearer alertmanager got %d body %s", res.Code, res.Body.String())
+	}
+
+	wrongType := doJSONAuth(t, srv, "", key, "/api/v1/webhook", map[string]any{
+		"title": "HighError", "severity": "P1", "status": "firing",
+	})
+	if wrongType.Code != http.StatusUnauthorized {
+		t.Fatalf("alertmanager key on webhook route got %d", wrongType.Code)
+	}
+}
+
+func TestWebhookBearerRouteAcceptsAuthorizationHeader(t *testing.T) {
+	srv := newTestServer(t)
+	adminCookie := login(t, srv, "admin", "admin-pass")
+	key := createIntegration(t, srv, adminCookie, "webhook", "")
+
+	res := doJSONAuth(t, srv, "", key, "/api/v1/webhook", map[string]any{
+		"title": "HighError", "severity": "P1", "status": "firing",
+	})
+	if res.Code != http.StatusOK && res.Code != http.StatusAccepted {
+		t.Fatalf("bearer webhook got %d body %s", res.Code, res.Body.String())
+	}
+}
+
 func TestWebhookPrefersBearerOverPathKey(t *testing.T) {
 	srv := newTestServer(t)
 	adminCookie := login(t, srv, "admin", "admin-pass")

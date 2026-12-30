@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
+	"github.com/hashicorp/terraform-plugin-framework/datasource"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/jackzhoumg/easy-oncall/provider/internal/client"
@@ -21,6 +22,19 @@ func emptyStringMap() types.Map {
 
 // configureClient 从 Provider 注入的 ResourceData 取出 API 客户端。
 func configureClient(req resource.ConfigureRequest, resp *resource.ConfigureResponse) *client.Client {
+	if req.ProviderData == nil {
+		return nil
+	}
+	c, ok := req.ProviderData.(*client.Client)
+	if !ok {
+		resp.Diagnostics.AddError("内部错误", "ProviderData 不是 API 客户端")
+		return nil
+	}
+	return c
+}
+
+// configureDataSourceClient 从 Provider 注入的 DataSourceData 取出 API 客户端。
+func configureDataSourceClient(req datasource.ConfigureRequest, resp *datasource.ConfigureResponse) *client.Client {
 	if req.ProviderData == nil {
 		return nil
 	}

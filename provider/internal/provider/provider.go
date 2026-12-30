@@ -70,9 +70,12 @@ func (p *EasyOncallProvider) Resources(_ context.Context) []func() resource.Reso
 		NewNotificationChannelResource,
 		NewSilenceResource,
 		NewMonitorResource,
+		NewOIDCSettingsResource,
 	}
 }
 
 func (p *EasyOncallProvider) DataSources(_ context.Context) []func() datasource.DataSource {
-	return nil
+	return []func() datasource.DataSource{
+		NewUserDataSource,
+	}
 }

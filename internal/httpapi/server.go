@@ -129,6 +129,9 @@ func (s *Server) Handler() http.Handler {
 
 	mux.HandleFunc("POST /api/v1/integrations/{key}/webhook", s.handleWebhookIngest)
 	mux.HandleFunc("POST /api/v1/integrations/{key}/alertmanager", s.handleAlertmanagerIngest)
+	// Alertmanager 原生 webhook 更适合把密钥放在 Authorization 里，URL 保持固定，避免密钥进访问日志。
+	mux.HandleFunc("POST /api/v1/webhook", s.handleWebhookIngest)
+	mux.HandleFunc("POST /api/v1/alertmanager", s.handleAlertmanagerIngest)
 
 	mux.Handle("GET /api/v1/silences", s.requireAuth(http.HandlerFunc(s.handleListSilences)))
 	mux.Handle("POST /api/v1/silences", s.requireAdmin(http.HandlerFunc(s.handleCreateSilence)))

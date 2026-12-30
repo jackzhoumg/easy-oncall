@@ -67,8 +67,8 @@ Compose 启动后，按下列步骤验收：
 接入与回调：
 
 - 在设置 → 接入创建 Alertmanager 接入点。一次性密钥只在创建成功后的提示里显示一次，列表之后只显示末尾 4 位。
-- Alertmanager 把 webhook 配成 `POST /api/v1/integrations/{key}/alertmanager`。只能配 URL 时，把密钥放在 path 里；也可以用 `Authorization: Bearer {key}`。
-- 通用 JSON 接入：`POST /api/v1/integrations/{key}/webhook`。
+- Alertmanager 把 webhook 配成 `POST /api/v1/alertmanager`，并用 `Authorization: Bearer {key}` 或 `http_config.authorization.credentials_file` 带上接入密钥。只能配 URL 时，仍可用 `POST /api/v1/integrations/{key}/alertmanager`。
+- 通用 JSON 接入：`POST /api/v1/webhook` 加 Bearer，或 `POST /api/v1/integrations/{key}/webhook`。
 - 企微应用回调：`POST /api/v1/callbacks/wecom?platform_token={platform_token}`。
 - 飞书应用回调：`POST /api/v1/callbacks/feishu?platform_token={platform_token}`。
 - 管理员登录后打开 **设置 → 通知渠道**，复制页面上带真实 `platform_token` 的完整回调 URL。也可以用管理员会话调用 `GET /api/v1/settings/callback`，读取 `platform_token`、`wecom_callback_path`、`feishu_callback_path`。
@@ -90,7 +90,7 @@ bash scripts/phase1_accept.sh
 ## 第三期 Terraform 与 Operator
 
 - 管理员可在 **设置 → 机器令牌** 创建 Bearer 令牌。Compose 默认令牌是 `compose-admin-api-token`。
-- Provider 源码在 `provider/`，示例在 `examples/terraform/`。
+- Provider 源码在 `provider/`，示例在 `examples/terraform/`。资源覆盖服务、排班、升级策略、接入、通知渠道、静默、Monitor 和 OIDC；`easyoncall_user` 数据源按用户名查出排班要用的用户 ID。
 - Operator 源码在 `operator/`，CRD 和 RBAC 在 `operator/config/`。
 - 给 Service 或 Ingress 加上 `oncall.easy.dev/enabled: "true"` 后，Operator 会自动生成 HTTP Monitor。
 - 管理员可在 **设置 → 抑制** 配置源故障盖住目标告警，**设置 → 知识库** 维护处理步骤。打开故障详情会看到匹配的推荐。统计页会展示按上海时区切周的上一周周报。
@@ -110,7 +110,7 @@ cd provider && go build -o terraform-provider-easyoncall .
 - `ghcr.io/jackzhoumg/easy-oncall-web`
 - `ghcr.io/jackzhoumg/easy-oncall-operator`
 
-`main` 会发布 `0.4.0` 和 `latest`，同时带上 commit SHA。版本标签 `v*` 会发布对应版本号。镜像支持 `linux/amd64` 和 `linux/arm64`。
+`main` 会发布 `0.5.0` 和 `latest`，同时带上 commit SHA。版本标签 `v*` 会发布对应版本号。镜像支持 `linux/amd64` 和 `linux/arm64`。
 
 在目标集群安装控制面和 Operator：
 
