@@ -10,6 +10,7 @@ import {
   CommandList,
 } from "@/components/ui/command";
 import { fetchOpenIncidents, incidentKeys } from "@/features/incidents/queries";
+import { displayIncidentTitle } from "@/features/incidents/types";
 import { monitorKeys } from "@/features/monitors/queries";
 import type { Monitor } from "@/features/monitors/types";
 import { apiJson, type ListResponse } from "@/lib/api";
@@ -20,6 +21,7 @@ const pages = [
   { to: "/incidents", label: "故障" },
   { to: "/monitors", label: "拨测" },
   { to: "/schedules", label: "排班" },
+  { to: "/integrations", label: "集成中心" },
   { to: "/stats", label: "统计" },
   { to: "/settings", label: "设置" },
 ];
@@ -161,7 +163,7 @@ export function CommandPalette({ onLogout }: { onLogout?: () => void }) {
                 setQuery("");
               }}
             >
-              {incident.title}
+              {displayIncidentTitle(incident.title)}
               <span className="ml-2 font-data text-xs text-muted-foreground">{incident.severity}</span>
             </CommandItem>
           ))}

@@ -104,6 +104,12 @@ where monitor_id = $1
 order by checked_at desc
 limit $2;
 
+-- name: ListMonitorResultsSince :many
+select * from monitor_results
+where monitor_id = $1
+  and checked_at >= $2
+order by checked_at desc;
+
 -- name: DeleteOldMonitorResults :exec
 delete from monitor_results where checked_at < $1;
 

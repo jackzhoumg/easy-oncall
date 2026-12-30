@@ -38,6 +38,17 @@ func (q *Queries) CountEscalationStepsByTarget(ctx context.Context, arg CountEsc
 	return count, err
 }
 
+const countServiceEscalationRulesByPolicy = `-- name: CountServiceEscalationRulesByPolicy :one
+select count(*) from service_escalation_rules where policy_id = $1
+`
+
+func (q *Queries) CountServiceEscalationRulesByPolicy(ctx context.Context, policyID pgtype.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countServiceEscalationRulesByPolicy, policyID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countServicesByPolicy = `-- name: CountServicesByPolicy :one
 select count(*) from services where escalation_policy_id = $1
 `
@@ -52,7 +63,7 @@ func (q *Queries) CountServicesByPolicy(ctx context.Context, escalationPolicyID 
 const createEscalationPolicy = `-- name: CreateEscalationPolicy :one
 insert into escalation_policies (name, ack_timeout_seconds, ack_escalate_seconds, loop_last_level)
 values ($1, $2, $3, $4)
-returning id, name, ack_timeout_seconds, ack_escalate_seconds, loop_last_level, created_at, updated_at, builtin, app_channel_id, group_channel_id
+returning id, name, ack_timeout_seconds, ack_escalate_seconds, loop_last_level, created_at, updated_at, builtin, app_channel_id, group_channel_id, notify_delay_seconds, message_template
 `
 
 type CreateEscalationPolicyParams struct {
@@ -81,6 +92,8 @@ func (q *Queries) CreateEscalationPolicy(ctx context.Context, arg CreateEscalati
 		&i.Builtin,
 		&i.AppChannelID,
 		&i.GroupChannelID,
+		&i.NotifyDelaySeconds,
+		&i.MessageTemplate,
 	)
 	return i, err
 }
@@ -119,6 +132,51 @@ func (q *Queries) CreateEscalationStep(ctx context.Context, arg CreateEscalation
 	return i, err
 }
 
+const createServiceEscalationRule = `-- name: CreateServiceEscalationRule :one
+insert into service_escalation_rules (
+  service_id, policy_id, priority, match_severities, match_labels, hours_start, hours_end
+) values (
+  $1, $2, $3, $4, $5, $6, $7
+)
+returning id, service_id, policy_id, priority, match_severities, match_labels, hours_start, hours_end, created_at, updated_at
+`
+
+type CreateServiceEscalationRuleParams struct {
+	ServiceID       pgtype.UUID
+	PolicyID        pgtype.UUID
+	Priority        int32
+	MatchSeverities []string
+	MatchLabels     []byte
+	HoursStart      pgtype.Text
+	HoursEnd        pgtype.Text
+}
+
+func (q *Queries) CreateServiceEscalationRule(ctx context.Context, arg CreateServiceEscalationRuleParams) (ServiceEscalationRule, error) {
+	row := q.db.QueryRow(ctx, createServiceEscalationRule,
+		arg.ServiceID,
+		arg.PolicyID,
+		arg.Priority,
+		arg.MatchSeverities,
+		arg.MatchLabels,
+		arg.HoursStart,
+		arg.HoursEnd,
+	)
+	var i ServiceEscalationRule
+	err := row.Scan(
+		&i.ID,
+		&i.ServiceID,
+		&i.PolicyID,
+		&i.Priority,
+		&i.MatchSeverities,
+		&i.MatchLabels,
+		&i.HoursStart,
+		&i.HoursEnd,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const deleteEscalationPolicy = `-- name: DeleteEscalationPolicy :exec
 delete from escalation_policies where id = $1
 `
@@ -137,8 +195,17 @@ func (q *Queries) DeleteEscalationSteps(ctx context.Context, policyID pgtype.UUI
 	return err
 }
 
+const deleteServiceEscalationRules = `-- name: DeleteServiceEscalationRules :exec
+delete from service_escalation_rules where service_id = $1
+`
+
+func (q *Queries) DeleteServiceEscalationRules(ctx context.Context, serviceID pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, deleteServiceEscalationRules, serviceID)
+	return err
+}
+
 const getBuiltinEscalationPolicy = `-- name: GetBuiltinEscalationPolicy :one
-select id, name, ack_timeout_seconds, ack_escalate_seconds, loop_last_level, created_at, updated_at, builtin, app_channel_id, group_channel_id from escalation_policies where builtin = true
+select id, name, ack_timeout_seconds, ack_escalate_seconds, loop_last_level, created_at, updated_at, builtin, app_channel_id, group_channel_id, notify_delay_seconds, message_template from escalation_policies where builtin = true
 `
 
 func (q *Queries) GetBuiltinEscalationPolicy(ctx context.Context) (EscalationPolicy, error) {
@@ -155,12 +222,14 @@ func (q *Queries) GetBuiltinEscalationPolicy(ctx context.Context) (EscalationPol
 		&i.Builtin,
 		&i.AppChannelID,
 		&i.GroupChannelID,
+		&i.NotifyDelaySeconds,
+		&i.MessageTemplate,
 	)
 	return i, err
 }
 
 const getEscalationPolicy = `-- name: GetEscalationPolicy :one
-select id, name, ack_timeout_seconds, ack_escalate_seconds, loop_last_level, created_at, updated_at, builtin, app_channel_id, group_channel_id from escalation_policies where id = $1
+select id, name, ack_timeout_seconds, ack_escalate_seconds, loop_last_level, created_at, updated_at, builtin, app_channel_id, group_channel_id, notify_delay_seconds, message_template from escalation_policies where id = $1
 `
 
 func (q *Queries) GetEscalationPolicy(ctx context.Context, id pgtype.UUID) (EscalationPolicy, error) {
@@ -177,12 +246,14 @@ func (q *Queries) GetEscalationPolicy(ctx context.Context, id pgtype.UUID) (Esca
 		&i.Builtin,
 		&i.AppChannelID,
 		&i.GroupChannelID,
+		&i.NotifyDelaySeconds,
+		&i.MessageTemplate,
 	)
 	return i, err
 }
 
 const getEscalationPolicyByName = `-- name: GetEscalationPolicyByName :one
-select id, name, ack_timeout_seconds, ack_escalate_seconds, loop_last_level, created_at, updated_at, builtin, app_channel_id, group_channel_id from escalation_policies where name = $1
+select id, name, ack_timeout_seconds, ack_escalate_seconds, loop_last_level, created_at, updated_at, builtin, app_channel_id, group_channel_id, notify_delay_seconds, message_template from escalation_policies where name = $1
 `
 
 func (q *Queries) GetEscalationPolicyByName(ctx context.Context, name string) (EscalationPolicy, error) {
@@ -199,12 +270,14 @@ func (q *Queries) GetEscalationPolicyByName(ctx context.Context, name string) (E
 		&i.Builtin,
 		&i.AppChannelID,
 		&i.GroupChannelID,
+		&i.NotifyDelaySeconds,
+		&i.MessageTemplate,
 	)
 	return i, err
 }
 
 const listEscalationPolicies = `-- name: ListEscalationPolicies :many
-select id, name, ack_timeout_seconds, ack_escalate_seconds, loop_last_level, created_at, updated_at, builtin, app_channel_id, group_channel_id from escalation_policies order by updated_at desc, id desc
+select id, name, ack_timeout_seconds, ack_escalate_seconds, loop_last_level, created_at, updated_at, builtin, app_channel_id, group_channel_id, notify_delay_seconds, message_template from escalation_policies order by updated_at desc, id desc
 limit $1 offset $2
 `
 
@@ -233,6 +306,8 @@ func (q *Queries) ListEscalationPolicies(ctx context.Context, arg ListEscalation
 			&i.Builtin,
 			&i.AppChannelID,
 			&i.GroupChannelID,
+			&i.NotifyDelaySeconds,
+			&i.MessageTemplate,
 		); err != nil {
 			return nil, err
 		}
@@ -275,12 +350,49 @@ func (q *Queries) ListEscalationSteps(ctx context.Context, policyID pgtype.UUID)
 	return items, nil
 }
 
+const listServiceEscalationRules = `-- name: ListServiceEscalationRules :many
+select id, service_id, policy_id, priority, match_severities, match_labels, hours_start, hours_end, created_at, updated_at from service_escalation_rules
+where service_id = $1
+order by priority, id
+`
+
+func (q *Queries) ListServiceEscalationRules(ctx context.Context, serviceID pgtype.UUID) ([]ServiceEscalationRule, error) {
+	rows, err := q.db.Query(ctx, listServiceEscalationRules, serviceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ServiceEscalationRule
+	for rows.Next() {
+		var i ServiceEscalationRule
+		if err := rows.Scan(
+			&i.ID,
+			&i.ServiceID,
+			&i.PolicyID,
+			&i.Priority,
+			&i.MatchSeverities,
+			&i.MatchLabels,
+			&i.HoursStart,
+			&i.HoursEnd,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const markEscalationPolicyBuiltin = `-- name: MarkEscalationPolicyBuiltin :one
 update escalation_policies
 set builtin = true,
     updated_at = now()
 where id = $1
-returning id, name, ack_timeout_seconds, ack_escalate_seconds, loop_last_level, created_at, updated_at, builtin, app_channel_id, group_channel_id
+returning id, name, ack_timeout_seconds, ack_escalate_seconds, loop_last_level, created_at, updated_at, builtin, app_channel_id, group_channel_id, notify_delay_seconds, message_template
 `
 
 func (q *Queries) MarkEscalationPolicyBuiltin(ctx context.Context, id pgtype.UUID) (EscalationPolicy, error) {
@@ -297,6 +409,8 @@ func (q *Queries) MarkEscalationPolicyBuiltin(ctx context.Context, id pgtype.UUI
 		&i.Builtin,
 		&i.AppChannelID,
 		&i.GroupChannelID,
+		&i.NotifyDelaySeconds,
+		&i.MessageTemplate,
 	)
 	return i, err
 }
@@ -307,9 +421,11 @@ set name = $2,
     ack_timeout_seconds = $3,
     ack_escalate_seconds = $4,
     loop_last_level = $5,
+    notify_delay_seconds = $6,
+    message_template = $7,
     updated_at = now()
 where id = $1
-returning id, name, ack_timeout_seconds, ack_escalate_seconds, loop_last_level, created_at, updated_at, builtin, app_channel_id, group_channel_id
+returning id, name, ack_timeout_seconds, ack_escalate_seconds, loop_last_level, created_at, updated_at, builtin, app_channel_id, group_channel_id, notify_delay_seconds, message_template
 `
 
 type UpdateEscalationPolicyParams struct {
@@ -318,6 +434,8 @@ type UpdateEscalationPolicyParams struct {
 	AckTimeoutSeconds  int32
 	AckEscalateSeconds int32
 	LoopLastLevel      bool
+	NotifyDelaySeconds int32
+	MessageTemplate    string
 }
 
 func (q *Queries) UpdateEscalationPolicy(ctx context.Context, arg UpdateEscalationPolicyParams) (EscalationPolicy, error) {
@@ -327,6 +445,8 @@ func (q *Queries) UpdateEscalationPolicy(ctx context.Context, arg UpdateEscalati
 		arg.AckTimeoutSeconds,
 		arg.AckEscalateSeconds,
 		arg.LoopLastLevel,
+		arg.NotifyDelaySeconds,
+		arg.MessageTemplate,
 	)
 	var i EscalationPolicy
 	err := row.Scan(
@@ -340,6 +460,8 @@ func (q *Queries) UpdateEscalationPolicy(ctx context.Context, arg UpdateEscalati
 		&i.Builtin,
 		&i.AppChannelID,
 		&i.GroupChannelID,
+		&i.NotifyDelaySeconds,
+		&i.MessageTemplate,
 	)
 	return i, err
 }
@@ -350,7 +472,7 @@ set app_channel_id = $2,
     group_channel_id = $3,
     updated_at = now()
 where id = $1
-returning id, name, ack_timeout_seconds, ack_escalate_seconds, loop_last_level, created_at, updated_at, builtin, app_channel_id, group_channel_id
+returning id, name, ack_timeout_seconds, ack_escalate_seconds, loop_last_level, created_at, updated_at, builtin, app_channel_id, group_channel_id, notify_delay_seconds, message_template
 `
 
 type UpdateEscalationPolicyChannelsParams struct {
@@ -373,6 +495,8 @@ func (q *Queries) UpdateEscalationPolicyChannels(ctx context.Context, arg Update
 		&i.Builtin,
 		&i.AppChannelID,
 		&i.GroupChannelID,
+		&i.NotifyDelaySeconds,
+		&i.MessageTemplate,
 	)
 	return i, err
 }

@@ -2,14 +2,37 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { apiJson, type ListResponse } from "@/lib/api";
 
 /** 告警接入。key 只在创建响应里出现一次，列表里只有 key_suffix。 */
+export type IntegrationMatcher = {
+  key: string;
+  op: string;
+  value: string;
+};
+
+export type IntegrationRoute = {
+  id?: string;
+  priority: number;
+  matchers: IntegrationMatcher[];
+  service_id: string;
+};
+
 export type IntegrationItem = {
   id: string;
   name: string;
   type: "webhook" | "alertmanager" | string;
+  source?: string;
   key?: string;
   key_suffix: string;
   default_service_id?: string;
   enabled: boolean;
+  last_event_at?: string;
+  first_event_at?: string;
+  no_event_after_seconds?: number;
+  extra_labels?: Record<string, string>;
+  field_mapping?: Record<string, string>;
+  drop_matchers?: IntegrationMatcher[];
+  routes?: IntegrationRoute[];
+  ingest_path?: string;
+  waiting_first_event?: boolean;
 };
 
 /** 通知渠道。secret_suffix 是脱敏后的末尾几位，完整密钥不会出现在列表接口。 */
@@ -139,10 +162,11 @@ export function useChannelsQuery() {
 }
 
 /** IM 回调地址。管理员把完整 URL 配到企微/飞书后台，才能收到认领按钮。 */
-export function useCallbackSettingsQuery() {
+export function useCallbackSettingsQuery(enabled = true) {
   return useQuery({
     queryKey: ["settings", "callback"],
     queryFn: () => apiJson<CallbackSettings>("/api/v1/settings/callback"),
+    enabled,
   });
 }
 
@@ -229,6 +253,15 @@ export function useSettingsMutations() {
   });
   const deleteIntegration = useMutation({
     mutationFn: (id: string) => apiJson<void>(`/api/v1/integrations/${id}`, { method: "DELETE" }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["integrations"] }),
+  });
+  /** 接入测试走管理员接口，不依赖创建时那一次明文密钥。成功后刷新列表上的最近事件。 */
+  const testIntegration = useMutation({
+    mutationFn: (id: string) =>
+      apiJson<{ ok: boolean; error?: string; accepted?: number }>(`/api/v1/integrations/${id}/test`, {
+        method: "POST",
+        body: JSON.stringify({}),
+      }),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["integrations"] }),
   });
 
@@ -333,6 +366,7 @@ export function useSettingsMutations() {
     createIntegration,
     updateIntegration,
     deleteIntegration,
+    testIntegration,
     createChannel,
     updateChannel,
     deleteChannel,

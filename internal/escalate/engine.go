@@ -121,6 +121,12 @@ func (e *Engine) MaybeStart(ctx context.Context, incidentID string) error {
 	if !needed {
 		return nil
 	}
+	if policy.NotifyDelaySeconds > 0 && inc.CreatedAt.Valid {
+		readyAt := inc.CreatedAt.Time.Add(time.Duration(policy.NotifyDelaySeconds) * time.Second)
+		if e.now().Before(readyAt) {
+			return nil
+		}
+	}
 	// cycle 是本轮升级的代数：unack / 延时到期后会开新周期，旧 escalate 任务靠它对齐后丢弃。
 	cycle, err := e.nextCycle(ctx, inc.ID)
 	if err != nil {
@@ -853,11 +859,7 @@ func (e *Engine) notifyUsers(ctx context.Context, inc sqlc.Incident, users []str
 // adminNotifyUsers 在找不到值班人时，选出管理员作为 fallback 通知对象。
 // 服务策略和内置策略都没有配置任何通知渠道时，返回空，避免无意义地打扰管理员。
 func (e *Engine) adminNotifyUsers(ctx context.Context, inc sqlc.Incident) ([]string, error) {
-	svc, err := e.queries.GetService(ctx, inc.ServiceID)
-	if err != nil {
-		return nil, err
-	}
-	policy, err := e.queries.GetEscalationPolicy(ctx, svc.EscalationPolicyID)
+	policy, err := ResolveIncidentPolicy(ctx, e.queries, inc, e.now())
 	if err != nil {
 		return nil, err
 	}
@@ -934,7 +936,11 @@ func (e *Engine) resolveTarget(ctx context.Context, targetType string, targetID 
 		if err != nil {
 			return nil, err
 		}
-		userID, err := schedule.OnCall(toRotateSchedule(row), toRotateOverrides(overrides), e.now())
+		layers, err := e.queries.ListScheduleLayers(ctx, row.ID)
+		if err != nil {
+			return nil, err
+		}
+		userID, err := schedule.OnCallLayered(toRotateSchedule(row), int(row.WeekdayMask), toScheduleLayers(layers), toRotateOverrides(overrides), e.now())
 		if err != nil {
 			return nil, nil
 		}
@@ -950,11 +956,7 @@ func (e *Engine) loadIncidentPolicy(ctx context.Context, incidentID string) (sql
 	if err != nil {
 		return sqlc.Incident{}, sqlc.EscalationPolicy{}, nil, err
 	}
-	svc, err := e.queries.GetService(ctx, inc.ServiceID)
-	if err != nil {
-		return sqlc.Incident{}, sqlc.EscalationPolicy{}, nil, err
-	}
-	policy, err := e.queries.GetEscalationPolicy(ctx, svc.EscalationPolicyID)
+	policy, err := ResolveIncidentPolicy(ctx, e.queries, inc, e.now())
 	if err != nil {
 		return sqlc.Incident{}, sqlc.EscalationPolicy{}, nil, err
 	}
@@ -1231,6 +1233,46 @@ func toRotateSchedule(row sqlc.Schedule) schedule.Schedule {
 		out.Participants = append(out.Participants, formatUUID(id))
 	}
 	return out
+}
+
+func toScheduleLayers(rows []sqlc.ScheduleLayer) []schedule.Layer {
+	out := make([]schedule.Layer, 0, len(rows))
+	for _, row := range rows {
+		item := toRotateSchedule(sqlc.Schedule{
+			Rotation:      row.Rotation,
+			IntervalHours: row.IntervalHours,
+			Participants:  row.Participants,
+			StartsAt:      row.StartsAt,
+		})
+		out = append(out, schedule.Layer{
+			Name:        row.Name,
+			Schedule:    item,
+			StartHour:   int(row.StartHour),
+			EndHour:     int(row.EndHour),
+			WeekdayMask: int(row.WeekdayMask),
+		})
+	}
+	return out
+}
+
+func containsString(items []string, want string) bool {
+	for _, item := range items {
+		if item == want {
+			return true
+		}
+	}
+	return false
+}
+
+func hoursCover(start, end string, now time.Time) bool {
+	if start == "" || end == "" {
+		return true
+	}
+	current := now.Format("15:04")
+	if start <= end {
+		return current >= start && current < end
+	}
+	return current >= start || current < end
 }
 
 // toRotateOverrides 把换班记录转成 rotate 包使用的 Override 列表。

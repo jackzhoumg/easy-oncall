@@ -196,6 +196,32 @@ func (q *Queries) ListTeams(ctx context.Context, arg ListTeamsParams) ([]Team, e
 	return items, nil
 }
 
+const listUserIDsByTeamIDs = `-- name: ListUserIDsByTeamIDs :many
+select distinct user_id from team_members
+where team_id = any($1::uuid[])
+order by user_id
+`
+
+func (q *Queries) ListUserIDsByTeamIDs(ctx context.Context, dollar_1 []pgtype.UUID) ([]pgtype.UUID, error) {
+	rows, err := q.db.Query(ctx, listUserIDsByTeamIDs, dollar_1)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []pgtype.UUID
+	for rows.Next() {
+		var user_id pgtype.UUID
+		if err := rows.Scan(&user_id); err != nil {
+			return nil, err
+		}
+		items = append(items, user_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const touchTeam = `-- name: TouchTeam :exec
 update teams set updated_at = now() where id = $1
 `

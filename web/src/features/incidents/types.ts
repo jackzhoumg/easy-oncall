@@ -40,6 +40,8 @@ export type IncidentAlert = {
   title: string;
   severity: string;
   status: string;
+  integration_id?: string;
+  integration_name?: string;
 };
 
 /** 知识库推荐。故障详情按服务和标签匹配后附在抽屉里。 */
@@ -98,11 +100,33 @@ export const eventLabel: Record<string, string> = {
   comment: "评论",
   escalate: "升级",
   notify: "通知",
+  notified: "已通知",
+  notify_failed: "通知失败",
+  notify_fallback: "通知改走群",
+  escalation_started: "开始升级",
+  escalation_exhausted: "升级耗尽",
+  no_notify_target: "无人可通知",
   inhibited: "被抑制",
   silence_hit: "命中静默",
   suppressed: "已抑制",
   unsuppressed: "解除抑制",
 };
+
+/** 故障从创建到关闭（或此刻）持续了多久，给现场页看处理是否拖太久。 */
+export function incidentDuration(createdAt?: string, resolvedAt?: string, now = Date.now()) {
+  if (!createdAt) return "—";
+  const start = new Date(createdAt).getTime();
+  if (Number.isNaN(start)) return "—";
+  const end = resolvedAt ? new Date(resolvedAt).getTime() : now;
+  if (Number.isNaN(end) || end < start) return "—";
+  const minutes = Math.floor((end - start) / 60000);
+  if (minutes < 60) return `${minutes} 分钟`;
+  const hours = Math.floor(minutes / 60);
+  const rest = minutes % 60;
+  if (hours < 48) return rest ? `${hours} 小时 ${rest} 分钟` : `${hours} 小时`;
+  const days = Math.floor(hours / 24);
+  return `${days} 天 ${hours % 24} 小时`;
+}
 
 /** 旧数据可能没有 version，提交时至少带 1，避免后端当成缺字段。 */
 export function incidentVersion(incident: Pick<Incident, "version">) {
@@ -144,4 +168,19 @@ export function canResolve(status: string) {
 /** 未关闭：值班台“进行中”列表用这个判断，已抑制也算还开着。 */
 export function isOpenIncident(status: string) {
   return status !== "Resolved";
+}
+
+/** 关联告警状态。接口仍是 firing/resolved，抽屉里给值班人看中文。 */
+export function alertStatusLabel(status: string) {
+  if (status === "firing") return "告警中";
+  if (status === "resolved") return "已恢复";
+  return status;
+}
+
+/** 拨测失败标题里的内部错误码翻成值班人能看懂的话。 */
+export function displayIncidentTitle(title: string) {
+  return title
+    .replace("拨测失败：private_target_denied", "拨测失败：内网目标不允许探测")
+    .replace("拨测失败：target_denied", "拨测失败：目标不允许探测")
+    .replace("拨测失败：missing_name", "拨测失败：缺少域名");
 }

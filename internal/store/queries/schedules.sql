@@ -1,6 +1,6 @@
 -- name: CreateSchedule :one
-insert into schedules (name, rotation, interval_hours, participants, starts_at)
-values ($1, $2, $3, $4, $5)
+insert into schedules (name, rotation, interval_hours, participants, starts_at, weekday_mask, handoff_notify)
+values ($1, $2, $3, $4, $5, $6, $7)
 returning *;
 
 -- name: GetSchedule :one
@@ -20,9 +20,38 @@ set name = $2,
     interval_hours = $4,
     participants = $5,
     starts_at = $6,
+    weekday_mask = $7,
+    handoff_notify = $8,
     updated_at = now()
 where id = $1
 returning *;
+
+-- name: ListHandoffSchedules :many
+select * from schedules
+where handoff_notify = true
+order by id;
+
+-- name: MarkScheduleHandoffNotified :exec
+update schedules
+set last_handoff_notified_at = $2,
+    updated_at = now()
+where id = $1;
+
+-- name: CreateScheduleLayer :one
+insert into schedule_layers (
+  schedule_id, name, rotation, interval_hours, participants, starts_at, start_hour, end_hour, weekday_mask
+) values (
+  $1, $2, $3, $4, $5, $6, $7, $8, $9
+)
+returning *;
+
+-- name: ListScheduleLayers :many
+select * from schedule_layers
+where schedule_id = $1
+order by start_hour, id;
+
+-- name: DeleteScheduleLayers :exec
+delete from schedule_layers where schedule_id = $1;
 
 -- name: DeleteSchedule :exec
 delete from schedules where id = $1;

@@ -68,12 +68,34 @@ func (b *Bot) post(ctx context.Context, payload map[string]any) error {
 	return nil
 }
 
-// botText 组装群消息。优先 @ 企业微信 userid，其次手机号，都没有则在文本末尾写显示名。
-func botText(msg notify.Message, followUp bool) map[string]any {
+// botBody 组装值班人能直接处理的群文本：级别、状态、值班人和故障链接。
+func botBody(msg notify.Message, followUp bool) string {
+	if msg.Kind == "test" {
+		content := "Easy Oncall 测试通知\n这个群已经能收到值班呼叫。"
+		if msg.DisplayName != "" {
+			content += "\n测试人: " + msg.DisplayName
+		}
+		return content
+	}
+	if msg.Kind == "handoff" {
+		return msg.Title
+	}
 	content := fmt.Sprintf("[%s] %s\n状态: %s", msg.Severity, msg.Title, notify.StatusLabel(msg.Status))
 	if followUp || msg.Kind == "status" {
 		content = fmt.Sprintf("故障状态变更: %s → %s", msg.Title, notify.StatusLabel(msg.Status))
 	}
+	if msg.DisplayName != "" {
+		content += "\n值班: " + msg.DisplayName
+	}
+	if msg.URL != "" {
+		content += "\n处理: " + msg.URL
+	}
+	return content
+}
+
+// botText 组装群消息。优先 @ 企业微信 userid，其次手机号，都没有则在文本末尾写显示名。
+func botText(msg notify.Message, followUp bool) map[string]any {
+	content := botBody(msg, followUp)
 	text := map[string]any{"content": content}
 	if msg.WeComUserID != "" {
 		text["mentioned_list"] = []string{msg.WeComUserID}

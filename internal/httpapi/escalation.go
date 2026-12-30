@@ -3,6 +3,7 @@ package httpapi
 import (
 	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -35,6 +36,8 @@ type escalationPolicyRequest struct {
 	LoopLastLevel      *bool                   `json:"loop_last_level"`
 	AppChannelID       *string                 `json:"app_channel_id"`
 	GroupChannelID     *string                 `json:"group_channel_id"`
+	NotifyDelaySeconds *int32                  `json:"notify_delay_seconds"`
+	MessageTemplate    *string                 `json:"message_template"`
 	Steps              []escalationStepRequest `json:"steps"`
 }
 
@@ -47,6 +50,8 @@ type escalationPolicyResponse struct {
 	LoopLastLevel      bool                     `json:"loop_last_level"`
 	AppChannelID       string                   `json:"app_channel_id,omitempty"`
 	GroupChannelID     string                   `json:"group_channel_id,omitempty"`
+	NotifyDelaySeconds int32                    `json:"notify_delay_seconds"`
+	MessageTemplate    string                   `json:"message_template,omitempty"`
 	Steps              []escalationStepResponse `json:"steps"`
 }
 
@@ -77,6 +82,8 @@ func (s *Server) policyWithSteps(r *http.Request, policy sqlc.EscalationPolicy) 
 		AckTimeoutSeconds:  policy.AckTimeoutSeconds,
 		AckEscalateSeconds: policy.AckEscalateSeconds,
 		LoopLastLevel:      policy.LoopLastLevel,
+		NotifyDelaySeconds: policy.NotifyDelaySeconds,
+		MessageTemplate:    policy.MessageTemplate,
 		Steps:              out,
 	}
 	if policy.AppChannelID.Valid {
@@ -240,6 +247,29 @@ func (s *Server) handleCreateEscalationPolicy(w http.ResponseWriter, r *http.Req
 		writeError(w, http.StatusBadRequest, "invalid_channel")
 		return
 	}
+	delay := int32(0)
+	if req.NotifyDelaySeconds != nil && *req.NotifyDelaySeconds > 0 {
+		delay = *req.NotifyDelaySeconds
+	}
+	template := ""
+	if req.MessageTemplate != nil {
+		template = strings.TrimSpace(*req.MessageTemplate)
+	}
+	if delay > 0 || template != "" {
+		policy, err = q.UpdateEscalationPolicy(r.Context(), sqlc.UpdateEscalationPolicyParams{
+			ID:                 policy.ID,
+			Name:               policy.Name,
+			AckTimeoutSeconds:  policy.AckTimeoutSeconds,
+			AckEscalateSeconds: policy.AckEscalateSeconds,
+			LoopLastLevel:      policy.LoopLastLevel,
+			NotifyDelaySeconds: delay,
+			MessageTemplate:    template,
+		})
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "internal_error")
+			return
+		}
+	}
 	if err := tx.Commit(r.Context()); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error")
 		return
@@ -335,12 +365,22 @@ func (s *Server) handleUpdateEscalationPolicy(w http.ResponseWriter, r *http.Req
 	}
 	defer tx.Rollback(r.Context())
 	q := s.queries.WithTx(tx)
+	delay := existing.NotifyDelaySeconds
+	if req.NotifyDelaySeconds != nil && *req.NotifyDelaySeconds >= 0 {
+		delay = *req.NotifyDelaySeconds
+	}
+	template := existing.MessageTemplate
+	if req.MessageTemplate != nil {
+		template = strings.TrimSpace(*req.MessageTemplate)
+	}
 	policy, err := q.UpdateEscalationPolicy(r.Context(), sqlc.UpdateEscalationPolicyParams{
 		ID:                 id,
 		Name:               name,
 		AckTimeoutSeconds:  ackTimeout,
 		AckEscalateSeconds: ackEscalate,
 		LoopLastLevel:      loop,
+		NotifyDelaySeconds: delay,
+		MessageTemplate:    template,
 	})
 	if err != nil {
 		if isUniqueViolation(err) {
@@ -461,6 +501,15 @@ func (s *Server) handleDeleteEscalationPolicy(w http.ResponseWriter, r *http.Req
 		return
 	}
 	if n > 0 {
+		writeError(w, http.StatusConflict, "conflict")
+		return
+	}
+	rules, err := s.queries.CountServiceEscalationRulesByPolicy(r.Context(), id)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error")
+		return
+	}
+	if rules > 0 {
 		writeError(w, http.StatusConflict, "conflict")
 		return
 	}

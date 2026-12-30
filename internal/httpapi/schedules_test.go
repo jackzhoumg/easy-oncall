@@ -66,13 +66,25 @@ func TestAdminScheduleCRUDOnCallAndOverrides(t *testing.T) {
 		t.Fatalf("oncall got %d body %s", oncall.Code, oncall.Body.String())
 	}
 	var oncallBody struct {
-		UserID string `json:"user_id"`
+		UserID     string `json:"user_id"`
+		NextUserID string `json:"next_user_id"`
+		HandoffAt  string `json:"handoff_at"`
+		Override   bool   `json:"override"`
 	}
 	if err := json.Unmarshal(oncall.Body.Bytes(), &oncallBody); err != nil {
 		t.Fatal(err)
 	}
 	if oncallBody.UserID != memberID {
 		t.Fatalf("oncall user_id = %s, want member %s", oncallBody.UserID, memberID)
+	}
+	if oncallBody.Override {
+		t.Fatal("rotation oncall should not be marked override")
+	}
+	if oncallBody.NextUserID != adminID {
+		t.Fatalf("next_user_id = %s, want admin %s", oncallBody.NextUserID, adminID)
+	}
+	if oncallBody.HandoffAt == "" {
+		t.Fatal("handoff_at missing")
 	}
 
 	ov := doJSON(t, srv, adminCookie, "POST", "/api/v1/schedules/"+sched.ID+"/overrides", map[string]any{
@@ -99,6 +111,12 @@ func TestAdminScheduleCRUDOnCallAndOverrides(t *testing.T) {
 	}
 	if oncallBody.UserID != adminID {
 		t.Fatalf("overridden oncall user_id = %s, want admin %s", oncallBody.UserID, adminID)
+	}
+	if !oncallBody.Override {
+		t.Fatal("overridden oncall should be marked override")
+	}
+	if oncallBody.NextUserID != memberID {
+		t.Fatalf("after override next_user_id = %s, want member %s", oncallBody.NextUserID, memberID)
 	}
 
 	updated := doJSON(t, srv, adminCookie, "PUT", "/api/v1/schedules/"+sched.ID, map[string]any{

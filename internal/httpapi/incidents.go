@@ -51,11 +51,13 @@ type incidentEventResponse struct {
 
 // incidentAlertResponse 是挂在故障下的一条原始告警摘要。
 type incidentAlertResponse struct {
-	ID          string `json:"id"`
-	Fingerprint string `json:"fingerprint"`
-	Title       string `json:"title"`
-	Severity    string `json:"severity"`
-	Status      string `json:"status"`
+	ID              string `json:"id"`
+	Fingerprint     string `json:"fingerprint"`
+	Title           string `json:"title"`
+	Severity        string `json:"severity"`
+	Status          string `json:"status"`
+	IntegrationID   string `json:"integration_id,omitempty"`
+	IntegrationName string `json:"integration_name,omitempty"`
 }
 
 // incidentDetailResponse 在故障字段之外附带时间线和关联告警。
@@ -126,14 +128,19 @@ func incidentDetail(row sqlc.Incident) incidentResponse {
 // handleListIncidents 分页列出故障，可按服务、严重级别、状态过滤。
 func (s *Server) handleListIncidents(w http.ResponseWriter, r *http.Request) {
 	page := parsePage(r)
-	filters, ok := parseIncidentFilters(w, r)
+	filters, ok := s.parseIncidentFilters(w, r)
 	if !ok {
 		return
 	}
 	total, err := s.queries.CountIncidents(r.Context(), sqlc.CountIncidentsParams{
-		ServiceID: filters.ServiceID,
-		Severity:  filters.Severity,
-		Status:    filters.Status,
+		ServiceID:   filters.ServiceID,
+		Severity:    filters.Severity,
+		Status:      filters.Status,
+		AssigneeID:  filters.AssigneeID,
+		AssigneeIds: filters.AssigneeIDs,
+		Q:           filters.Q,
+		CreatedFrom: filters.CreatedFrom,
+		CreatedTo:   filters.CreatedTo,
 	})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error")
@@ -143,6 +150,11 @@ func (s *Server) handleListIncidents(w http.ResponseWriter, r *http.Request) {
 		ServiceID:   filters.ServiceID,
 		Severity:    filters.Severity,
 		Status:      filters.Status,
+		AssigneeID:  filters.AssigneeID,
+		AssigneeIds: filters.AssigneeIDs,
+		Q:           filters.Q,
+		CreatedFrom: filters.CreatedFrom,
+		CreatedTo:   filters.CreatedTo,
 		LimitCount:  page.Limit,
 		OffsetCount: page.Offset,
 	})
@@ -190,7 +202,7 @@ func (s *Server) handleGetIncident(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, incidentDetailResponse{
 		incidentResponse: detail,
 		Events:           incidentEventsDetail(events),
-		Alerts:           incidentAlertsDetail(alerts),
+		Alerts:           s.incidentAlertsDetail(r, alerts),
 		Recommendations:  s.recommendKB(r, row, alerts),
 	})
 }
@@ -630,13 +642,18 @@ func (s *Server) handleCommentIncident(w http.ResponseWriter, r *http.Request) {
 
 // incidentFilters 是列表查询的可选过滤条件。Valid 为 false 表示该条件未传。
 type incidentFilters struct {
-	ServiceID pgtype.UUID
-	Severity  pgtype.Text
-	Status    pgtype.Text
+	ServiceID   pgtype.UUID
+	Severity    pgtype.Text
+	Status      pgtype.Text
+	AssigneeID  pgtype.UUID
+	AssigneeIDs []pgtype.UUID
+	Q           pgtype.Text
+	CreatedFrom pgtype.Timestamptz
+	CreatedTo   pgtype.Timestamptz
 }
 
 // parseIncidentFilters 解析 service_id / service、severity、status。非法值直接写 400 并返回 false。
-func parseIncidentFilters(w http.ResponseWriter, r *http.Request) (incidentFilters, bool) {
+func (s *Server) parseIncidentFilters(w http.ResponseWriter, r *http.Request) (incidentFilters, bool) {
 	var filters incidentFilters
 	if raw := strings.TrimSpace(r.URL.Query().Get("service_id")); raw != "" {
 		id, err := parseUUID(raw)
@@ -670,7 +687,54 @@ func parseIncidentFilters(w http.ResponseWriter, r *http.Request) (incidentFilte
 			return incidentFilters{}, false
 		}
 	}
+	if raw := strings.TrimSpace(r.URL.Query().Get("q")); raw != "" {
+		filters.Q = pgtype.Text{String: raw, Valid: true}
+	}
+	if raw := strings.TrimSpace(r.URL.Query().Get("created_from")); raw != "" {
+		parsed, err := parseTime(raw)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid_time")
+			return incidentFilters{}, false
+		}
+		filters.CreatedFrom = parsed
+	}
+	if raw := strings.TrimSpace(r.URL.Query().Get("created_to")); raw != "" {
+		parsed, err := parseTime(raw)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid_time")
+			return incidentFilters{}, false
+		}
+		filters.CreatedTo = parsed
+	}
+	scope := strings.TrimSpace(r.URL.Query().Get("scope"))
+	user, _ := currentUser(r)
+	switch scope {
+	case "", "all":
+	case "mine":
+		filters.AssigneeID = user.ID
+	case "my_teams":
+		ids, err := s.teamAssigneeIDs(r, user.ID)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "internal_error")
+			return incidentFilters{}, false
+		}
+		filters.AssigneeIDs = ids
+	default:
+		writeError(w, http.StatusBadRequest, "invalid_scope")
+		return incidentFilters{}, false
+	}
 	return filters, true
+}
+
+func (s *Server) teamAssigneeIDs(r *http.Request, userID pgtype.UUID) ([]pgtype.UUID, error) {
+	teamIDs, err := s.queries.ListTeamIDsByUser(r.Context(), userID)
+	if err != nil {
+		return nil, err
+	}
+	if len(teamIDs) == 0 {
+		return []pgtype.UUID{}, nil
+	}
+	return s.queries.ListUserIDsByTeamIDs(r.Context(), teamIDs)
 }
 
 // resolveReassignTarget 解析改派目标：有 schedule_id 则取当前值班人，否则校验 assignee_id 对应用户存在。
@@ -688,7 +752,11 @@ func (s *Server) resolveReassignTarget(r *http.Request, q *sqlc.Queries, req inc
 		if err != nil {
 			return "", err
 		}
-		return schedule.OnCall(toRotateSchedule(row), toRotateOverrides(overrides), time.Now())
+		layers, err := q.ListScheduleLayers(r.Context(), row.ID)
+		if err != nil {
+			return "", err
+		}
+		return schedule.OnCallLayered(toRotateSchedule(row), int(row.WeekdayMask), toRotateLayers(layers), toRotateOverrides(overrides), time.Now())
 	}
 	if req.AssigneeID == "" {
 		return "", errors.New("assignee required")
@@ -842,16 +910,28 @@ func incidentEventsDetail(rows []sqlc.IncidentEvent) []incidentEventResponse {
 }
 
 // incidentAlertsDetail 把关联告警转成 API 响应。
-func incidentAlertsDetail(rows []sqlc.Alert) []incidentAlertResponse {
+func (s *Server) incidentAlertsDetail(r *http.Request, rows []sqlc.Alert) []incidentAlertResponse {
 	out := make([]incidentAlertResponse, 0, len(rows))
+	names := map[string]string{}
 	for _, row := range rows {
-		out = append(out, incidentAlertResponse{
+		item := incidentAlertResponse{
 			ID:          formatUUID(row.ID),
 			Fingerprint: row.Fingerprint,
 			Title:       row.Title,
 			Severity:    row.Severity,
 			Status:      row.Status,
-		})
+		}
+		if row.IntegrationID.Valid {
+			id := formatUUID(row.IntegrationID)
+			item.IntegrationID = id
+			if name, ok := names[id]; ok {
+				item.IntegrationName = name
+			} else if integration, err := s.queries.GetIntegration(r.Context(), row.IntegrationID); err == nil {
+				names[id] = integration.Name
+				item.IntegrationName = integration.Name
+			}
+		}
+		out = append(out, item)
 	}
 	return out
 }

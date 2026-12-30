@@ -247,7 +247,7 @@ func (r *ProbeReconciler) probeImage() string {
 	if v := os.Getenv("EASYONCALL_PROBE_IMAGE"); v != "" {
 		return v
 	}
-	return "easy-oncall-probe:0.5.0"
+	return "easy-oncall-probe:0.6.0"
 }
 
 func probeDeployName(name string) string { return "easy-oncall-probe-" + name }

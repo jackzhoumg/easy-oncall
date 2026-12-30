@@ -24,7 +24,7 @@ export function MonthTimeline({ monthLabel, days, slots, onSelect }: MonthTimeli
 
   return (
     <div className="space-y-3">
-      <h2 className="text-base font-semibold">{monthLabel}</h2>
+      <h2 className="text-sm font-medium">{monthLabel}</h2>
       <div className="grid grid-cols-7 gap-2">
         {weekdays.map((label) => (
           <p key={label} className="px-1 font-data text-xs text-muted-foreground">

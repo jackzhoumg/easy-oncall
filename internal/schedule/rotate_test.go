@@ -30,6 +30,37 @@ func TestWeeklyRotationAndOverride(t *testing.T) {
 	if got != "u1" {
 		t.Fatalf("override got %s", got)
 	}
+
+	next, handoff, err := NextHandoff(s, nil, start.Add(8*24*time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next != "u1" {
+		t.Fatalf("next user %s", next)
+	}
+	want := start.Add(14 * 24 * time.Hour)
+	if !handoff.Equal(want) {
+		t.Fatalf("handoff %s want %s", handoff, want)
+	}
+
+	ov := Override{
+		UserID:   "u1",
+		StartsAt: start.Add(8 * 24 * time.Hour),
+		EndsAt:   start.Add(9 * 24 * time.Hour),
+	}
+	next, handoff, err = NextHandoff(s, []Override{ov}, start.Add(8*24*time.Hour+time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next != "u2" {
+		t.Fatalf("after override next %s", next)
+	}
+	if !handoff.Equal(ov.EndsAt) {
+		t.Fatalf("override handoff %s", handoff)
+	}
+	if CoveringOverride([]Override{ov}, start.Add(8*24*time.Hour+time.Hour)) == nil {
+		t.Fatal("expected covering override")
+	}
 }
 
 func TestDailyRotationEvery24Hours(t *testing.T) {

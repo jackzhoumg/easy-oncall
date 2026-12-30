@@ -13,6 +13,7 @@ import (
 	"github.com/jackzhoumg/easy-oncall/internal/jobs"
 	"github.com/jackzhoumg/easy-oncall/internal/monitor"
 	"github.com/jackzhoumg/easy-oncall/internal/notify/deliver"
+	"github.com/jackzhoumg/easy-oncall/internal/ops"
 	"github.com/jackzhoumg/easy-oncall/internal/report"
 	"github.com/jackzhoumg/easy-oncall/internal/store"
 )
@@ -42,6 +43,8 @@ func main() {
 	engine := escalate.NewEngine(db)
 	engine.SetNotifier(deliver.NewSender(db, []byte(cfg.MasterKey)))
 	runtime := monitor.NewRuntime(db)
+	watcher := ops.NewWatcher(db)
+	watcher.SetNotifier(deliver.NewSender(db, []byte(cfg.MasterKey)))
 
 	// 收到 SIGINT/SIGTERM 后取消 ctx，循环退出。这是优雅停机（graceful shutdown）的最小实现。
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -61,6 +64,12 @@ func main() {
 		}
 		if err := runtime.Tick(ctx); err != nil && ctx.Err() == nil {
 			log.Printf("probe tick: %v", err)
+		}
+		if err := watcher.TickNoEvents(ctx); err != nil && ctx.Err() == nil {
+			log.Printf("integration watch: %v", err)
+		}
+		if err := watcher.TickHandoffs(ctx); err != nil && ctx.Err() == nil {
+			log.Printf("handoff watch: %v", err)
 		}
 		// 周报按 Asia/Shanghai 的上一周生成。周一上午 9 点前先不切周，避免周日晚上的故障被算进新一周。
 		if err := report.MaybeGenerate(ctx, db, time.Now().UTC()); err != nil && ctx.Err() == nil {

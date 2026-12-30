@@ -18,6 +18,35 @@ export function formatShanghai(iso?: string | null) {
   }).format(date);
 }
 
+/** 排班格子用的时分，避免把完整日期堆进每一列。 */
+export function formatShanghaiClock(iso?: string | null) {
+  if (!iso) return "—";
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "—";
+  return new Intl.DateTimeFormat("zh-CN", {
+    timeZone: "Asia/Shanghai",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).format(date);
+}
+
+/** 列表行用的短时间：当天只显示时分，跨天带上月日。 */
+export function formatShanghaiShort(iso?: string | null) {
+  if (!iso) return "—";
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "—";
+  const sameDay = shanghaiDate(date) === shanghaiDate();
+  return new Intl.DateTimeFormat("zh-CN", {
+    timeZone: "Asia/Shanghai",
+    month: sameDay ? undefined : "2-digit",
+    day: sameDay ? undefined : "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).format(date);
+}
+
 // en-CA 的日期格式正好是 YYYY-MM-DD，方便后续按字符串比较“哪一天”。
 const shanghaiDay = new Intl.DateTimeFormat("en-CA", {
   timeZone: "Asia/Shanghai",

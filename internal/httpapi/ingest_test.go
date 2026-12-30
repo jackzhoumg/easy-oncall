@@ -135,6 +135,57 @@ func TestAdminIntegrationCRUDStoresHashAndSuffix(t *testing.T) {
 	}
 }
 
+func TestAdminCanSendIntegrationTestEvent(t *testing.T) {
+	srv := newTestServer(t)
+	adminCookie := login(t, srv, "admin", "admin-pass")
+	created := doJSON(t, srv, adminCookie, "POST", "/api/v1/integrations", map[string]any{
+		"name": "hook-test",
+		"type": "webhook",
+	})
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create got %d body %s", created.Code, created.Body.String())
+	}
+	var body struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(created.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+
+	memberCookie := login(t, srv, "member", "member-pass")
+	denied := doJSON(t, srv, memberCookie, "POST", "/api/v1/integrations/"+body.ID+"/test", map[string]any{})
+	if denied.Code != http.StatusForbidden {
+		t.Fatalf("member test got %d body %s", denied.Code, denied.Body.String())
+	}
+
+	tested := doJSON(t, srv, adminCookie, "POST", "/api/v1/integrations/"+body.ID+"/test", map[string]any{})
+	if tested.Code != http.StatusOK {
+		t.Fatalf("test got %d body %s", tested.Code, tested.Body.String())
+	}
+	var result struct {
+		OK       bool `json:"ok"`
+		Accepted int  `json:"accepted"`
+	}
+	if err := json.Unmarshal(tested.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if !result.OK || result.Accepted < 1 {
+		t.Fatalf("unexpected test result %+v body %s", result, tested.Body.String())
+	}
+
+	got := doJSON(t, srv, adminCookie, "GET", "/api/v1/integrations/"+body.ID, nil)
+	var detail struct {
+		WaitingFirstEvent bool   `json:"waiting_first_event"`
+		LastEventAt       string `json:"last_event_at"`
+	}
+	if err := json.Unmarshal(got.Body.Bytes(), &detail); err != nil {
+		t.Fatal(err)
+	}
+	if detail.WaitingFirstEvent || detail.LastEventAt == "" {
+		t.Fatalf("test event should mark first event, got %+v", detail)
+	}
+}
+
 func TestListIntegrationsOrdersByUpdatedAtDesc(t *testing.T) {
 	srv := newTestServer(t)
 	adminCookie := login(t, srv, "admin", "admin-pass")

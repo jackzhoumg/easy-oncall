@@ -176,6 +176,11 @@ select * from incidents
 where (sqlc.narg(service_id)::uuid is null or service_id = sqlc.narg(service_id))
   and (sqlc.narg(severity)::text is null or severity = sqlc.narg(severity))
   and (sqlc.narg(status)::text is null or status = sqlc.narg(status))
+  and (sqlc.narg(assignee_id)::uuid is null or assignee_id = sqlc.narg(assignee_id))
+  and (sqlc.narg(assignee_ids)::uuid[] is null or assignee_id = any(sqlc.narg(assignee_ids)::uuid[]))
+  and (sqlc.narg(q)::text is null or title ilike '%' || sqlc.narg(q) || '%')
+  and (sqlc.narg(created_from)::timestamptz is null or created_at >= sqlc.narg(created_from))
+  and (sqlc.narg(created_to)::timestamptz is null or created_at <= sqlc.narg(created_to))
 order by updated_at desc, id desc
 limit sqlc.arg(limit_count) offset sqlc.arg(offset_count);
 
@@ -183,7 +188,12 @@ limit sqlc.arg(limit_count) offset sqlc.arg(offset_count);
 select count(*) from incidents
 where (sqlc.narg(service_id)::uuid is null or service_id = sqlc.narg(service_id))
   and (sqlc.narg(severity)::text is null or severity = sqlc.narg(severity))
-  and (sqlc.narg(status)::text is null or status = sqlc.narg(status));
+  and (sqlc.narg(status)::text is null or status = sqlc.narg(status))
+  and (sqlc.narg(assignee_id)::uuid is null or assignee_id = sqlc.narg(assignee_id))
+  and (sqlc.narg(assignee_ids)::uuid[] is null or assignee_id = any(sqlc.narg(assignee_ids)::uuid[]))
+  and (sqlc.narg(q)::text is null or title ilike '%' || sqlc.narg(q) || '%')
+  and (sqlc.narg(created_from)::timestamptz is null or created_at >= sqlc.narg(created_from))
+  and (sqlc.narg(created_to)::timestamptz is null or created_at <= sqlc.narg(created_to));
 
 -- name: UpdateIncidentLocked :one
 update incidents

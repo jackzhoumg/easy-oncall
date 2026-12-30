@@ -14,7 +14,7 @@ func main() {
 	debug := flag.Bool("debug", false, "set to true to run the provider with support for debuggers")
 	flag.Parse()
 	opts := providerserver.ServeOpts{
-		Address: "registry.terraform.io/easy-oncall/easyoncall",
+		Address: "registry.opentofu.org/jackzhoumg/easyoncall",
 		Debug:   *debug,
 	}
 	if err := providerserver.Serve(context.Background(), provider.New, opts); err != nil {

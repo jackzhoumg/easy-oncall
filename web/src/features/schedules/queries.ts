@@ -5,6 +5,7 @@ import type {
   ChannelItem,
   EscalationPolicy,
   ScheduleDetail,
+  ScheduleLayer,
   ScheduleOverride,
   TeamItem,
 } from "@/features/schedules/types";
@@ -34,12 +35,24 @@ export function useOverridesQuery(scheduleId: string | undefined) {
   });
 }
 
-/** 当前值班人。没有选中排班时不发请求。queryKey 与值班台 ["oncall", id] 一致。 */
+/** 某张排班的白班/夜班分层。没有选中排班时不发请求。 */
+export function useScheduleLayersQuery(scheduleId: string | undefined) {
+  return useQuery({
+    queryKey: ["schedule-layers", scheduleId],
+    enabled: Boolean(scheduleId),
+    queryFn: () => apiJson<{ items: ScheduleLayer[] }>(`/api/v1/schedules/${scheduleId}/layers`),
+  });
+}
+
+/** 当前值班、下一班和交接时间。没有选中排班时不发请求。queryKey 与值班台 ["oncall", id] 一致。 */
 export function useScheduleOnCallQuery(scheduleId: string | undefined) {
   return useQuery({
     queryKey: ["oncall", scheduleId],
     enabled: Boolean(scheduleId),
-    queryFn: () => apiJson<{ user_id: string }>(`/api/v1/schedules/${scheduleId}/oncall`),
+    queryFn: () =>
+      apiJson<{ user_id: string; next_user_id?: string; handoff_at?: string; override?: boolean }>(
+        `/api/v1/schedules/${scheduleId}/oncall`,
+      ),
   });
 }
 
@@ -79,6 +92,7 @@ export function useScheduleMutations() {
     await queryClient.invalidateQueries({ queryKey: ["schedules"] });
     await queryClient.invalidateQueries({ queryKey: ["oncall"] });
     await queryClient.invalidateQueries({ queryKey: ["overrides"] });
+    await queryClient.invalidateQueries({ queryKey: ["schedule-layers"] });
   }
 
   const createSchedule = useMutation({
@@ -124,13 +138,22 @@ export function useScheduleMutations() {
     onSuccess: invalidateSchedules,
   });
 
+  const saveLayers = useMutation({
+    mutationFn: ({ scheduleId, items }: { scheduleId: string; items: unknown[] }) =>
+      apiJson<{ items: ScheduleLayer[] }>(`/api/v1/schedules/${scheduleId}/layers`, {
+        method: "PUT",
+        body: JSON.stringify({ items }),
+      }),
+    onSuccess: invalidateSchedules,
+  });
+
   const deleteOverride = useMutation({
     mutationFn: ({ scheduleId, overrideId }: { scheduleId: string; overrideId: string }) =>
       apiJson<void>(`/api/v1/schedules/${scheduleId}/overrides/${overrideId}`, { method: "DELETE" }),
     onSuccess: invalidateSchedules,
   });
 
-  return { createSchedule, updateSchedule, deleteSchedule, createOverride, updateOverride, deleteOverride };
+  return { createSchedule, updateSchedule, deleteSchedule, createOverride, updateOverride, deleteOverride, saveLayers };
 }
 
 /** 升级策略写操作。成功后只 invalidate 策略列表，不影响排班时间轴。 */

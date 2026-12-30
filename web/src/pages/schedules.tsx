@@ -9,6 +9,7 @@ import {
   useEscalationPoliciesQuery,
   useOverridesQuery,
   usePolicyMutations,
+  useScheduleLayersQuery,
   useScheduleListQuery,
   useScheduleMutations,
   useScheduleOnCallQuery,
@@ -31,6 +32,15 @@ import {
 } from "@/lib/time";
 
 const selectClass = "h-8 rounded-lg border border-input bg-background px-2 text-sm";
+const weekdayBits = [
+  { bit: 2, label: "一" },
+  { bit: 4, label: "二" },
+  { bit: 8, label: "三" },
+  { bit: 16, label: "四" },
+  { bit: 32, label: "五" },
+  { bit: 64, label: "六" },
+  { bit: 1, label: "日" },
+];
 
 /** 把排班页加载错误翻译成提示。401/403 和普通失败要分开说，方便值班人知道下一步。 */
 function pageError(error: unknown, loadTitle: string, loadNext: string) {
@@ -106,8 +116,10 @@ export function SchedulesPage() {
   const teamMutations = useTeamMutations();
   const isAdmin = meQuery.data?.role === "admin";
   const [view, setView] = useState<"week" | "month">("week");
-  // useMemo 空依赖：页面打开时锁定“未来 14 天 / 当月”，避免每次渲染都重算日期数组。
-  const weekDays = useMemo(() => nextShanghaiDays(14), []);
+  const [horizon, setHorizon] = useState<7 | 14>(7);
+  const [tab, setTab] = useState<"schedule" | "teams" | "policies">("schedule");
+  // 默认看未来 7 天；需要时再展开到 14 天。月视图仍看当月。
+  const weekDays = useMemo(() => nextShanghaiDays(horizon), [horizon]);
   const monthDays = useMemo(() => shanghaiMonthDays(), []);
   const days = view === "month" ? monthDays : weekDays;
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -117,6 +129,7 @@ export function SchedulesPage() {
   const selected = schedules.find((item) => item.id === activeId) ?? null;
   // 覆盖和当前值班人依赖选中排班；没有 id 时 hooks 内部 enabled: false，不会打空路径。
   const overridesQuery = useOverridesQuery(activeId ?? undefined);
+  const layersQuery = useScheduleLayersQuery(activeId ?? undefined);
   const oncallQuery = useScheduleOnCallQuery(activeId ?? undefined);
 
   // 用户 id → 显示名。时间轴、覆盖列表、团队成员都用这张表，避免到处写 find。
@@ -131,9 +144,15 @@ export function SchedulesPage() {
   // 数据流：排班规则 + 覆盖列表 + 当前视图日期 → 时间轴片段，再给已结束覆盖打上只读标记。
   const slots = useMemo(() => {
     if (!selected) return [];
-    const built = buildTimelineSlots(selected, overridesQuery.data ?? [], days, (userId) => usersById.get(userId) ?? userId);
+    const built = buildTimelineSlots(
+      selected,
+      overridesQuery.data ?? [],
+      days,
+      (userId) => usersById.get(userId) ?? userId,
+      layersQuery.data?.items ?? [],
+    );
     return markEndedSlots(built, overridesQuery.data ?? []);
-  }, [days, overridesQuery.data, selected, usersById]);
+  }, [days, layersQuery.data, overridesQuery.data, selected, usersById]);
 
   const [scheduleForm, setScheduleForm] = useState({
     name: "",
@@ -141,6 +160,8 @@ export function SchedulesPage() {
     interval_hours: "8",
     starts_at: toShanghaiInput(new Date().toISOString()),
     participants: [] as string[],
+    weekday_mask: 127,
+    handoff_notify: false,
   });
   const [editingSchedule, setEditingSchedule] = useState(false);
   const [editingScheduleId, setEditingScheduleId] = useState<string | null>(null);
@@ -158,7 +179,14 @@ export function SchedulesPage() {
     loop_last_level: true,
     app_channel_id: "",
     group_channel_id: "",
+    notify_delay_seconds: "0",
+    message_template: "",
     steps: [emptyStep()] as EscalationStep[],
+  });
+  const [layerDraft, setLayerDraft] = useState({
+    name: "白班",
+    start_hour: "9",
+    end_hour: "21",
   });
   const [overrideNotice, setOverrideNotice] = useState<string | null>(null);
   const [teamForm, setTeamForm] = useState({ id: "", name: "", member_ids: [] as string[] });
@@ -171,6 +199,8 @@ export function SchedulesPage() {
       interval_hours: String(schedule.interval_hours ?? 8),
       starts_at: toShanghaiInput(schedule.starts_at),
       participants: schedule.participants,
+      weekday_mask: schedule.weekday_mask && schedule.weekday_mask > 0 ? schedule.weekday_mask : 127,
+      handoff_notify: Boolean(schedule.handoff_notify),
     });
     setEditingSchedule(true);
     setEditingScheduleId(schedule.id);
@@ -184,6 +214,8 @@ export function SchedulesPage() {
       interval_hours: "8",
       starts_at: toShanghaiInput(new Date().toISOString()),
       participants: [],
+      weekday_mask: 127,
+      handoff_notify: false,
     });
     setEditingSchedule(false);
     setEditingScheduleId(null);
@@ -208,6 +240,8 @@ export function SchedulesPage() {
       participants: scheduleForm.participants,
       // 表单里是上海本地时间，提交前转成 UTC ISO。
       starts_at: fromShanghaiInput(scheduleForm.starts_at),
+      weekday_mask: scheduleForm.weekday_mask,
+      handoff_notify: scheduleForm.handoff_notify,
     };
     if (editingSchedule && editingScheduleId) {
       await mutations.updateSchedule.mutateAsync({ id: editingScheduleId, body });
@@ -308,6 +342,8 @@ export function SchedulesPage() {
       loop_last_level: policy.loop_last_level,
       app_channel_id: policy.app_channel_id ?? "",
       group_channel_id: policy.group_channel_id ?? "",
+      notify_delay_seconds: String(policy.notify_delay_seconds ?? 0),
+      message_template: policy.message_template ?? "",
       steps: policy.steps.length > 0 ? policy.steps : [emptyStep()],
     });
   }
@@ -322,6 +358,8 @@ export function SchedulesPage() {
       loop_last_level: policyForm.loop_last_level,
       app_channel_id: policyForm.app_channel_id,
       group_channel_id: policyForm.group_channel_id,
+      notify_delay_seconds: Number(policyForm.notify_delay_seconds) || 0,
+      message_template: policyForm.message_template.trim(),
       // 提交时按当前数组顺序重写 step_order，避免删除中间一级后序号出现空洞。
       steps: policyForm.steps.map((step, index) => ({
         step_order: index + 1,
@@ -343,6 +381,8 @@ export function SchedulesPage() {
       loop_last_level: true,
       app_channel_id: "",
       group_channel_id: "",
+      notify_delay_seconds: "0",
+      message_template: "",
       steps: [emptyStep()],
     });
   }
@@ -350,6 +390,9 @@ export function SchedulesPage() {
   // 排班和用户名单是时间轴的前置数据；任一失败都挡住主内容，并提供重试。
   const loadError = schedulesQuery.error ?? usersQuery.error;
   const oncallName = oncallQuery.data?.user_id ? (usersById.get(oncallQuery.data.user_id) ?? oncallQuery.data.user_id) : null;
+  const nextOncallName = oncallQuery.data?.next_user_id
+    ? (usersById.get(oncallQuery.data.next_user_id) ?? oncallQuery.data.next_user_id)
+    : null;
   const actionFailed =
     mutations.createSchedule.isError ||
     mutations.updateSchedule.isError ||
@@ -368,15 +411,31 @@ export function SchedulesPage() {
     <section className="space-y-5">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="text-xl font-semibold">排班</h1>
+          <h1 className="text-lg font-medium tracking-tight">排班</h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            周视图覆盖未来 14 天，也可切换月视图。点击某一段即可做临时覆盖。编辑以桌面为主。
+            周视图默认看未来 7 天，也可展开到 14 天或切换月视图。点击某一段即可做临时覆盖。编辑以桌面为主。
           </p>
         </div>
         <p className="font-data text-sm text-muted-foreground">Asia/Shanghai</p>
       </div>
+      <div className="flex flex-wrap gap-2">
+        {[
+          { id: "schedule", label: "值班表" },
+          { id: "teams", label: "团队" },
+          { id: "policies", label: "升级策略" },
+        ].map((item) => (
+          <Button
+            key={item.id}
+            type="button"
+            variant={tab === item.id ? "secondary" : "ghost"}
+            onClick={() => setTab(item.id as "schedule" | "teams" | "policies")}
+          >
+            {item.label}
+          </Button>
+        ))}
+      </div>
 
-      {meQuery.isLoading || schedulesQuery.isLoading ? (
+      {tab === "schedule" && (meQuery.isLoading || schedulesQuery.isLoading) ? (
         <p className="text-sm text-muted-foreground">正在加载排班</p>
       ) : null}
 
@@ -406,10 +465,12 @@ export function SchedulesPage() {
         <StatusNotice title="排班保存失败" nextStep="检查填写内容后重试。若提示冲突，先解除升级策略引用再删除。" />
       ) : null}
 
-      {!loadError && !schedulesQuery.isLoading && schedules.length === 0 ? (
+      {tab === "schedule" && !loadError && !schedulesQuery.isLoading && schedules.length === 0 ? (
         <StatusNotice title="空列表" nextStep={emptyCopy.schedules} />
       ) : null}
 
+      {tab === "schedule" ? (
+      <>
       {/* 排班切换：点名称选中一张表，下面的值班人、时间轴、覆盖都跟着换。 */}
       {schedules.length > 0 ? (
         <div className="flex flex-wrap gap-2">
@@ -429,26 +490,39 @@ export function SchedulesPage() {
       {selected ? (
         <div className="space-y-4">
           {/* 当前值班人来自后端 /oncall，不是前端自己按轮转算，保证和通知目标一致。 */}
-          <div className="rounded-md border border-border bg-card px-4 py-3">
-            <p className="text-xs text-muted-foreground">当前值班人</p>
-            {oncallQuery.isLoading ? (
-              <p className="mt-1 text-sm text-muted-foreground">正在读取值班人</p>
-            ) : oncallQuery.isError && oncallQuery.error instanceof ApiError && oncallQuery.error.status === 400 ? (
-              <StatusNotice
-                title="当前没有值班人"
-                nextStep="排班已存在，但此刻算不出值班人。请管理员检查参与人和开始时间。"
-              />
-            ) : oncallQuery.isError ? (
-              <StatusNotice title="值班人加载失败" nextStep={errorCopy.oncall} />
-            ) : (
-              <p className="mt-1 text-lg font-semibold">{oncallName ?? "—"}</p>
-            )}
-            <p className="mt-2 font-data text-xs text-muted-foreground">
-              {rotationLabel(selected)} · 开始 {formatShanghai(selected.starts_at)}
-            </p>
+          <div className="grid gap-3 md:grid-cols-3">
+            <div className="surface px-5 py-5">
+              <p className="text-xs text-muted-foreground">当前值班人</p>
+              {oncallQuery.isLoading ? (
+                <p className="mt-1 text-sm text-muted-foreground">正在读取值班人</p>
+              ) : oncallQuery.isError && oncallQuery.error instanceof ApiError && oncallQuery.error.status === 400 ? (
+                <StatusNotice
+                  title="当前没有值班人"
+                  nextStep="排班已存在，但此刻算不出值班人。请管理员检查参与人和开始时间。"
+                />
+              ) : oncallQuery.isError ? (
+                <StatusNotice title="值班人加载失败" nextStep={errorCopy.oncall} />
+              ) : (
+                <p className="mt-1 text-lg font-semibold">{oncallName ?? "—"}</p>
+              )}
+              <p className="mt-2 font-data text-xs text-muted-foreground">
+                {oncallQuery.data?.override ? "临时覆盖中 · " : ""}
+                {rotationLabel(selected)} · 开始 {formatShanghai(selected.starts_at)}
+              </p>
+            </div>
+            <div className="surface px-5 py-5">
+              <p className="text-xs text-muted-foreground">下一班</p>
+              <p className="mt-1 text-lg font-semibold">{nextOncallName ?? "—"}</p>
+              <p className="mt-2 text-xs text-muted-foreground">交接后由这位接手。单人排班时可能仍是同一人。</p>
+            </div>
+            <div className="surface px-5 py-5">
+              <p className="text-xs text-muted-foreground">交接时间</p>
+              <p className="mt-1 font-data text-lg font-semibold">{formatShanghai(oncallQuery.data?.handoff_at)}</p>
+              <p className="mt-2 text-xs text-muted-foreground">需要提前换人时，点时间轴做临时覆盖。</p>
+            </div>
           </div>
 
-          {/* 周视图看未来 14 天，月视图看当月；slots 会按 days 重新切段。 */}
+          {/* 周视图默认 7 天，月视图看当月；slots 会按 days 重新切段。 */}
           <div className="flex flex-wrap gap-2">
             <Button type="button" variant={view === "week" ? "default" : "outline"} onClick={() => setView("week")}>
               周视图
@@ -456,6 +530,16 @@ export function SchedulesPage() {
             <Button type="button" variant={view === "month" ? "default" : "outline"} onClick={() => setView("month")}>
               月视图
             </Button>
+            {view === "week" ? (
+              <>
+                <Button type="button" variant={horizon === 7 ? "secondary" : "ghost"} onClick={() => setHorizon(7)}>
+                  近 7 天
+                </Button>
+                <Button type="button" variant={horizon === 14 ? "secondary" : "ghost"} onClick={() => setHorizon(14)}>
+                  近 14 天
+                </Button>
+              </>
+            ) : null}
           </div>
 
           {overridesQuery.isError ? (
@@ -480,11 +564,11 @@ export function SchedulesPage() {
 
           {/* 覆盖列表：已结束的只能看；未结束的管理员可改可删。时间用 formatShanghai 展示。 */}
           <div className="space-y-2">
-            <h2 className="text-base font-semibold">临时覆盖</h2>
+            <h2 className="text-sm font-medium">临时覆盖</h2>
             {(overridesQuery.data ?? []).length === 0 && !overridesQuery.isError ? (
               <StatusNotice title="还没有覆盖" nextStep="点击时间轴上的某一段，指定替班人和时间窗口。" />
             ) : (
-              <ul className="divide-y divide-border rounded-md border border-border bg-card">
+              <ul className="divide-y divide-border surface">
                 {(overridesQuery.data ?? []).map((item) => {
                   const ended = overrideEnded(item);
                   return (
@@ -534,8 +618,8 @@ export function SchedulesPage() {
 
       {/* 覆盖表单：datetime-local 填的是上海本地时间，submitOverride 再转 UTC。 */}
       {overrideDraft && selected ? (
-        <form className="space-y-3 rounded-md border border-border bg-card p-4" onSubmit={(event) => void submitOverride(event)}>
-          <h2 className="text-base font-semibold">{overrideDraft.override ? "修改临时覆盖" : "新建临时覆盖"}</h2>
+        <form className="space-y-3 surface p-4" onSubmit={(event) => void submitOverride(event)}>
+          <h2 className="text-sm font-medium">{overrideDraft.override ? "修改临时覆盖" : "新建临时覆盖"}</h2>
           <div className="grid gap-3 md:grid-cols-3">
             <label className="space-y-1 text-sm">
               替班人
@@ -581,8 +665,8 @@ export function SchedulesPage() {
 
       {/* 排班表单仅管理员可见。参与人顺序即轮转顺序，勾选先后会影响谁先值班。 */}
       {isAdmin ? (
-        <form className="space-y-3 rounded-md border border-border bg-card p-4" onSubmit={(event) => void submitSchedule(event)}>
-          <h2 className="text-base font-semibold">{editingSchedule ? "编辑排班" : "创建排班"}</h2>
+        <form className="space-y-3 surface p-4" onSubmit={(event) => void submitSchedule(event)}>
+          <h2 className="text-sm font-medium">{editingSchedule ? "编辑排班" : "创建排班"}</h2>
           <div className="grid gap-3 md:grid-cols-2">
             <div className="space-y-1">
               <Label htmlFor="schedule-name">名称</Label>
@@ -652,6 +736,34 @@ export function SchedulesPage() {
               ))}
             </div>
           </fieldset>
+          <fieldset className="space-y-2">
+            <legend className="text-sm font-medium">值班日</legend>
+            <div className="flex flex-wrap gap-3">
+              {weekdayBits.map((day) => (
+                <label key={day.bit} className="flex items-center gap-2 text-sm">
+                  <input
+                    type="checkbox"
+                    checked={(scheduleForm.weekday_mask & day.bit) !== 0}
+                    onChange={(event) => {
+                      const next = event.target.checked
+                        ? scheduleForm.weekday_mask | day.bit
+                        : scheduleForm.weekday_mask & ~day.bit;
+                      setScheduleForm({ ...scheduleForm, weekday_mask: next || 127 });
+                    }}
+                  />
+                  周{day.label}
+                </label>
+              ))}
+            </div>
+          </fieldset>
+          <label className="flex items-center gap-2 text-sm">
+            <input
+              type="checkbox"
+              checked={scheduleForm.handoff_notify}
+              onChange={(event) => setScheduleForm({ ...scheduleForm, handoff_notify: event.target.checked })}
+            />
+            交接时通知群渠道
+          </label>
           <div className="flex flex-wrap gap-2">
             <Button type="submit">{editingSchedule ? "保存排班" : "创建排班"}</Button>
             {selected ? (
@@ -677,9 +789,86 @@ export function SchedulesPage() {
         </form>
       ) : null}
 
+      {selected && isAdmin ? (
+        <section className="space-y-3 surface p-4">
+          <h2 className="text-sm font-medium">白班 / 夜班分层</h2>
+          <p className="text-sm text-muted-foreground">小时按 Asia/Shanghai。夜班可写成 21 到 9，跨过午夜。没有命中任何分层的小时，退回整张排班。</p>
+          {(layersQuery.data?.items ?? []).length === 0 ? (
+            <p className="text-sm text-muted-foreground">还没有分层，当前整张排班全天生效。</p>
+          ) : (
+            <ul className="divide-y divide-border">
+              {(layersQuery.data?.items ?? []).map((layer) => (
+                <li key={layer.id ?? layer.name} className="px-3 py-2 text-sm">
+                  {layer.name} · {layer.start_hour}:00–{layer.end_hour}:00
+                </li>
+              ))}
+            </ul>
+          )}
+          <div className="grid gap-3 md:grid-cols-3">
+            <label className="space-y-1 text-sm">
+              分层名称
+              <Input value={layerDraft.name} onChange={(event) => setLayerDraft({ ...layerDraft, name: event.target.value })} />
+            </label>
+            <label className="space-y-1 text-sm">
+              开始小时
+              <Input value={layerDraft.start_hour} onChange={(event) => setLayerDraft({ ...layerDraft, start_hour: event.target.value })} />
+            </label>
+            <label className="space-y-1 text-sm">
+              结束小时
+              <Input value={layerDraft.end_hour} onChange={(event) => setLayerDraft({ ...layerDraft, end_hour: event.target.value })} />
+            </label>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              type="button"
+              onClick={() => {
+                if (!selected) return;
+                const next = [
+                  ...(layersQuery.data?.items ?? []).map((layer) => ({
+                    name: layer.name,
+                    rotation: layer.rotation,
+                    interval_hours: layer.interval_hours,
+                    participants: layer.participants,
+                    starts_at: layer.starts_at,
+                    start_hour: layer.start_hour,
+                    end_hour: layer.end_hour,
+                    weekday_mask: layer.weekday_mask || 127,
+                  })),
+                  {
+                    name: layerDraft.name.trim() || "分层",
+                    rotation: selected.rotation,
+                    interval_hours: selected.interval_hours,
+                    participants: selected.participants,
+                    starts_at: selected.starts_at,
+                    start_hour: Number(layerDraft.start_hour) || 0,
+                    end_hour: Number(layerDraft.end_hour) || 24,
+                    weekday_mask: selected.weekday_mask || 127,
+                  },
+                ];
+                void mutations.saveLayers.mutateAsync({ scheduleId: selected.id, items: next });
+              }}
+            >
+              添加分层
+            </Button>
+            {(layersQuery.data?.items ?? []).length > 0 ? (
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => selected && void mutations.saveLayers.mutateAsync({ scheduleId: selected.id, items: [] })}
+              >
+                清空分层
+              </Button>
+            ) : null}
+          </div>
+        </section>
+      ) : null}
+      </>
+      ) : null}
+
       {/* 团队：升级策略可以把某一级指到团队，所以排班页也要能维护成员。 */}
+      {tab === "teams" ? (
       <section className="space-y-3">
-        <h2 className="text-base font-semibold">团队</h2>
+        <h2 className="text-sm font-medium">团队</h2>
         {teamsQuery.isLoading ? <p className="text-sm text-muted-foreground">正在加载团队</p> : null}
         {teamsQuery.isError ? (
           <StatusNotice title="团队加载失败" nextStep="检查网络后重试，或请管理员确认团队接口可用。" />
@@ -687,7 +876,7 @@ export function SchedulesPage() {
         {(teamsQuery.data?.items ?? []).length === 0 && !teamsQuery.isLoading && !teamsQuery.isError ? (
           <StatusNotice title="还没有团队" nextStep={emptyCopy.teams} />
         ) : (
-          <ul className="divide-y divide-border rounded-md border border-border bg-card">
+          <ul className="divide-y divide-border surface">
             {(teamsQuery.data?.items ?? []).map((team) => (
               <li key={team.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-sm">
                 <div>
@@ -718,8 +907,8 @@ export function SchedulesPage() {
           </ul>
         )}
         {isAdmin ? (
-          <form className="space-y-3 rounded-md border border-border bg-card p-4" onSubmit={(event) => void submitTeam(event)}>
-            <h3 className="text-sm font-semibold">{teamForm.id ? "编辑团队" : "创建团队"}</h3>
+          <form className="space-y-3 surface p-4" onSubmit={(event) => void submitTeam(event)}>
+            <h3 className="text-sm font-medium">{teamForm.id ? "编辑团队" : "创建团队"}</h3>
             <div className="space-y-1">
               <Label htmlFor="team-name">团队名称</Label>
               <Input
@@ -762,17 +951,19 @@ export function SchedulesPage() {
           <StatusNotice title="只读团队" nextStep="团队由管理员维护。需要调整成员时，请联系管理员。" />
         )}
       </section>
+      ) : null}
 
       {/* 升级策略：多级通知对象 + 等待秒数。服务绑定策略后，未认领故障会按级升级。 */}
+      {tab === "policies" ? (
       <section className="space-y-3">
-        <h2 className="text-base font-semibold">升级策略</h2>
+        <h2 className="text-sm font-medium">升级策略</h2>
         {policiesQuery.isError ? (
           <StatusNotice title="升级策略加载失败" nextStep="检查网络后重试，或请管理员确认策略接口可用。" />
         ) : null}
         {(policiesQuery.data?.items ?? []).length === 0 && !policiesQuery.isError ? (
           <StatusNotice title="还没有升级策略" nextStep="请管理员创建至少一级策略，再把它绑到服务上。" />
         ) : (
-          <ul className="divide-y divide-border rounded-md border border-border bg-card">
+          <ul className="divide-y divide-border surface">
             {(policiesQuery.data?.items ?? []).map((policy) => (
               <li key={policy.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-sm">
                 <div>
@@ -801,8 +992,8 @@ export function SchedulesPage() {
         )}
 
         {isAdmin ? (
-          <form className="space-y-3 rounded-md border border-border bg-card p-4" onSubmit={(event) => void submitPolicy(event)}>
-            <h3 className="text-sm font-semibold">{policyForm.id ? "编辑升级策略" : "创建升级策略"}</h3>
+          <form className="space-y-3 surface p-4" onSubmit={(event) => void submitPolicy(event)}>
+            <h3 className="text-sm font-medium">{policyForm.id ? "编辑升级策略" : "创建升级策略"}</h3>
             <div className="grid gap-3 md:grid-cols-2">
               <div className="space-y-1">
                 <Label htmlFor="policy-name">名称</Label>
@@ -841,6 +1032,25 @@ export function SchedulesPage() {
                 />
                 最后一级后再跑一轮
               </label>
+              <div className="space-y-1">
+                <Label htmlFor="notify-delay">通知延迟秒</Label>
+                <Input
+                  id="notify-delay"
+                  className="font-data"
+                  type="number"
+                  value={policyForm.notify_delay_seconds}
+                  onChange={(event) => setPolicyForm({ ...policyForm, notify_delay_seconds: event.target.value })}
+                />
+              </div>
+              <div className="space-y-1 md:col-span-2">
+                <Label htmlFor="message-template">消息模板</Label>
+                <Input
+                  id="message-template"
+                  value={policyForm.message_template}
+                  onChange={(event) => setPolicyForm({ ...policyForm, message_template: event.target.value })}
+                  placeholder="{{title}} {{severity}} {{status}} {{url}}"
+                />
+              </div>
               <label className="space-y-1 text-sm">
                 应用渠道
                 <select
@@ -993,6 +1203,8 @@ export function SchedulesPage() {
                       loop_last_level: true,
                       app_channel_id: "",
                       group_channel_id: "",
+                      notify_delay_seconds: "0",
+                      message_template: "",
                       steps: [emptyStep()],
                     })
                   }
@@ -1004,6 +1216,7 @@ export function SchedulesPage() {
           </form>
         ) : null}
       </section>
+      ) : null}
     </section>
   );
 }

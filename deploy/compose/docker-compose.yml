@@ -44,6 +44,7 @@ services:
     environment:
       EASYONCALL_DATABASE_URL: postgres://easyoncall:easyoncall@postgres:5432/easyoncall?sslmode=disable
       EASYONCALL_MASTER_KEY: "0123456789abcdef0123456789abcdef"
+      EASYONCALL_PUBLIC_URL: http://127.0.0.1:8081
     depends_on:
       postgres:
         condition: service_healthy

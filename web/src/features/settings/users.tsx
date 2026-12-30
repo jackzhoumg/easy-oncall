@@ -107,14 +107,14 @@ export function UsersPanel() {
   return (
     <section className="space-y-3">
       <div>
-        <h2 className="text-base font-semibold">用户绑定</h2>
+        <h2 className="text-sm font-medium">用户绑定</h2>
         <p className="mt-1 text-sm text-muted-foreground">绑定邮箱、企业微信 userid、飞书 open_id 和手机号后，才能匹配公司账号并收到应用私聊或被群机器人 @。</p>
       </div>
       {usersQuery.isLoading ? <p className="text-sm text-muted-foreground">正在加载用户</p> : null}
       {usersQuery.isError ? <StatusNotice title="用户加载失败" nextStep="检查网络后重试，或确认用户接口可用。" /> : null}
       {/* 用户列表：一眼能看出企微 / 飞书 / 手机是否已绑定，没绑就收不到对应通知。 */}
       {items.length > 0 ? (
-        <ul className="divide-y divide-border rounded-md border border-border bg-card">
+        <ul className="divide-y divide-border surface">
           {items.map((item) => (
             <li key={item.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-sm">
               <div>
@@ -137,7 +137,7 @@ export function UsersPanel() {
         <StatusNotice title="还没有用户" nextStep="先创建管理员和值班成员，再绑定 IM 身份。" />
       ) : null}
       {/* 用户表单：新建要填用户名和密码；编辑时用户名不可改。 */}
-      <form className="grid gap-3 rounded-md border border-border bg-card p-4 md:grid-cols-2" onSubmit={(event) => void submit(event)}>
+      <form className="grid gap-3 surface p-4 md:grid-cols-2" onSubmit={(event) => void submit(event)}>
         {!editing ? (
           <div className="space-y-1">
             <Label htmlFor="user-username">用户名</Label>

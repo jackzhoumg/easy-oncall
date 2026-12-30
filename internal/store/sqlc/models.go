@@ -44,6 +44,8 @@ type EscalationPolicy struct {
 	Builtin            bool
 	AppChannelID       pgtype.UUID
 	GroupChannelID     pgtype.UUID
+	NotifyDelaySeconds int32
+	MessageTemplate    string
 }
 
 type EscalationStep struct {
@@ -108,15 +110,33 @@ type InhibitionRule struct {
 }
 
 type Integration struct {
-	ID               pgtype.UUID
-	Name             string
-	Type             string
-	KeyHash          string
-	KeySuffix        string
-	DefaultServiceID pgtype.UUID
-	Enabled          bool
-	CreatedAt        pgtype.Timestamptz
-	UpdatedAt        pgtype.Timestamptz
+	ID                  pgtype.UUID
+	Name                string
+	Type                string
+	KeyHash             string
+	KeySuffix           string
+	DefaultServiceID    pgtype.UUID
+	Enabled             bool
+	CreatedAt           pgtype.Timestamptz
+	UpdatedAt           pgtype.Timestamptz
+	Source              string
+	LastEventAt         pgtype.Timestamptz
+	FirstEventAt        pgtype.Timestamptz
+	NoEventAfterSeconds int32
+	ExtraLabels         []byte
+	FieldMapping        []byte
+	DropMatchers        []byte
+	NoEventOpen         bool
+}
+
+type IntegrationRoute struct {
+	ID            pgtype.UUID
+	IntegrationID pgtype.UUID
+	Priority      int32
+	Matchers      []byte
+	ServiceID     pgtype.UUID
+	CreatedAt     pgtype.Timestamptz
+	UpdatedAt     pgtype.Timestamptz
 }
 
 type Job struct {
@@ -286,12 +306,30 @@ type ProbeTestRequest struct {
 }
 
 type Schedule struct {
+	ID                    pgtype.UUID
+	Name                  string
+	Rotation              string
+	IntervalHours         pgtype.Int4
+	Participants          []pgtype.UUID
+	StartsAt              pgtype.Timestamptz
+	CreatedAt             pgtype.Timestamptz
+	UpdatedAt             pgtype.Timestamptz
+	WeekdayMask           int32
+	HandoffNotify         bool
+	LastHandoffNotifiedAt pgtype.Timestamptz
+}
+
+type ScheduleLayer struct {
 	ID            pgtype.UUID
+	ScheduleID    pgtype.UUID
 	Name          string
 	Rotation      string
 	IntervalHours pgtype.Int4
 	Participants  []pgtype.UUID
 	StartsAt      pgtype.Timestamptz
+	StartHour     int32
+	EndHour       int32
+	WeekdayMask   int32
 	CreatedAt     pgtype.Timestamptz
 	UpdatedAt     pgtype.Timestamptz
 }
@@ -313,6 +351,19 @@ type Service struct {
 	IgnoreLabels           []string
 	CreatedAt              pgtype.Timestamptz
 	UpdatedAt              pgtype.Timestamptz
+}
+
+type ServiceEscalationRule struct {
+	ID              pgtype.UUID
+	ServiceID       pgtype.UUID
+	PolicyID        pgtype.UUID
+	Priority        int32
+	MatchSeverities []string
+	MatchLabels     []byte
+	HoursStart      pgtype.Text
+	HoursEnd        pgtype.Text
+	CreatedAt       pgtype.Timestamptz
+	UpdatedAt       pgtype.Timestamptz
 }
 
 type Session struct {

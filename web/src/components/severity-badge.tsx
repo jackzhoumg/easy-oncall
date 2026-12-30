@@ -1,26 +1,35 @@
-import { Badge } from "@/components/ui/badge";
-
-// P1/P2/P3 用不同颜色，值班人扫一眼就能分出紧急程度。颜色定义在全局 CSS 变量里。
-const severityClass: Record<string, string> = {
-  P1: "border-transparent bg-p1 text-white dark:text-[#3b0a08]",
-  P2: "border-transparent bg-p2 text-white dark:text-[#3a2404]",
-  P3: "border-transparent bg-p3 text-white dark:text-[#041428]",
+const severityDot: Record<string, string> = {
+  P1: "bg-p1",
+  P2: "bg-p2",
+  P3: "bg-p3",
 };
 
-/** 故障级别徽章。只接受已知的 P1/P2/P3，调用方需先做类型收窄。 */
-export function SeverityBadge({ severity }: { severity: "P1" | "P2" | "P3" }) {
+/** 级别用小圆点提示，避免大面积色块。详情里仍可读出 P1/P2/P3。 */
+export function SeverityDot({ severity }: { severity: string }) {
   return (
-    <Badge variant="outline" className={`rounded-sm px-1.5 font-data text-[11px] ${severityClass[severity]}`}>
-      {severity}
-    </Badge>
+    <span
+      className={`inline-block size-2 shrink-0 rounded-full ${severityDot[severity] ?? "bg-muted-foreground"}`}
+      title={severity}
+      aria-label={severity}
+    />
   );
 }
 
-/** 未认领徽章。Triggered 状态的故障需要尽快有人 ack，所以单独标出来。 */
+/** 详情页仍保留级别文字，但改成克制的胶囊，不再铺满高饱和底色。 */
+export function SeverityBadge({ severity }: { severity: "P1" | "P2" | "P3" }) {
+  return (
+    <span className="inline-flex items-center gap-1.5 rounded-full bg-muted px-2 py-0.5 font-data text-[11px] text-muted-foreground">
+      <SeverityDot severity={severity} />
+      {severity}
+    </span>
+  );
+}
+
 export function UnackedBadge() {
   return (
-    <Badge variant="outline" className="rounded-sm border-unacked/30 bg-unacked/12 font-medium text-unacked">
+    <span className="inline-flex items-center gap-1.5 rounded-full bg-muted px-2 py-0.5 text-[11px] text-muted-foreground">
+      <span className="size-1.5 rounded-full bg-unacked" aria-hidden="true" />
       未认领
-    </Badge>
+    </span>
   );
 }

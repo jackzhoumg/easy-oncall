@@ -1,8 +1,6 @@
 import { useState } from "react";
 import { forbiddenCopy, StatusNotice } from "@/components/status-notice";
 import { Button } from "@/components/ui/button";
-import { ChannelsPanel } from "@/features/settings/channels";
-import { IntegrationsPanel } from "@/features/settings/integrations";
 import { ServicesPanel } from "@/features/settings/services";
 import { InhibitionsPanel } from "@/features/settings/inhibitions";
 import { KBPanel } from "@/features/settings/kb";
@@ -14,9 +12,7 @@ import type { SessionUser } from "@/lib/session";
 
 /** 设置页分区。用按钮切换，不写进路由，刷新后回到默认的“接入”。 */
 const sections = [
-  { id: "integrations", label: "接入" },
   { id: "services", label: "服务与路由" },
-  { id: "channels", label: "通知渠道" },
   { id: "users", label: "用户绑定" },
   { id: "oidc", label: "单点登录" },
   { id: "silences", label: "静默" },
@@ -34,14 +30,12 @@ type SectionId = (typeof sections)[number]["id"];
  */
 export function SettingsPage({ user }: { user: SessionUser | null }) {
   const isAdmin = user?.role === "admin";
-  const [section, setSection] = useState<SectionId>("integrations");
-  // 接入密钥只在创建成功后显示一次，所以状态放在页面层，切走分区再回来仍能看到。
-  const [createdKey, setCreatedKey] = useState<string | null>(null);
+  const [section, setSection] = useState<SectionId>("services");
 
   if (!isAdmin) {
     return (
       <section className="space-y-4">
-        <h1 className="text-xl font-semibold">设置</h1>
+        <h1 className="text-lg font-medium tracking-tight">设置</h1>
         <StatusNotice title="无权限" nextStep={forbiddenCopy.settings} />
       </section>
     );
@@ -50,8 +44,8 @@ export function SettingsPage({ user }: { user: SessionUser | null }) {
   return (
     <section className="space-y-5">
       <div>
-        <h1 className="text-xl font-semibold">设置</h1>
-        <p className="mt-1 text-sm text-muted-foreground">设置区与值班台分开。接入配置以桌面为主。</p>
+        <h1 className="text-lg font-medium tracking-tight">设置</h1>
+        <p className="mt-1 text-sm text-muted-foreground">用户、单点登录和静默规则在这里维护。告警源和通知渠道请到集成中心。</p>
       </div>
       {/* 分区切换：一次只挂载当前面板，避免多个设置查询同时打满。桌面用左侧目录，手机仍横排。 */}
       <div className="grid gap-4 lg:grid-cols-[11rem_minmax(0,1fr)]">
@@ -69,16 +63,7 @@ export function SettingsPage({ user }: { user: SessionUser | null }) {
           ))}
         </div>
         <div className="min-w-0">
-      {/* 接入密钥状态放在页面层：切走再回来仍能看到刚创建的一次性 key。 */}
-      {section === "integrations" ? (
-        <IntegrationsPanel
-          createdKey={createdKey}
-          onCreatedKey={setCreatedKey}
-          onDismissCreatedKey={() => setCreatedKey(null)}
-        />
-      ) : null}
       {section === "services" ? <ServicesPanel /> : null}
-      {section === "channels" ? <ChannelsPanel /> : null}
       {section === "users" ? <UsersPanel /> : null}
       {section === "oidc" ? <OIDCPanel /> : null}
       {section === "silences" ? <SilencesPanel /> : null}

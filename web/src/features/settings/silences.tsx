@@ -92,7 +92,7 @@ export function SilencesPanel() {
   return (
     <section className="space-y-3">
       <div>
-        <h2 className="text-base font-semibold">静默</h2>
+        <h2 className="text-sm font-medium">静默</h2>
         <p className="mt-1 text-sm text-muted-foreground">按服务、标签和时间窗口静默。命中后故障记为已抑制，不通知。</p>
       </div>
       {silencesQuery.isError ? <StatusNotice title="静默加载失败" nextStep="检查网络后重试，或确认静默接口可用。" /> : null}
@@ -101,7 +101,7 @@ export function SilencesPanel() {
       ) : null}
       {/* 静默列表：时间用 formatShanghai 展示，和表单的 Asia/Shanghai 约定一致。 */}
       {items.length > 0 ? (
-        <ul className="divide-y divide-border rounded-md border border-border bg-card">
+        <ul className="divide-y divide-border surface">
           {items.map((item) => (
             <li key={item.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-sm">
               <div>
@@ -123,7 +123,7 @@ export function SilencesPanel() {
         </ul>
       ) : null}
       {/* 静默表单：服务可空表示全部服务；matchers 每行一个 key=value。 */}
-      <form className="space-y-3 rounded-md border border-border bg-card p-4" onSubmit={(event) => void submit(event)}>
+      <form className="space-y-3 surface p-4" onSubmit={(event) => void submit(event)}>
         <label className="space-y-1 text-sm">
           服务
           <select

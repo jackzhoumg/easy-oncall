@@ -55,6 +55,18 @@ func New(cfg config.Config, db *store.DB) *Server {
 	}
 }
 
+func (s *Server) withTx(ctx context.Context, fn func(*sqlc.Queries) error) error {
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if err := fn(s.queries.WithTx(tx)); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
 // Handler 注册全部路由。
 // 需要登录的接口包一层 requireAuth / requireAdmin（middleware）。
 // 告警接入和 IM 回调不走用户会话，分别用集成密钥和平台回调令牌鉴权。
@@ -90,6 +102,8 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /api/v1/services/{id}", s.requireAuth(http.HandlerFunc(s.handleGetService)))
 	mux.Handle("PUT /api/v1/services/{id}", s.requireAdmin(http.HandlerFunc(s.handleUpdateService)))
 	mux.Handle("DELETE /api/v1/services/{id}", s.requireAdmin(http.HandlerFunc(s.handleDeleteService)))
+	mux.Handle("GET /api/v1/services/{id}/escalation-rules", s.requireAuth(http.HandlerFunc(s.handleListServiceEscalationRules)))
+	mux.Handle("PUT /api/v1/services/{id}/escalation-rules", s.requireAdmin(http.HandlerFunc(s.handlePutServiceEscalationRules)))
 
 	mux.Handle("GET /api/v1/escalation-policies", s.requireAuth(http.HandlerFunc(s.handleListEscalationPolicies)))
 	mux.Handle("POST /api/v1/escalation-policies", s.requireAdmin(http.HandlerFunc(s.handleCreateEscalationPolicy)))
@@ -102,6 +116,8 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /api/v1/schedules/{id}", s.requireAuth(http.HandlerFunc(s.handleGetSchedule)))
 	mux.Handle("PUT /api/v1/schedules/{id}", s.requireAdmin(http.HandlerFunc(s.handleUpdateSchedule)))
 	mux.Handle("DELETE /api/v1/schedules/{id}", s.requireAdmin(http.HandlerFunc(s.handleDeleteSchedule)))
+	mux.Handle("GET /api/v1/schedules/{id}/layers", s.requireAuth(http.HandlerFunc(s.handleListScheduleLayers)))
+	mux.Handle("PUT /api/v1/schedules/{id}/layers", s.requireAdmin(http.HandlerFunc(s.handlePutScheduleLayers)))
 	mux.Handle("GET /api/v1/schedules/{id}/oncall", s.requireAuth(http.HandlerFunc(s.handleGetOnCall)))
 	mux.Handle("GET /api/v1/schedules/{id}/overrides", s.requireAuth(http.HandlerFunc(s.handleListOverrides)))
 	mux.Handle("POST /api/v1/schedules/{id}/overrides", s.requireAdmin(http.HandlerFunc(s.handleCreateOverride)))
@@ -126,6 +142,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /api/v1/integrations/{id}", s.requireAuth(http.HandlerFunc(s.handleGetIntegration)))
 	mux.Handle("PUT /api/v1/integrations/{id}", s.requireAdmin(http.HandlerFunc(s.handleUpdateIntegration)))
 	mux.Handle("DELETE /api/v1/integrations/{id}", s.requireAdmin(http.HandlerFunc(s.handleDeleteIntegration)))
+	mux.Handle("POST /api/v1/integrations/{id}/test", s.requireAdmin(http.HandlerFunc(s.handleTestIntegration)))
 
 	mux.HandleFunc("POST /api/v1/integrations/{key}/webhook", s.handleWebhookIngest)
 	mux.HandleFunc("POST /api/v1/integrations/{key}/alertmanager", s.handleAlertmanagerIngest)
@@ -275,6 +292,8 @@ func (s *Server) restoreAdminOnlyPolicyName(ctx context.Context, q *sqlc.Queries
 		AckTimeoutSeconds:  policy.AckTimeoutSeconds,
 		AckEscalateSeconds: policy.AckEscalateSeconds,
 		LoopLastLevel:      policy.LoopLastLevel,
+		NotifyDelaySeconds: policy.NotifyDelaySeconds,
+		MessageTemplate:    policy.MessageTemplate,
 	})
 	if err != nil {
 		if isUniqueViolation(err) {

@@ -73,16 +73,35 @@ select count(*) from incidents
 where ($1::uuid is null or service_id = $1)
   and ($2::text is null or severity = $2)
   and ($3::text is null or status = $3)
+  and ($4::uuid is null or assignee_id = $4)
+  and ($5::uuid[] is null or assignee_id = any($5::uuid[]))
+  and ($6::text is null or title ilike '%' || $6 || '%')
+  and ($7::timestamptz is null or created_at >= $7)
+  and ($8::timestamptz is null or created_at <= $8)
 `
 
 type CountIncidentsParams struct {
-	ServiceID pgtype.UUID
-	Severity  pgtype.Text
-	Status    pgtype.Text
+	ServiceID   pgtype.UUID
+	Severity    pgtype.Text
+	Status      pgtype.Text
+	AssigneeID  pgtype.UUID
+	AssigneeIds []pgtype.UUID
+	Q           pgtype.Text
+	CreatedFrom pgtype.Timestamptz
+	CreatedTo   pgtype.Timestamptz
 }
 
 func (q *Queries) CountIncidents(ctx context.Context, arg CountIncidentsParams) (int64, error) {
-	row := q.db.QueryRow(ctx, countIncidents, arg.ServiceID, arg.Severity, arg.Status)
+	row := q.db.QueryRow(ctx, countIncidents,
+		arg.ServiceID,
+		arg.Severity,
+		arg.Status,
+		arg.AssigneeID,
+		arg.AssigneeIds,
+		arg.Q,
+		arg.CreatedFrom,
+		arg.CreatedTo,
+	)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -593,14 +612,24 @@ select id, service_id, fingerprint, alert_name, title, severity, status, assigne
 where ($1::uuid is null or service_id = $1)
   and ($2::text is null or severity = $2)
   and ($3::text is null or status = $3)
+  and ($4::uuid is null or assignee_id = $4)
+  and ($5::uuid[] is null or assignee_id = any($5::uuid[]))
+  and ($6::text is null or title ilike '%' || $6 || '%')
+  and ($7::timestamptz is null or created_at >= $7)
+  and ($8::timestamptz is null or created_at <= $8)
 order by updated_at desc, id desc
-limit $4 offset $5
+limit $9 offset $10
 `
 
 type ListIncidentsParams struct {
 	ServiceID   pgtype.UUID
 	Severity    pgtype.Text
 	Status      pgtype.Text
+	AssigneeID  pgtype.UUID
+	AssigneeIds []pgtype.UUID
+	Q           pgtype.Text
+	CreatedFrom pgtype.Timestamptz
+	CreatedTo   pgtype.Timestamptz
 	LimitCount  int32
 	OffsetCount int32
 }
@@ -610,6 +639,11 @@ func (q *Queries) ListIncidents(ctx context.Context, arg ListIncidentsParams) ([
 		arg.ServiceID,
 		arg.Severity,
 		arg.Status,
+		arg.AssigneeID,
+		arg.AssigneeIds,
+		arg.Q,
+		arg.CreatedFrom,
+		arg.CreatedTo,
 		arg.LimitCount,
 		arg.OffsetCount,
 	)

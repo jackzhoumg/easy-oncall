@@ -5,11 +5,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackzhoumg/easy-oncall/internal/crypto"
+	"github.com/jackzhoumg/easy-oncall/internal/escalate"
 	"github.com/jackzhoumg/easy-oncall/internal/notify"
 	"github.com/jackzhoumg/easy-oncall/internal/notify/feishu"
 	"github.com/jackzhoumg/easy-oncall/internal/notify/wecom"
@@ -34,6 +37,7 @@ type Sender struct {
 	queries     *sqlc.Queries
 	key         []byte
 	client      *http.Client
+	publicURL   string
 	RetryDelays []time.Duration
 }
 
@@ -44,8 +48,17 @@ func NewSender(db *store.DB, key []byte) *Sender {
 		queries:     sqlc.New(db),
 		key:         key,
 		client:      notify.HTTPClient(nil),
+		publicURL:   strings.TrimRight(strings.TrimSpace(os.Getenv("EASYONCALL_PUBLIC_URL")), "/"),
 		RetryDelays: []time.Duration{time.Second, 2 * time.Second, 4 * time.Second},
 	}
+}
+
+// incidentURL 拼出控制台里的故障现场页。没有 PUBLIC_URL 时不写链接，避免发出打不开的地址。
+func (s *Sender) incidentURL(incidentID string) string {
+	if s.publicURL == "" || incidentID == "" {
+		return ""
+	}
+	return s.publicURL + "/incidents/" + incidentID
 }
 
 // RetryDelay 按尝试次数取退避时间，超出列表后固定用最后一档。这是指数退避的简化版。
@@ -122,15 +135,12 @@ func (s *Sender) sendToUser(ctx context.Context, payload NotifyPayload) error {
 	if err != nil {
 		return err
 	}
-	svc, err := s.queries.GetService(ctx, inc.ServiceID)
+	policy, err := escalate.ResolveIncidentPolicy(ctx, s.queries, inc, time.Now().UTC())
 	if err != nil {
 		return err
 	}
-	policy, err := s.queries.GetEscalationPolicy(ctx, svc.EscalationPolicyID)
-	if err != nil {
-		return err
-	}
-	msg := messageFrom(inc, user)
+	msg := s.messageFrom(inc, user)
+	msg.Title = applyMessageTemplate(policy.MessageTemplate, inc, msg.URL)
 	appCh, groupCh, err := s.policyChannels(ctx, policy)
 	if err != nil {
 		return err
@@ -226,11 +236,7 @@ func (s *Sender) SyncIncident(ctx context.Context, incidentID string) error {
 	if err != nil {
 		return err
 	}
-	svc, err := s.queries.GetService(ctx, inc.ServiceID)
-	if err != nil {
-		return err
-	}
-	policy, err := s.queries.GetEscalationPolicy(ctx, svc.EscalationPolicyID)
+	policy, err := escalate.ResolveIncidentPolicy(ctx, s.queries, inc, time.Now().UTC())
 	if err != nil {
 		return err
 	}
@@ -261,7 +267,7 @@ func (s *Sender) SyncIncident(ctx context.Context, incidentID string) error {
 		if err != nil {
 			continue
 		}
-		msg := messageFrom(inc, user)
+		msg := s.messageFrom(inc, user)
 		msg.Kind = "status"
 		if d.ExternalID.Valid {
 			msg.ExternalID = d.ExternalID.String
@@ -279,7 +285,7 @@ func (s *Sender) SyncIncident(ctx context.Context, incidentID string) error {
 	for _, ch := range groupChs {
 		channel, err := s.openChannel(ch)
 		if err == nil {
-			msg := notifyStatusMessage(inc)
+			msg := s.notifyStatusMessage(inc)
 			_ = channel.Update(ctx, msg)
 		}
 	}
@@ -523,10 +529,25 @@ func (s *Sender) writeEvent(ctx context.Context, incidentID, action string, deta
 	return err
 }
 
+func applyMessageTemplate(template string, inc sqlc.Incident, url string) string {
+	template = strings.TrimSpace(template)
+	if template == "" {
+		return inc.Title
+	}
+	replacer := strings.NewReplacer(
+		"{{title}}", inc.Title,
+		"{{severity}}", inc.Severity,
+		"{{status}}", inc.Status,
+		"{{url}}", url,
+	)
+	return replacer.Replace(template)
+}
+
 // messageFrom 把故障和目标用户组装成渠道无关的 Message。Version 会写进卡片按钮，回调时做乐观锁。
-func messageFrom(inc sqlc.Incident, user sqlc.User) notify.Message {
+func (s *Sender) messageFrom(inc sqlc.Incident, user sqlc.User) notify.Message {
+	id := formatUUID(inc.ID)
 	return notify.Message{
-		IncidentID:   formatUUID(inc.ID),
+		IncidentID:   id,
 		Title:        inc.Title,
 		Severity:     inc.Severity,
 		Status:       inc.Status,
@@ -536,18 +557,21 @@ func messageFrom(inc sqlc.Incident, user sqlc.User) notify.Message {
 		FeishuOpenID: textOrEmpty(user.FeishuOpenID),
 		Phone:        textOrEmpty(user.Phone),
 		DisplayName:  user.DisplayName,
+		URL:          s.incidentURL(id),
 	}
 }
 
 // notifyStatusMessage 组装群状态跟进消息，不针对某个具体用户。
-func notifyStatusMessage(inc sqlc.Incident) notify.Message {
+func (s *Sender) notifyStatusMessage(inc sqlc.Incident) notify.Message {
+	id := formatUUID(inc.ID)
 	return notify.Message{
-		IncidentID: formatUUID(inc.ID),
+		IncidentID: id,
 		Title:      inc.Title,
 		Severity:   inc.Severity,
 		Status:     inc.Status,
 		Version:    int(inc.Version),
 		Kind:       "status",
+		URL:        s.incidentURL(id),
 	}
 }
 
@@ -597,6 +621,28 @@ func formatUUID(id pgtype.UUID) string {
 	}
 	b := id.Bytes
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
+}
+
+// SendHandoff 把换班提醒发到第一个已启用的群机器人。没有群渠道时直接返回。
+func (s *Sender) SendHandoff(ctx context.Context, text string) error {
+	rows, err := s.queries.ListNotificationChannels(ctx, sqlc.ListNotificationChannelsParams{Limit: 100, Offset: 0})
+	if err != nil {
+		return err
+	}
+	for _, row := range rows {
+		if !row.Enabled {
+			continue
+		}
+		if row.Type != "wecom_bot" && row.Type != "feishu_bot" {
+			continue
+		}
+		channel, err := s.openChannel(row)
+		if err != nil {
+			return err
+		}
+		return channel.Send(ctx, notify.Message{Kind: "handoff", Title: text})
+	}
+	return nil
 }
 
 // optionalText 空字符串存成 SQL NULL。

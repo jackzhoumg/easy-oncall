@@ -28,10 +28,13 @@ type statusPageResponse struct {
 }
 
 type statusMonitorBrief struct {
-	Name      string          `json:"name"`
-	Status    string          `json:"status"`
-	Heartbeat []heartbeatBeat `json:"heartbeat"`
-	Events    []statusEvent   `json:"events"`
+	Name          string          `json:"name"`
+	Status        string          `json:"status"`
+	Type          string          `json:"type,omitempty"`
+	LastLatencyMS *int32          `json:"last_latency_ms,omitempty"`
+	Uptime24h     *float64        `json:"uptime_24h,omitempty"`
+	Heartbeat     []heartbeatBeat `json:"heartbeat"`
+	Events        []statusEvent   `json:"events"`
 }
 
 type statusEvent struct {
@@ -192,7 +195,13 @@ func (s *Server) statusPageDetail(r *http.Request, page sqlc.StatusPage, withMon
 			return statusPageResponse{}, err
 		}
 		out.Monitors = append(out.Monitors, statusMonitorBrief{
-			Name: mon.Name, Status: mon.LastStatus, Heartbeat: detail.Heartbeat, Events: s.statusEvents(r, mon.ID),
+			Name:          mon.Name,
+			Status:        mon.LastStatus,
+			Type:          mon.Type,
+			LastLatencyMS: detail.LastLatencyMS,
+			Uptime24h:     detail.Uptime24h,
+			Heartbeat:     detail.Heartbeat,
+			Events:        s.statusEvents(r, mon.ID),
 		})
 	}
 	return out, nil

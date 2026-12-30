@@ -52,7 +52,7 @@ export function IntegrationsPanel({
   return (
     <section className="space-y-3">
       <div>
-        <h2 className="text-base font-semibold">接入</h2>
+        <h2 className="text-sm font-medium">接入</h2>
         <p className="mt-1 text-sm text-muted-foreground">接入配置以桌面为主。列表只显示密钥末尾 4 位。</p>
         <p className="mt-1 text-sm text-muted-foreground">
           Alertmanager 接入地址：<span className="font-data">POST /api/v1/integrations/{"{key}"}/alertmanager</span>
@@ -86,7 +86,7 @@ export function IntegrationsPanel({
 
       {/* 接入列表：可启停或删除。已有告警的接入删除会失败，页面用 StatusNotice 提示。 */}
       {items.length > 0 ? (
-        <ul className="divide-y divide-border rounded-md border border-border bg-card">
+        <ul className="divide-y divide-border surface">
           {items.map((item) => (
             <IntegrationRow
               key={item.id}
@@ -102,7 +102,7 @@ export function IntegrationsPanel({
       ) : null}
 
       {/* 新建接入：Alertmanager 和通用 Webhook 走不同路径，默认服务用于匹配不到路由时的兜底。 */}
-      <form className="grid gap-3 rounded-md border border-border bg-card p-4 md:grid-cols-3" onSubmit={(event) => void submit(event)}>
+      <form className="grid gap-3 surface p-4 md:grid-cols-3" onSubmit={(event) => void submit(event)}>
         <div className="space-y-1">
           <Label htmlFor="integration-name">名称</Label>
           <Input

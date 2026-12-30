@@ -45,9 +45,9 @@ func (q *Queries) CountSchedulesByParticipant(ctx context.Context, dollar_1 pgty
 }
 
 const createSchedule = `-- name: CreateSchedule :one
-insert into schedules (name, rotation, interval_hours, participants, starts_at)
-values ($1, $2, $3, $4, $5)
-returning id, name, rotation, interval_hours, participants, starts_at, created_at, updated_at
+insert into schedules (name, rotation, interval_hours, participants, starts_at, weekday_mask, handoff_notify)
+values ($1, $2, $3, $4, $5, $6, $7)
+returning id, name, rotation, interval_hours, participants, starts_at, created_at, updated_at, weekday_mask, handoff_notify, last_handoff_notified_at
 `
 
 type CreateScheduleParams struct {
@@ -56,6 +56,8 @@ type CreateScheduleParams struct {
 	IntervalHours pgtype.Int4
 	Participants  []pgtype.UUID
 	StartsAt      pgtype.Timestamptz
+	WeekdayMask   int32
+	HandoffNotify bool
 }
 
 func (q *Queries) CreateSchedule(ctx context.Context, arg CreateScheduleParams) (Schedule, error) {
@@ -65,6 +67,8 @@ func (q *Queries) CreateSchedule(ctx context.Context, arg CreateScheduleParams) 
 		arg.IntervalHours,
 		arg.Participants,
 		arg.StartsAt,
+		arg.WeekdayMask,
+		arg.HandoffNotify,
 	)
 	var i Schedule
 	err := row.Scan(
@@ -74,6 +78,60 @@ func (q *Queries) CreateSchedule(ctx context.Context, arg CreateScheduleParams) 
 		&i.IntervalHours,
 		&i.Participants,
 		&i.StartsAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.WeekdayMask,
+		&i.HandoffNotify,
+		&i.LastHandoffNotifiedAt,
+	)
+	return i, err
+}
+
+const createScheduleLayer = `-- name: CreateScheduleLayer :one
+insert into schedule_layers (
+  schedule_id, name, rotation, interval_hours, participants, starts_at, start_hour, end_hour, weekday_mask
+) values (
+  $1, $2, $3, $4, $5, $6, $7, $8, $9
+)
+returning id, schedule_id, name, rotation, interval_hours, participants, starts_at, start_hour, end_hour, weekday_mask, created_at, updated_at
+`
+
+type CreateScheduleLayerParams struct {
+	ScheduleID    pgtype.UUID
+	Name          string
+	Rotation      string
+	IntervalHours pgtype.Int4
+	Participants  []pgtype.UUID
+	StartsAt      pgtype.Timestamptz
+	StartHour     int32
+	EndHour       int32
+	WeekdayMask   int32
+}
+
+func (q *Queries) CreateScheduleLayer(ctx context.Context, arg CreateScheduleLayerParams) (ScheduleLayer, error) {
+	row := q.db.QueryRow(ctx, createScheduleLayer,
+		arg.ScheduleID,
+		arg.Name,
+		arg.Rotation,
+		arg.IntervalHours,
+		arg.Participants,
+		arg.StartsAt,
+		arg.StartHour,
+		arg.EndHour,
+		arg.WeekdayMask,
+	)
+	var i ScheduleLayer
+	err := row.Scan(
+		&i.ID,
+		&i.ScheduleID,
+		&i.Name,
+		&i.Rotation,
+		&i.IntervalHours,
+		&i.Participants,
+		&i.StartsAt,
+		&i.StartHour,
+		&i.EndHour,
+		&i.WeekdayMask,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 	)
@@ -121,6 +179,15 @@ func (q *Queries) DeleteSchedule(ctx context.Context, id pgtype.UUID) error {
 	return err
 }
 
+const deleteScheduleLayers = `-- name: DeleteScheduleLayers :exec
+delete from schedule_layers where schedule_id = $1
+`
+
+func (q *Queries) DeleteScheduleLayers(ctx context.Context, scheduleID pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, deleteScheduleLayers, scheduleID)
+	return err
+}
+
 const deleteScheduleOverride = `-- name: DeleteScheduleOverride :exec
 delete from schedule_overrides where id = $1 and schedule_id = $2
 `
@@ -136,7 +203,7 @@ func (q *Queries) DeleteScheduleOverride(ctx context.Context, arg DeleteSchedule
 }
 
 const getSchedule = `-- name: GetSchedule :one
-select id, name, rotation, interval_hours, participants, starts_at, created_at, updated_at from schedules where id = $1
+select id, name, rotation, interval_hours, participants, starts_at, created_at, updated_at, weekday_mask, handoff_notify, last_handoff_notified_at from schedules where id = $1
 `
 
 func (q *Queries) GetSchedule(ctx context.Context, id pgtype.UUID) (Schedule, error) {
@@ -151,6 +218,9 @@ func (q *Queries) GetSchedule(ctx context.Context, id pgtype.UUID) (Schedule, er
 		&i.StartsAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.WeekdayMask,
+		&i.HandoffNotify,
+		&i.LastHandoffNotifiedAt,
 	)
 	return i, err
 }
@@ -176,6 +246,83 @@ func (q *Queries) GetScheduleOverride(ctx context.Context, arg GetScheduleOverri
 		&i.CreatedAt,
 	)
 	return i, err
+}
+
+const listHandoffSchedules = `-- name: ListHandoffSchedules :many
+select id, name, rotation, interval_hours, participants, starts_at, created_at, updated_at, weekday_mask, handoff_notify, last_handoff_notified_at from schedules
+where handoff_notify = true
+order by id
+`
+
+func (q *Queries) ListHandoffSchedules(ctx context.Context) ([]Schedule, error) {
+	rows, err := q.db.Query(ctx, listHandoffSchedules)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Schedule
+	for rows.Next() {
+		var i Schedule
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.Rotation,
+			&i.IntervalHours,
+			&i.Participants,
+			&i.StartsAt,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.WeekdayMask,
+			&i.HandoffNotify,
+			&i.LastHandoffNotifiedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listScheduleLayers = `-- name: ListScheduleLayers :many
+select id, schedule_id, name, rotation, interval_hours, participants, starts_at, start_hour, end_hour, weekday_mask, created_at, updated_at from schedule_layers
+where schedule_id = $1
+order by start_hour, id
+`
+
+func (q *Queries) ListScheduleLayers(ctx context.Context, scheduleID pgtype.UUID) ([]ScheduleLayer, error) {
+	rows, err := q.db.Query(ctx, listScheduleLayers, scheduleID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ScheduleLayer
+	for rows.Next() {
+		var i ScheduleLayer
+		if err := rows.Scan(
+			&i.ID,
+			&i.ScheduleID,
+			&i.Name,
+			&i.Rotation,
+			&i.IntervalHours,
+			&i.Participants,
+			&i.StartsAt,
+			&i.StartHour,
+			&i.EndHour,
+			&i.WeekdayMask,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listScheduleOverrides = `-- name: ListScheduleOverrides :many
@@ -210,7 +357,7 @@ func (q *Queries) ListScheduleOverrides(ctx context.Context, scheduleID pgtype.U
 }
 
 const listSchedules = `-- name: ListSchedules :many
-select id, name, rotation, interval_hours, participants, starts_at, created_at, updated_at from schedules order by updated_at desc, id desc
+select id, name, rotation, interval_hours, participants, starts_at, created_at, updated_at, weekday_mask, handoff_notify, last_handoff_notified_at from schedules order by updated_at desc, id desc
 limit $1 offset $2
 `
 
@@ -237,6 +384,9 @@ func (q *Queries) ListSchedules(ctx context.Context, arg ListSchedulesParams) ([
 			&i.StartsAt,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.WeekdayMask,
+			&i.HandoffNotify,
+			&i.LastHandoffNotifiedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -248,6 +398,23 @@ func (q *Queries) ListSchedules(ctx context.Context, arg ListSchedulesParams) ([
 	return items, nil
 }
 
+const markScheduleHandoffNotified = `-- name: MarkScheduleHandoffNotified :exec
+update schedules
+set last_handoff_notified_at = $2,
+    updated_at = now()
+where id = $1
+`
+
+type MarkScheduleHandoffNotifiedParams struct {
+	ID                    pgtype.UUID
+	LastHandoffNotifiedAt pgtype.Timestamptz
+}
+
+func (q *Queries) MarkScheduleHandoffNotified(ctx context.Context, arg MarkScheduleHandoffNotifiedParams) error {
+	_, err := q.db.Exec(ctx, markScheduleHandoffNotified, arg.ID, arg.LastHandoffNotifiedAt)
+	return err
+}
+
 const updateSchedule = `-- name: UpdateSchedule :one
 update schedules
 set name = $2,
@@ -255,9 +422,11 @@ set name = $2,
     interval_hours = $4,
     participants = $5,
     starts_at = $6,
+    weekday_mask = $7,
+    handoff_notify = $8,
     updated_at = now()
 where id = $1
-returning id, name, rotation, interval_hours, participants, starts_at, created_at, updated_at
+returning id, name, rotation, interval_hours, participants, starts_at, created_at, updated_at, weekday_mask, handoff_notify, last_handoff_notified_at
 `
 
 type UpdateScheduleParams struct {
@@ -267,6 +436,8 @@ type UpdateScheduleParams struct {
 	IntervalHours pgtype.Int4
 	Participants  []pgtype.UUID
 	StartsAt      pgtype.Timestamptz
+	WeekdayMask   int32
+	HandoffNotify bool
 }
 
 func (q *Queries) UpdateSchedule(ctx context.Context, arg UpdateScheduleParams) (Schedule, error) {
@@ -277,6 +448,8 @@ func (q *Queries) UpdateSchedule(ctx context.Context, arg UpdateScheduleParams) 
 		arg.IntervalHours,
 		arg.Participants,
 		arg.StartsAt,
+		arg.WeekdayMask,
+		arg.HandoffNotify,
 	)
 	var i Schedule
 	err := row.Scan(
@@ -288,6 +461,9 @@ func (q *Queries) UpdateSchedule(ctx context.Context, arg UpdateScheduleParams) 
 		&i.StartsAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.WeekdayMask,
+		&i.HandoffNotify,
+		&i.LastHandoffNotifiedAt,
 	)
 	return i, err
 }

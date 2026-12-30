@@ -337,7 +337,7 @@ test("placeholder pages show empty next step without claiming load failure", asy
     </MemoryRouter>,
   );
 
-  expect(await screen.findByText("还没有故障。接入告警后，新故障会出现在这里，回到值班台即可处理。")).toBeInTheDocument();
+  expect(await screen.findByText("当前没有未认领故障。把状态改成全部，可以查看已认领和已关闭的记录。")).toBeInTheDocument();
   expect(screen.queryByText("故障列表加载失败。检查网络后重试，或回到值班台看待办。")).not.toBeInTheDocument();
 });
 
@@ -351,7 +351,7 @@ test("restores admin role from /me when sessionStorage is empty", async () => {
   );
 
   expect(await screen.findByRole("heading", { name: "设置" })).toBeInTheDocument();
-  expect(await screen.findByText("还没有接入配置。管理员可在这里添加告警接入、通知渠道和用户。")).toBeInTheDocument();
+  expect(await screen.findByRole("button", { name: "服务与路由" })).toBeInTheDocument();
   expect(screen.queryByText("你没有权限改设置。请联系管理员完成接入、渠道或用户配置。")).not.toBeInTheDocument();
   expect(screen.queryByText("设置加载失败。检查网络后重试，或请管理员确认配置接口可用。")).not.toBeInTheDocument();
 });

@@ -1,4 +1,4 @@
-import { formatShanghai } from "@/lib/time";
+import { formatShanghai, formatShanghaiClock } from "@/lib/time";
 
 /** 时间轴上的一段值班。override 表示临时覆盖，ended 表示覆盖已结束、只读。 */
 export type TimelineSlot = {
@@ -40,36 +40,38 @@ export function WeekTimeline({ days, slots, onSelect }: WeekTimelineProps) {
   return (
     <div className={compact ? undefined : "overflow-x-auto"}>
       <div
-        className={compact ? "grid gap-2" : "grid min-w-[56rem] gap-2"}
+        className={compact ? "grid gap-2" : `grid gap-2 ${days.length > 7 ? "min-w-[84rem]" : "min-w-[56rem]"}`}
         style={{
-          gridTemplateColumns: `repeat(${Math.max(days.length, 1)}, minmax(${compact ? "0" : "7.5rem"}, 1fr))`,
+          gridTemplateColumns: `repeat(${Math.max(days.length, 1)}, minmax(${compact ? "0" : "9rem"}, 1fr))`,
         }}
       >
         {days.map((day) => {
           // 跨午夜的值班段会同时出现在相邻两天，因为按上海日界做交集判断。
           const daySlots = slots.filter((slot) => slotOverlapsDay(slot, day));
           return (
-            <section key={day} className="border border-border bg-card">
-              <h3 className="border-b border-border px-2 py-2 font-data text-xs text-muted-foreground">{day}</h3>
+            <section key={day} className="surface">
+              <h3 className="border-b border-border px-3 py-2.5 font-data text-xs tabular-nums text-muted-foreground">{day}</h3>
               {daySlots.length === 0 ? (
                 <p className="px-2 py-3 text-xs text-muted-foreground">这一天没有值班段。请管理员检查排班开始时间。</p>
               ) : (
                 daySlots.map((slot) => {
                   const content = (
                     <>
-                      <span className="block text-sm font-medium">{slot.user}</span>
-                      {/* 起止时间按 Asia/Shanghai 展示，和排班页其它时间一致。 */}
-                      <span className="mt-1 block font-data text-[11px] text-muted-foreground">
-                        {formatShanghai(slot.start)}
+                      <span className="block text-[13px] font-medium">{slot.user}</span>
+                      {/* 格子里只放时分；完整时间放在 title，避免周视图被日期撑满。 */}
+                      <span
+                        className="mt-1 block font-data text-[11px] tabular-nums text-muted-foreground"
+                        title={`${formatShanghai(slot.start)} – ${formatShanghai(slot.end)}`}
+                      >
+                        {formatShanghaiClock(slot.start)} – {formatShanghaiClock(slot.end)}
                       </span>
-                      <span className="block font-data text-[11px] text-muted-foreground">{formatShanghai(slot.end)}</span>
-                      {slot.override ? <span className="mt-1 block text-xs text-signal">临时覆盖</span> : null}
+                      {slot.override ? <span className="mt-1 block text-xs text-muted-foreground">临时覆盖</span> : null}
                     </>
                   );
                   // 没有 onSelect（非管理员）或覆盖已结束：渲染只读块，不能点进去改。
                   if (!onSelect || slot.ended) {
                     return (
-                      <div key={`${slot.start}-${slot.end}-${slot.user}`} className="border-b border-border px-2 py-2 last:border-b-0">
+                      <div key={`${slot.start}-${slot.end}-${slot.user}`} className="border-b border-border px-3 py-2.5 last:border-b-0">
                         {content}
                         {slot.ended ? <span className="mt-1 block text-xs text-muted-foreground">已结束，只读</span> : null}
                       </div>
@@ -79,7 +81,7 @@ export function WeekTimeline({ days, slots, onSelect }: WeekTimelineProps) {
                     <button
                       key={`${slot.start}-${slot.end}-${slot.user}`}
                       type="button"
-                      className="block w-full border-b border-border px-2 py-2 text-left last:border-b-0 hover:bg-muted"
+                      className="block w-full border-b border-border px-3 py-2.5 text-left last:border-b-0 hover:bg-muted/50"
                       onClick={() => onSelect(slot)}
                     >
                       {content}

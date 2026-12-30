@@ -150,6 +150,76 @@ func TestProbeJobsLastCheckedAtIsRFC3339(t *testing.T) {
 	}
 }
 
+func TestMonitorDetailIncludesLatencyAndUptime(t *testing.T) {
+	srv := newTestServer(t)
+	admin := login(t, srv, "admin", "admin-pass")
+	svc := createService(t, srv, admin)
+	probeRes := doJSON(t, srv, admin, "POST", "/api/v1/probes", map[string]any{"name": "p-uptime", "location": "internal"})
+	var probe struct {
+		ID            string `json:"id"`
+		RegisterToken string `json:"register_token"`
+	}
+	_ = json.Unmarshal(probeRes.Body.Bytes(), &probe)
+	reg := doJSON(t, srv, "", "POST", "/api/v1/probes/register", map[string]any{"token": probe.RegisterToken})
+	var cred struct {
+		Credential string `json:"credential"`
+	}
+	_ = json.Unmarshal(reg.Body.Bytes(), &cred)
+	monRes := doJSON(t, srv, admin, "POST", "/api/v1/monitors", map[string]any{
+		"name": "uptime-api", "type": "http", "service_id": svc, "severity": "P2",
+		"probe_ids": []string{probe.ID}, "spec": map[string]any{"url": "https://example.com"},
+	})
+	var mon struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(monRes.Body.Bytes(), &mon)
+
+	now := time.Now().UTC()
+	for i, ok := range []bool{true, true, false, true} {
+		body := map[string]any{"results": []map[string]any{{
+			"monitor_id": mon.ID, "ok": ok, "latency_ms": 20 + i, "error": map[bool]string{true: "", false: "timeout"}[ok],
+			"checked_at": now.Add(time.Duration(i) * time.Second).Format(time.RFC3339Nano),
+		}}}
+		res := doProbeJSON(t, srv, cred.Credential, "POST", "/api/v1/probes/results", body)
+		if res.Code != http.StatusOK {
+			t.Fatalf("result %d %s", res.Code, res.Body.String())
+		}
+	}
+
+	detail := doJSON(t, srv, admin, "GET", "/api/v1/monitors/"+mon.ID, nil)
+	if detail.Code != http.StatusOK {
+		t.Fatalf("detail %d %s", detail.Code, detail.Body.String())
+	}
+	var payload struct {
+		Uptime24h *float64 `json:"uptime_24h"`
+		Heartbeat []struct {
+			OK        bool  `json:"ok"`
+			LatencyMS int32 `json:"latency_ms"`
+		} `json:"heartbeat"`
+	}
+	if err := json.Unmarshal(detail.Body.Bytes(), &payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload.Uptime24h == nil || *payload.Uptime24h < 74 || *payload.Uptime24h > 76 {
+		t.Fatalf("uptime_24h = %v", payload.Uptime24h)
+	}
+	if len(payload.Heartbeat) != 4 || payload.Heartbeat[0].LatencyMS != 20 || payload.Heartbeat[3].OK != true {
+		t.Fatalf("heartbeat = %+v", payload.Heartbeat)
+	}
+
+	pageRes := doJSON(t, srv, admin, "POST", "/api/v1/status-pages", map[string]any{
+		"name": "demo", "public": true, "monitor_ids": []string{mon.ID},
+	})
+	var page struct {
+		Slug string `json:"slug"`
+	}
+	_ = json.Unmarshal(pageRes.Body.Bytes(), &page)
+	pub := doJSON(t, srv, "", "GET", "/api/v1/public/status-pages/"+page.Slug, nil)
+	if pub.Code != http.StatusOK || !bytes.Contains(pub.Body.Bytes(), []byte(`"uptime_24h"`)) || !bytes.Contains(pub.Body.Bytes(), []byte(`"last_latency_ms"`)) {
+		t.Fatalf("public page %d %s", pub.Code, pub.Body.String())
+	}
+}
+
 func TestConsecutiveFailuresCreateIncident(t *testing.T) {
 	srv := newTestServer(t)
 	admin := login(t, srv, "admin", "admin-pass")

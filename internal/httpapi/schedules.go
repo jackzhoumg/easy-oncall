@@ -18,6 +18,8 @@ type scheduleRequest struct {
 	IntervalHours *int32   `json:"interval_hours"`
 	Participants  []string `json:"participants"`
 	StartsAt      string   `json:"starts_at"`
+	WeekdayMask   *int32   `json:"weekday_mask"`
+	HandoffNotify *bool    `json:"handoff_notify"`
 }
 
 // scheduleResponse 是排班的 JSON 形态。Participants 按轮换顺序排列。
@@ -28,6 +30,8 @@ type scheduleResponse struct {
 	IntervalHours *int32   `json:"interval_hours,omitempty"`
 	Participants  []string `json:"participants"`
 	StartsAt      string   `json:"starts_at"`
+	WeekdayMask   int32    `json:"weekday_mask"`
+	HandoffNotify bool     `json:"handoff_notify"`
 }
 
 // overrideRequest 是临时换班请求，窗口为 [starts_at, ends_at)。
@@ -46,9 +50,12 @@ type overrideResponse struct {
 	EndsAt     string `json:"ends_at"`
 }
 
-// onCallResponse 返回某一时刻的主值班人。
+// onCallResponse 返回某一时刻的主值班人，以及下一班交接信息。
 type onCallResponse struct {
-	UserID string `json:"user_id"`
+	UserID     string `json:"user_id"`
+	NextUserID string `json:"next_user_id,omitempty"`
+	HandoffAt  string `json:"handoff_at,omitempty"`
+	Override   bool   `json:"override"`
 }
 
 // formatTime 把数据库时间格式化成 RFC3339 UTC 字符串；无效时间返回空串。
@@ -90,6 +97,11 @@ func scheduleDetail(row sqlc.Schedule) scheduleResponse {
 		v := row.IntervalHours.Int32
 		resp.IntervalHours = &v
 	}
+	resp.WeekdayMask = row.WeekdayMask
+	if resp.WeekdayMask == 0 {
+		resp.WeekdayMask = 127
+	}
+	resp.HandoffNotify = row.HandoffNotify
 	return resp
 }
 
@@ -226,12 +238,22 @@ func (s *Server) handleCreateSchedule(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_schedule")
 		return
 	}
+	mask := int32(127)
+	if req.WeekdayMask != nil && *req.WeekdayMask > 0 {
+		mask = *req.WeekdayMask
+	}
+	handoff := false
+	if req.HandoffNotify != nil {
+		handoff = *req.HandoffNotify
+	}
 	row, err := s.queries.CreateSchedule(r.Context(), sqlc.CreateScheduleParams{
 		Name:          req.Name,
 		Rotation:      req.Rotation,
 		IntervalHours: interval,
 		Participants:  participants,
 		StartsAt:      startsAt,
+		WeekdayMask:   mask,
+		HandoffNotify: handoff,
 	})
 	if err != nil {
 		if isUniqueViolation(err) {
@@ -329,6 +351,14 @@ func (s *Server) handleUpdateSchedule(w http.ResponseWriter, r *http.Request) {
 		}
 		startsAt = parsed
 	}
+	mask := existing.WeekdayMask
+	if req.WeekdayMask != nil && *req.WeekdayMask > 0 {
+		mask = *req.WeekdayMask
+	}
+	handoff := existing.HandoffNotify
+	if req.HandoffNotify != nil {
+		handoff = *req.HandoffNotify
+	}
 	row, err := s.queries.UpdateSchedule(r.Context(), sqlc.UpdateScheduleParams{
 		ID:            existing.ID,
 		Name:          name,
@@ -336,6 +366,8 @@ func (s *Server) handleUpdateSchedule(w http.ResponseWriter, r *http.Request) {
 		IntervalHours: interval,
 		Participants:  participants,
 		StartsAt:      startsAt,
+		WeekdayMask:   mask,
+		HandoffNotify: handoff,
 	})
 	if err != nil {
 		if isUniqueViolation(err) {
@@ -393,13 +425,21 @@ func (s *Server) handleGetOnCall(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal_error")
 		return
 	}
-	// 先看换班窗口，没有命中再按轮换周期取参与人。
-	userID, err := schedule.OnCall(toRotateSchedule(row), toRotateOverrides(overrides), at)
+	rotateOverrides := toRotateOverrides(overrides)
+	userID, nextUser, handoffAt, err := s.layeredOnCall(r, row, overrides, at)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_schedule")
 		return
 	}
-	writeJSON(w, http.StatusOK, onCallResponse{UserID: userID})
+	resp := onCallResponse{
+		UserID:   userID,
+		Override: schedule.CoveringOverride(rotateOverrides, at) != nil,
+	}
+	if nextUser != "" {
+		resp.NextUserID = nextUser
+		resp.HandoffAt = handoffAt.UTC().Format(time.RFC3339)
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 // handleListOverrides 列出某排班下的全部换班记录。

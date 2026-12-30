@@ -27,14 +27,14 @@ export function TokensPanel() {
   return (
     <div className="space-y-4">
       <div>
-        <h2 className="text-base font-semibold">机器令牌</h2>
+        <h2 className="text-sm font-medium">机器令牌</h2>
         <p className="mt-1 text-sm text-muted-foreground">
           给 Terraform 和 Operator 用。请求头写成 <span className="font-data">Authorization: Bearer {"{token}"}</span>
           。明文只显示一次。
         </p>
       </div>
       {created ? (
-        <div className="rounded-lg border border-border bg-muted/40 p-3">
+        <div className="surface bg-muted/40 p-5">
           <p className="text-sm font-medium">令牌只显示这一次</p>
           <p className="mt-1 break-all font-data text-sm">{created}</p>
           <Button type="button" variant="outline" className="mt-2" onClick={() => setCreated(null)}>
@@ -68,7 +68,7 @@ export function TokensPanel() {
 
 function TokenRow({ item, onDelete }: { item: TokenItem; onDelete: () => void }) {
   return (
-    <li className="flex items-center justify-between rounded-lg border border-border px-3 py-2">
+    <li className="flex min-h-[52px] items-center justify-between rounded-lg bg-muted/40 px-4">
       <div>
         <p className="text-sm font-medium">{item.name}</p>
         <p className="font-data text-xs text-muted-foreground">令牌 {maskSuffix(item.token_suffix)}</p>

@@ -45,6 +45,12 @@ function statsError(error: unknown) {
   return { title: "统计加载失败", nextStep: errorCopy.stats };
 }
 
+/** 列表里不铺完整 hash，悬停仍能看到原文，方便对照告警。 */
+function shortFingerprint(value: string) {
+  if (value.length <= 28) return value;
+  return `${value.slice(0, 14)}…${value.slice(-8)}`;
+}
+
 /** 默认窗口：上海时区最近 7 天，结束取明天 00:00，这样“今天”的数据也包含在内。 */
 function defaultRange() {
   const today = shanghaiDate();
@@ -98,7 +104,7 @@ export function StatsPage() {
     <section className="space-y-5">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="text-xl font-semibold">统计</h1>
+          <h1 className="text-lg font-medium tracking-tight">统计</h1>
           <p className="mt-1 text-sm text-muted-foreground">默认最近 7 天，可改时间范围并按服务过滤。</p>
         </div>
         <p className="font-data text-sm text-muted-foreground">Asia/Shanghai</p>
@@ -131,12 +137,12 @@ export function StatsPage() {
         </label>
       </div>
 
-      <section className="surface p-4">
-        <h2 className="text-base font-semibold">周报</h2>
+      <section className="surface p-5">
+        <h2 className="text-sm font-medium">周报</h2>
         <p className="mt-1 text-sm text-muted-foreground">按 Asia/Shanghai 的自然周汇总上一周。打开本页时如果还没有，会自动补生成。</p>
         {weeklyQuery.isLoading ? <p className="mt-3 text-sm text-muted-foreground">正在加载周报</p> : null}
         {weeklyQuery.isError ? <StatusNotice title="周报加载失败" nextStep="检查网络后刷新统计页。" /> : null}
-        <ul className="mt-3 divide-y divide-border border border-border">
+        <ul className="mt-3 divide-y divide-border">
           {(weeklyQuery.data?.items ?? []).map((report) => (
             <li key={report.id} className="px-3 py-2 text-sm">
               <p className="font-data">
@@ -171,26 +177,36 @@ export function StatsPage() {
           {/* 总览指标：告警数、故障数、降噪比、MTTA/MTTR、认领/升级/自动关闭率。 */}
           <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
             {[
-              ["原始 Alert 数", String(data.alert_count)],
-              ["Incident 数", String(data.incident_count)],
-              ["降噪比", formatPercent(data.noise_reduction)],
-              ["MTTA", formatDuration(data.mtta_seconds)],
-              ["MTTR", formatDuration(data.mttr_seconds)],
-              ["认领率", formatPercent(data.ack_rate)],
-              ["升级率", formatPercent(data.escalate_rate)],
-              ["自动关闭率", formatPercent(data.auto_resolve_rate)],
-            ].map(([label, value]) => (
-              <div key={label} className="surface px-4 py-3">
-                <p className="text-xs text-muted-foreground">{label}</p>
-                <p className="mt-1 font-data text-xl">{value}</p>
+              { label: "原始告警数", value: String(data.alert_count) },
+              { label: "故障数", value: String(data.incident_count) },
+              {
+                label: "告警收敛",
+                value: data.alert_count === 0 ? "—" : formatPercent(data.noise_reduction),
+                hint:
+                  data.alert_count === 0
+                    ? "这个窗口没有原始告警。"
+                    : data.incident_count > data.alert_count
+                      ? "故障数多于告警数，常见于手工故障或拨测故障。"
+                      : "告警被合成故障后的收敛比例。",
+              },
+              { label: "MTTA", value: formatDuration(data.mtta_seconds) },
+              { label: "MTTR", value: formatDuration(data.mttr_seconds) },
+              { label: "认领率", value: formatPercent(data.ack_rate) },
+              { label: "升级率", value: formatPercent(data.escalate_rate) },
+              { label: "自动关闭率", value: formatPercent(data.auto_resolve_rate) },
+            ].map((item) => (
+              <div key={item.label} className="surface px-5 py-5">
+                <p className="text-xs text-muted-foreground">{item.label}</p>
+                <p className="mt-1 font-data text-xl tabular-nums">{item.value}</p>
+                {item.hint ? <p className="mt-1 text-xs leading-5 text-muted-foreground">{item.hint}</p> : null}
               </div>
             ))}
           </div>
 
           <div className="grid gap-4 xl:grid-cols-2">
             {/* fingerprint 是告警去重键。次数高说明同类告警反复进来，可回头看聚合窗口和忽略标签。 */}
-            <div className="surface p-4">
-              <h2 className="text-base font-semibold">最吵的 10 个 fingerprint</h2>
+            <div className="surface p-5">
+              <h2 className="text-sm font-medium">最吵的 10 个告警指纹</h2>
               {data.top_fingerprints.length === 0 ? (
                 <p className="mt-2 text-sm text-muted-foreground">这个窗口没有重复告警。换个时间范围或服务再看。</p>
               ) : (
@@ -201,7 +217,7 @@ export function StatsPage() {
                       <XAxis dataKey="fingerprint" hide />
                       <YAxis allowDecimals={false} />
                       <Tooltip />
-                      <Bar dataKey="count" fill="var(--chart-1)" />
+                      <Bar dataKey="count" fill="var(--chart-2)" radius={[4, 4, 0, 0]} />
                     </BarChart>
                   </ResponsiveContainer>
                 </div>
@@ -209,7 +225,9 @@ export function StatsPage() {
               <ul className="mt-3 space-y-1">
                 {data.top_fingerprints.map((item) => (
                   <li key={item.fingerprint} className="flex justify-between gap-3 text-sm">
-                    <span className="truncate font-data">{item.fingerprint}</span>
+                    <span className="truncate font-data" title={item.fingerprint}>
+                      {shortFingerprint(item.fingerprint)}
+                    </span>
                     <span className="font-data">{item.count}</span>
                   </li>
                 ))}
@@ -217,8 +235,8 @@ export function StatsPage() {
             </div>
 
             {/* 按人统计认领次数和平均处理时长，用来看值班负荷是否集中在少数人身上。 */}
-            <div className="surface p-4">
-              <h2 className="text-base font-semibold">每人认领数</h2>
+            <div className="surface p-5">
+              <h2 className="text-sm font-medium">每人认领数</h2>
               {data.user_stats.length === 0 ? (
                 <p className="mt-2 text-sm text-muted-foreground">这个窗口还没有认领记录。处理故障后会出现在这里。</p>
               ) : (
@@ -234,7 +252,7 @@ export function StatsPage() {
                       <XAxis dataKey="name" />
                       <YAxis allowDecimals={false} />
                       <Tooltip />
-                      <Bar dataKey="ack_count" fill="var(--chart-2)" />
+                      <Bar dataKey="ack_count" fill="var(--chart-2)" radius={[4, 4, 0, 0]} />
                     </BarChart>
                   </ResponsiveContainer>
                 </div>

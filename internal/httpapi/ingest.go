@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -46,32 +47,104 @@ func (s *Server) handleIngest(w http.ResponseWriter, r *http.Request, wantType s
 		return
 	}
 
-	// 归一化：不同监控系统的字段名不同，先转成统一 Event，后面的指纹、静默、升级才能共用。
-	var events []ingest.Event
-	if wantType == "webhook" {
-		ev, err := ingest.NormalizeWebhook(payload)
-		if err != nil {
-			writeError(w, http.StatusBadRequest, "invalid_event")
-			return
-		}
-		events = []ingest.Event{ev}
-	} else {
-		normalized, err := ingest.NormalizeAlertmanager(payload)
-		if err != nil {
-			writeError(w, http.StatusBadRequest, "invalid_event")
-			return
-		}
-		events = normalized
+	events, err := normalizeIngestEvents(integration, payload, wantType)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_event")
+		return
 	}
 
-	// 逐条入库并入队 process_alert。Alertmanager 一次 POST 可能带多条 alerts。
+	accepted := 0
 	for _, ev := range events {
-		if err := s.persistAlert(r, integration, ev, wantType); err != nil {
+		dropped, persistErr := s.persistAlert(r, integration, ev, wantType)
+		if persistErr != nil {
 			writeError(w, http.StatusInternalServerError, "internal_error")
 			return
 		}
+		if !dropped {
+			accepted++
+		}
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"status": "accepted"})
+	if err := s.noteIntegrationEvent(r.Context(), integration); err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"status": "accepted", "accepted": accepted})
+}
+
+func (s *Server) noteIntegrationEvent(ctx context.Context, integration sqlc.Integration) error {
+	now := time.Now().UTC()
+	if _, err := s.queries.TouchIntegrationEvent(ctx, sqlc.TouchIntegrationEventParams{
+		ID:          integration.ID,
+		LastEventAt: pgtype.Timestamptz{Time: now, Valid: true},
+	}); err != nil {
+		return err
+	}
+	return s.resolveNoEventIncident(ctx, integration, now)
+}
+
+func (s *Server) resolveNoEventIncident(ctx context.Context, integration sqlc.Integration, now time.Time) error {
+	fingerprint := "no-event:" + formatUUID(integration.ID)
+	inc, err := s.queries.GetIncidentByFingerprint(ctx, fingerprint)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		return err
+	}
+	if inc.Status == "Resolved" {
+		return nil
+	}
+	ts := pgtype.Timestamptz{Time: now, Valid: true}
+	if _, err := s.queries.AutoResolveIncident(ctx, sqlc.AutoResolveIncidentParams{
+		ID:         inc.ID,
+		ResolvedAt: ts,
+	}); err != nil {
+		return err
+	}
+	if _, err := s.queries.CreateIncidentEvent(ctx, sqlc.CreateIncidentEventParams{
+		IncidentID: inc.ID,
+		Source:     "system",
+		Action:     "auto_resolved",
+		Detail:     []byte(`{"reason":"integration_event_resumed"}`),
+	}); err != nil {
+		return err
+	}
+	_, err = s.queries.MarkFiringAlertsResolved(ctx, sqlc.MarkFiringAlertsResolvedParams{
+		ServiceID:   inc.ServiceID,
+		Fingerprint: fingerprint,
+		LastSeenAt:  ts,
+	})
+	return err
+}
+
+func normalizeIngestEvents(integration sqlc.Integration, payload any, wantType string) ([]ingest.Event, error) {
+	if wantType == "alertmanager" {
+		return ingest.NormalizeAlertmanager(payload)
+	}
+	switch integration.Source {
+	case "nightingale":
+		ev, err := ingest.NormalizeNightingale(payload)
+		if err != nil {
+			return nil, err
+		}
+		return []ingest.Event{ev}, nil
+	case "zabbix":
+		ev, err := ingest.NormalizeZabbix(payload)
+		if err != nil {
+			return nil, err
+		}
+		return []ingest.Event{ev}, nil
+	default:
+		mapped, err := ingest.ApplyFieldMapping(payload, integration.FieldMapping)
+		if err != nil {
+			return nil, err
+		}
+		ev, err := ingest.NormalizeWebhook(mapped)
+		if err != nil {
+			return nil, err
+		}
+		return []ingest.Event{ev}, nil
+	}
 }
 
 // authenticateIntegration 用集成密钥的 SHA-256 哈希查库。明文密钥只在创建集成时返回一次。
@@ -108,7 +181,16 @@ func integrationKey(r *http.Request) string {
 
 // persistAlert 把归一化事件写入 alerts，并在同一事务里创建 process_alert 任务。
 // 带 event_id 时先查重；唯一约束冲突也视为成功。这是接入层幂等，防止监控系统重试造成重复告警。
-func (s *Server) persistAlert(r *http.Request, integration sqlc.Integration, ev ingest.Event, source string) error {
+func (s *Server) persistAlert(r *http.Request, integration sqlc.Integration, ev ingest.Event, source string) (bool, error) {
+	ev.Labels = ingest.EnrichLabels(ev.Labels, integration.ExtraLabels)
+	dropMatchers, err := ingest.ParseMatchers(integration.DropMatchers)
+	if err != nil {
+		return false, err
+	}
+	if len(dropMatchers) > 0 && ingest.MatchLabels(ev.Labels, dropMatchers) {
+		return true, nil
+	}
+
 	// 幂等：同一集成下相同 event_id 的重试直接当成功，不再插入。
 	if ev.EventID != "" {
 		_, err := s.queries.GetAlertByIntegrationEventID(r.Context(), sqlc.GetAlertByIntegrationEventIDParams{
@@ -116,17 +198,17 @@ func (s *Server) persistAlert(r *http.Request, integration sqlc.Integration, ev 
 			EventID:       pgtype.Text{String: ev.EventID, Valid: true},
 		})
 		if err == nil {
-			return nil
+			return false, nil
 		}
 		if !errors.Is(err, pgx.ErrNoRows) {
-			return err
+			return false, err
 		}
 	}
 
 	// 路由到服务：决定这条告警走哪条升级策略、用哪套 ignore_labels 算指纹。
 	svc, err := s.routeService(r, integration, ev)
 	if err != nil {
-		return err
+		return false, err
 	}
 
 	fingerprint := ev.Fingerprint
@@ -141,11 +223,11 @@ func (s *Server) persistAlert(r *http.Request, integration sqlc.Integration, ev 
 
 	labels, err := json.Marshal(ev.Labels)
 	if err != nil {
-		return err
+		return false, err
 	}
 	annotations, err := json.Marshal(ev.Annotations)
 	if err != nil {
-		return err
+		return false, err
 	}
 	now := time.Now().UTC()
 	startsAt := ev.StartsAt
@@ -156,7 +238,7 @@ func (s *Server) persistAlert(r *http.Request, integration sqlc.Integration, ev 
 	// 告警行和 process_alert 任务必须同一事务提交，避免入库成功但 worker 永远看不到任务。
 	tx, err := s.db.Begin(r.Context())
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer tx.Rollback(r.Context())
 	q := s.queries.WithTx(tx)
@@ -176,14 +258,14 @@ func (s *Server) persistAlert(r *http.Request, integration sqlc.Integration, ev 
 	})
 	if err != nil {
 		if isUniqueViolation(err) && ev.EventID != "" {
-			return nil
+			return false, nil
 		}
-		return err
+		return false, err
 	}
 
 	payload, err := json.Marshal(map[string]string{"alert_id": formatUUID(alert.ID)})
 	if err != nil {
-		return err
+		return false, err
 	}
 	// 入队后由 worker 做静默、去重、聚合、建故障。接入层只负责收下并排队。
 	if _, err := q.CreateJob(r.Context(), sqlc.CreateJobParams{
@@ -192,12 +274,12 @@ func (s *Server) persistAlert(r *http.Request, integration sqlc.Integration, ev 
 		RunAt:     pgtype.Timestamptz{Time: now, Valid: true},
 		UniqueKey: pgtype.Text{},
 	}); err != nil {
-		return err
+		return false, err
 	}
-	return tx.Commit(r.Context())
+	return false, tx.Commit(r.Context())
 }
 
-// routeService 决定告警归属哪个服务：事件里的 service 名 → 集成默认服务 → unrouted 兜底。
+// routeService 决定告警归属哪个服务：事件里的 service 名 → 接入路由规则 → 集成默认服务 → unrouted 兜底。
 func (s *Server) routeService(r *http.Request, integration sqlc.Integration, ev ingest.Event) (sqlc.Service, error) {
 	name := strings.TrimSpace(ev.Service)
 	if name == "" {
@@ -212,6 +294,25 @@ func (s *Server) routeService(r *http.Request, integration sqlc.Integration, ev 
 			return sqlc.Service{}, err
 		}
 		return s.queries.GetServiceByName(r.Context(), unroutedServiceName)
+	}
+	routes, err := s.queries.ListIntegrationRoutes(r.Context(), integration.ID)
+	if err != nil {
+		return sqlc.Service{}, err
+	}
+	for _, route := range routes {
+		matchers, parseErr := ingest.ParseMatchers(route.Matchers)
+		if parseErr != nil {
+			continue
+		}
+		if ingest.MatchLabels(ev.Labels, matchers) {
+			svc, getErr := s.queries.GetService(r.Context(), route.ServiceID)
+			if getErr == nil {
+				return svc, nil
+			}
+			if !errors.Is(getErr, pgx.ErrNoRows) {
+				return sqlc.Service{}, getErr
+			}
+		}
 	}
 	if integration.DefaultServiceID.Valid {
 		svc, err := s.queries.GetService(r.Context(), integration.DefaultServiceID)

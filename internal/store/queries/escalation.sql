@@ -32,9 +32,27 @@ set name = $2,
     ack_timeout_seconds = $3,
     ack_escalate_seconds = $4,
     loop_last_level = $5,
+    notify_delay_seconds = $6,
+    message_template = $7,
     updated_at = now()
 where id = $1
 returning *;
+
+-- name: CreateServiceEscalationRule :one
+insert into service_escalation_rules (
+  service_id, policy_id, priority, match_severities, match_labels, hours_start, hours_end
+) values (
+  $1, $2, $3, $4, $5, $6, $7
+)
+returning *;
+
+-- name: ListServiceEscalationRules :many
+select * from service_escalation_rules
+where service_id = $1
+order by priority, id;
+
+-- name: DeleteServiceEscalationRules :exec
+delete from service_escalation_rules where service_id = $1;
 
 -- name: UpdateEscalationPolicyChannels :one
 update escalation_policies
@@ -66,6 +84,9 @@ where id = $1;
 
 -- name: CountServicesByPolicy :one
 select count(*) from services where escalation_policy_id = $1;
+
+-- name: CountServiceEscalationRulesByPolicy :one
+select count(*) from service_escalation_rules where policy_id = $1;
 
 -- name: CountEscalationStepsByTarget :one
 select count(*) from escalation_steps where target_type = $1 and target_id = $2;

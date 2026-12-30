@@ -27,6 +27,7 @@ type Message struct {
 	ExternalID   string
 	ResponseCode string
 	Kind         string
+	URL          string
 }
 
 // Action 是从 IM 回调里解析出的卡片操作，例如认领、延时、关闭。

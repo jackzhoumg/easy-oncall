@@ -30,6 +30,7 @@ type monitorResponse struct {
 	LastCheckedAt    string          `json:"last_checked_at,omitempty"`
 	ProbeIDs         []string        `json:"probe_ids"`
 	Heartbeat        []heartbeatBeat `json:"heartbeat"`
+	Uptime24h        *float64        `json:"uptime_24h,omitempty"`
 	HeartbeatURL     string          `json:"heartbeat_url,omitempty"`
 	HeartbeatToken   string          `json:"heartbeat_token,omitempty"`
 }
@@ -37,6 +38,8 @@ type monitorResponse struct {
 type heartbeatBeat struct {
 	OK        bool   `json:"ok"`
 	CheckedAt string `json:"checked_at"`
+	LatencyMS int32  `json:"latency_ms"`
+	Error     string `json:"error,omitempty"`
 }
 
 type monitorRequest struct {
@@ -69,14 +72,27 @@ func (s *Server) monitorDetail(r *http.Request, mon sqlc.Monitor) (monitorRespon
 	for _, id := range ids {
 		probeIDs = append(probeIDs, formatUUID(id))
 	}
-	results, err := s.queries.ListRecentMonitorResults(r.Context(), sqlc.ListRecentMonitorResultsParams{MonitorID: mon.ID, Limit: 40})
+	results, err := s.queries.ListRecentMonitorResults(r.Context(), sqlc.ListRecentMonitorResultsParams{MonitorID: mon.ID, Limit: 48})
 	if err != nil {
 		return monitorResponse{}, err
 	}
 	beats := make([]heartbeatBeat, 0, len(results))
 	for i := len(results) - 1; i >= 0; i-- {
-		beats = append(beats, heartbeatBeat{OK: results[i].Ok, CheckedAt: results[i].CheckedAt.Time.UTC().Format(time.RFC3339)})
+		beats = append(beats, heartbeatBeat{
+			OK:        results[i].Ok,
+			CheckedAt: results[i].CheckedAt.Time.UTC().Format(time.RFC3339),
+			LatencyMS: results[i].LatencyMs,
+			Error:     results[i].Error,
+		})
 	}
+	dayResults, err := s.queries.ListMonitorResultsSince(r.Context(), sqlc.ListMonitorResultsSinceParams{
+		MonitorID: mon.ID,
+		CheckedAt: pgtype.Timestamptz{Time: time.Now().UTC().Add(-24 * time.Hour), Valid: true},
+	})
+	if err != nil {
+		return monitorResponse{}, err
+	}
+	uptime := uptimeSince(dayResults, time.Now().UTC().Add(-24*time.Hour))
 	out := monitorResponse{
 		ID:               formatUUID(mon.ID),
 		Name:             mon.Name,
@@ -92,6 +108,7 @@ func (s *Server) monitorDetail(r *http.Request, mon sqlc.Monitor) (monitorRespon
 		LastStatus:       mon.LastStatus,
 		ProbeIDs:         probeIDs,
 		Heartbeat:        beats,
+		Uptime24h:        uptime,
 	}
 	if mon.LastLatencyMs.Valid {
 		v := mon.LastLatencyMs.Int32
@@ -441,4 +458,24 @@ func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+// uptimeSince 计算 cutoff 之后的成功比例。没有样本时返回 nil，页面显示为尚未统计。
+func uptimeSince(results []sqlc.MonitorResult, cutoff time.Time) *float64 {
+	total := 0
+	ok := 0
+	for _, row := range results {
+		if !row.CheckedAt.Valid || row.CheckedAt.Time.Before(cutoff) {
+			continue
+		}
+		total++
+		if row.Ok {
+			ok++
+		}
+	}
+	if total == 0 {
+		return nil
+	}
+	value := float64(ok) / float64(total) * 100
+	return &value
 }

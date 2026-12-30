@@ -50,7 +50,7 @@ export function InhibitionsPanel() {
   return (
     <section className="space-y-3">
       <div>
-        <h2 className="text-base font-semibold">抑制</h2>
+        <h2 className="text-sm font-medium">抑制</h2>
         <p className="mt-1 text-sm text-muted-foreground">
           源故障仍打开时，匹配的目标告警记为已抑制，不通知。适合“节点宕机时不再通知该节点上的实例告警”。
         </p>
@@ -60,7 +60,7 @@ export function InhibitionsPanel() {
         <StatusNotice title="还没有抑制规则" nextStep="先写源匹配和目标匹配，再填写两边必须相等的标签。" />
       ) : null}
       {items.length > 0 ? (
-        <ul className="divide-y divide-border rounded-md border border-border bg-card">
+        <ul className="divide-y divide-border surface">
           {items.map((item) => (
             <li key={item.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-sm">
               <div>
@@ -76,7 +76,7 @@ export function InhibitionsPanel() {
           ))}
         </ul>
       ) : null}
-      <form className="space-y-3 rounded-md border border-border bg-card p-4" onSubmit={(event) => void submit(event)}>
+      <form className="space-y-3 surface p-4" onSubmit={(event) => void submit(event)}>
         <div className="space-y-1">
           <Label htmlFor="inhibit-name">名称</Label>
           <Input id="inhibit-name" value={name} onChange={(event) => setName(event.target.value)} required />

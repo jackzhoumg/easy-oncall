@@ -53,6 +53,35 @@ func TestWeComBotSendMentionsUser(t *testing.T) {
 	if !strings.Contains(text, "checkout down") {
 		t.Fatalf("wecom bot payload missing title: %s", text)
 	}
+	if !strings.Contains(text, "张三") {
+		t.Fatalf("wecom bot payload missing on-call name: %s", text)
+	}
+}
+
+func TestWeComBotSendIncludesIncidentURL(t *testing.T) {
+	var got string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		got = string(body)
+		_, _ = w.Write([]byte(`{"errcode":0,"errmsg":"ok"}`))
+	}))
+	t.Cleanup(srv.Close)
+
+	ch := wecom.NewBot(srv.URL, srv.Client())
+	err := ch.Send(context.Background(), notify.Message{
+		IncidentID:  "inc-1",
+		Title:       "checkout down",
+		Severity:    "P1",
+		Status:      "Triggered",
+		DisplayName: "张三",
+		URL:         "https://oncall.example/incidents/inc-1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(got, "https://oncall.example/incidents/inc-1") {
+		t.Fatalf("wecom bot payload missing incident url: %s", got)
+	}
 }
 
 func TestWeComBotSendUnboundUserStillMentionsPhone(t *testing.T) {

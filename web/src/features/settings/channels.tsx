@@ -13,6 +13,15 @@ import {
 
 const selectClass = "h-8 w-full rounded-lg border border-input bg-background px-2 text-sm";
 
+/** 渠道类型枚举翻成页面文案。列表里不要直接露出 wecom_bot 这种内部值。 */
+function channelTypeLabel(type: string) {
+  if (type === "wecom_bot") return "企业微信群机器人";
+  if (type === "wecom_app") return "企业微信应用";
+  if (type === "feishu_bot") return "飞书群机器人";
+  if (type === "feishu_app") return "飞书应用";
+  return type;
+}
+
 /** 新建渠道的空表单。切换类型时仍保留其它字段，但提交时后端只认当前类型需要的密钥。 */
 const emptyForm = {
   name: "",
@@ -33,12 +42,13 @@ const emptyForm = {
  * 通知渠道面板。群机器人走 Webhook，应用渠道要配回调密钥，才能接收认领按钮。
  * 测试通知单独展示成功/失败，方便管理员确认渠道真的能发出去。
  */
-export function ChannelsPanel() {
+export function ChannelsPanel({ isAdmin }: { isAdmin: boolean }) {
   // React Query：渠道列表和 IM 回调地址。测试通知不改列表，所以不 invalidate。
   const channelsQuery = useChannelsQuery();
-  const callbackQuery = useCallbackSettingsQuery();
+  const callbackQuery = useCallbackSettingsQuery(isAdmin);
   const mutations = useSettingsMutations();
   const [form, setForm] = useState(emptyForm);
+  const [creating, setCreating] = useState(false);
   const [testResult, setTestResult] = useState<{ id: string; ok: boolean; error?: string } | null>(null);
 
   /** 创建通知渠道。成功后清空表单，密钥不会再完整显示在列表里。 */
@@ -59,6 +69,7 @@ export function ChannelsPanel() {
       encrypt_key: form.encrypt_key,
     });
     setForm(emptyForm);
+    setCreating(false);
   }
 
   /** 发一条测试通知。成功/失败都写到 testResult，方便管理员确认渠道真的能发出去。 */
@@ -80,20 +91,30 @@ export function ChannelsPanel() {
 
   return (
     <section className="space-y-3">
-      <div>
-        <h2 className="text-base font-semibold">通知渠道</h2>
-        <p className="mt-1 text-sm text-muted-foreground">测试通知会给出明确成功或失败。密钥只显示末尾 4 位。</p>
-        {callbackQuery.isLoading ? <p className="mt-1 text-sm text-muted-foreground">正在加载回调地址</p> : null}
-        {callbackQuery.isError ? (
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+        <h2 className="text-sm font-medium">通知渠道</h2>
+        <p className="mt-1 text-[13px] text-muted-foreground">测试通知会给出明确成功或失败。密钥只显示末尾 4 位。</p>
+        {isAdmin && callbackQuery.isLoading ? <p className="mt-1 text-sm text-muted-foreground">正在加载回调地址</p> : null}
+        {isAdmin && callbackQuery.isError ? (
           <StatusNotice title="回调地址加载失败" nextStep="确认当前账号是管理员后重试，或调用 GET /api/v1/settings/callback。" />
         ) : null}
         {/* 应用渠道要配回调，IM 上的认领按钮才能打回本系统。platform_token 必须带上。 */}
-        {callbackQuery.data ? (
-          <p className="mt-1 text-sm text-muted-foreground">
-            企微回调 URL：<span className="font-data">{callbackQuery.data.wecom_callback_path}</span>
-            。飞书回调 URL：<span className="font-data">{callbackQuery.data.feishu_callback_path}</span>
-            。把完整 URL 配到企业微信或飞书应用后台。`platform_token` 必须带上，不能省略。
-          </p>
+        {isAdmin && callbackQuery.data ? (
+          <details className="mt-2">
+            <summary className="cursor-pointer text-xs text-muted-foreground hover:text-foreground">回调地址</summary>
+            <p className="mt-2 text-xs text-muted-foreground">
+              企微回调 URL：<span className="font-data break-all">{callbackQuery.data.wecom_callback_path}</span>
+              。飞书回调 URL：<span className="font-data break-all">{callbackQuery.data.feishu_callback_path}</span>
+              。把完整 URL 配到企业微信或飞书应用后台。`platform_token` 必须带上，不能省略。
+            </p>
+          </details>
+        ) : null}
+        </div>
+        {isAdmin ? (
+          <Button type="button" variant="ghost" size="sm" onClick={() => setCreating((current) => !current)}>
+            {creating ? "收起" : "新建渠道"}
+          </Button>
         ) : null}
       </div>
 
@@ -118,42 +139,46 @@ export function ChannelsPanel() {
 
       {/* 渠道列表：密钥只显示末尾 4 位。可测试、启停、删除。 */}
       {items.length > 0 ? (
-        <ul className="divide-y divide-border rounded-md border border-border bg-card">
+        <ul className="divide-y divide-border surface">
           {items.map((item) => (
-            <li key={item.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-sm">
+            <li key={item.id} className="group flex min-h-[52px] flex-wrap items-center justify-between gap-2 px-5 py-3 text-sm">
               <div>
                 <p className="font-medium">
                   {item.name}
                   <span className="ml-2 text-xs text-muted-foreground">{item.enabled ? "启用" : "停用"}</span>
                 </p>
                 <p className="font-data text-xs text-muted-foreground">
-                  {item.type} · 密钥 {maskSuffix(item.secret_suffix)}
+                  {channelTypeLabel(item.type)} · 密钥 {maskSuffix(item.secret_suffix)}
                 </p>
               </div>
-              <div className="flex gap-2">
-                <Button type="button" variant="outline" onClick={() => void testChannel(item)}>
-                  测试通知
-                </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() =>
-                    void mutations.updateChannel.mutateAsync({ id: item.id, body: { enabled: !item.enabled } })
-                  }
-                >
-                  {item.enabled ? "停用" : "启用"}
-                </Button>
-                <Button type="button" variant="destructive" onClick={() => void mutations.deleteChannel.mutateAsync(item.id)}>
-                  删除
-                </Button>
-              </div>
+              {isAdmin ? (
+                <div className="flex gap-1 opacity-100 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100">
+                  <Button type="button" variant="ghost" size="sm" onClick={() => void testChannel(item)}>
+                    测试通知
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() =>
+                      void mutations.updateChannel.mutateAsync({ id: item.id, body: { enabled: !item.enabled } })
+                    }
+                  >
+                    {item.enabled ? "停用" : "启用"}
+                  </Button>
+                  <Button type="button" variant="ghost" size="sm" onClick={() => void mutations.deleteChannel.mutateAsync(item.id)}>
+                    删除
+                  </Button>
+                </div>
+              ) : null}
             </li>
           ))}
         </ul>
       ) : null}
 
-      {/* 新建渠道表单：先选类型，再只展示该类型需要的 Webhook 或应用密钥字段。 */}
-      <form className="space-y-3 rounded-md border border-border bg-card p-4" onSubmit={(event) => void submit(event)}>
+      {/* 新建渠道表单默认收起。日常是测通知和看启用状态，不是每次都新建。 */}
+      {isAdmin && creating ? (
+      <form className="space-y-4 surface p-5" onSubmit={(event) => void submit(event)}>
         <div className="grid gap-3 md:grid-cols-2">
           <div className="space-y-1">
             <Label htmlFor="channel-name">名称</Label>
@@ -227,6 +252,7 @@ export function ChannelsPanel() {
         ) : null}
         <Button type="submit">添加渠道</Button>
       </form>
+      ) : null}
       {mutations.createChannel.isError || mutations.updateChannel.isError || mutations.deleteChannel.isError ? (
         <StatusNotice title="渠道保存失败" nextStep="检查必填密钥后重试。已被策略引用的渠道不能删除。" />
       ) : null}

@@ -37,8 +37,32 @@ export function IncidentsPage() {
   const [page, setPage] = useState(1);
   const [serviceId, setServiceId] = useState("");
   const [severity, setSeverity] = useState("");
-  const [status, setStatus] = useState("");
+  const [status, setStatus] = useState("Triggered");
+  const [scope, setScope] = useState("all");
+  const [query, setQuery] = useState("");
+  const [createdFrom, setCreatedFrom] = useState("");
+  const [createdTo, setCreatedTo] = useState("");
+  const [showCreate, setShowCreate] = useState(false);
+  const [showTime, setShowTime] = useState(false);
+  const savedViewsKey = "easy-oncall-incident-views";
+  const [savedViews, setSavedViews] = useState<Array<{ name: string; scope: string; status: string; severity: string; q: string }>>(
+    () => {
+      try {
+        return JSON.parse(localStorage.getItem(savedViewsKey) ?? "[]") as Array<{
+          name: string;
+          scope: string;
+          status: string;
+          severity: string;
+          q: string;
+        }>;
+      } catch {
+        return [];
+      }
+    },
+  );
   const [focusedId, setFocusedId] = useState<string | null>(null);
+  const [savingView, setSavingView] = useState(false);
+  const [viewName, setViewName] = useState("");
   const [createTitle, setCreateTitle] = useState("");
   const [createServiceId, setCreateServiceId] = useState("");
   const [createSeverity, setCreateSeverity] = useState("P2");
@@ -55,6 +79,10 @@ export function IncidentsPage() {
     service_id: serviceId || undefined,
     severity: severity || undefined,
     status: status || undefined,
+    scope: scope === "all" ? undefined : scope,
+    q: query.trim() || undefined,
+    created_from: createdFrom ? new Date(createdFrom).toISOString() : undefined,
+    created_to: createdTo ? new Date(createdTo).toISOString() : undefined,
   });
   // 选中故障若不在当前页，列表缓存找不到，再靠详情查询补齐抽屉数据。
   const detailQuery = useIncidentDetailQuery(selectedId);
@@ -146,68 +174,157 @@ export function IncidentsPage() {
   }
 
   return (
-    <section className="space-y-4">
+    <section className="space-y-6">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="text-xl font-semibold">故障</h1>
-          <p className="mt-1 text-sm text-muted-foreground">高密度列表。行内可认领、延时、关闭，详情从右侧打开。</p>
+          <h1 className="text-lg font-medium tracking-tight">故障</h1>
+          <p className="mt-1 text-[13px] text-muted-foreground">默认先看未认领。点开一行后在右侧处理。</p>
         </div>
-        <p className="font-data text-sm text-muted-foreground">{total} 条</p>
-      </div>
-
-      {/* 手工创建：告警源没接上时，值班人也可以先开一条故障跟进。 */}
-      <form className="surface grid gap-3 p-4 md:grid-cols-4" onSubmit={(event) => void onCreate(event)}>
-        <div className="space-y-1">
-          <Label htmlFor="manual-incident-title">手工创建故障</Label>
-          <Input
-            id="manual-incident-title"
-            value={createTitle}
-            onChange={(event) => setCreateTitle(event.target.value)}
-            placeholder="故障标题"
-            required
-          />
-        </div>
-        <label className="space-y-1 text-sm">
-          创建服务
-          <select
-            className="h-8 w-full rounded-lg border border-input bg-background px-2 text-sm"
-            value={createServiceId}
-            onChange={(event) => setCreateServiceId(event.target.value)}
-            required
-          >
-            <option value="">选择服务</option>
-            {(servicesQuery.data?.items ?? []).map((service) => (
-              <option key={service.id} value={service.id}>
-                {service.name}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="space-y-1 text-sm">
-          创建级别
-          <select
-            className="h-8 w-full rounded-lg border border-input bg-background px-2 text-sm"
-            value={createSeverity}
-            onChange={(event) => setCreateSeverity(event.target.value)}
-          >
-            <option value="P1">P1</option>
-            <option value="P2">P2</option>
-            <option value="P3">P3</option>
-          </select>
-        </label>
-        <div className="flex items-end">
-          <Button type="submit" disabled={mutations.create.isPending}>
-            创建故障
+        <div className="flex items-center gap-3">
+          <p className="font-data text-sm tabular-nums text-muted-foreground">{total} 条</p>
+          <Button type="button" variant="ghost" onClick={() => setShowCreate((current) => !current)}>
+            {showCreate ? "收起手工创建" : "手工创建"}
           </Button>
         </div>
-      </form>
+      </div>
 
-      {/* 筛选：改服务/级别/状态会回到第 1 页，因为 queryKey 变了，React Query 会重新请求。 */}
-      <div className="surface flex flex-wrap gap-3 px-3 py-2">
-        <label className="flex items-center gap-2 text-sm">
+      <div className="flex flex-wrap gap-1">
+        {[
+          { id: "all", label: "全部" },
+          { id: "mine", label: "分给我" },
+          { id: "my_teams", label: "我的团队" },
+        ].map((item) => (
+          <Button
+            key={item.id}
+            type="button"
+            variant={scope === item.id ? "secondary" : "ghost"}
+            onClick={() => {
+              setScope(item.id);
+              setPage(1);
+            }}
+          >
+            {item.label}
+          </Button>
+        ))}
+        {savedViews.map((view) => (
+          <Button
+            key={view.name}
+            type="button"
+            variant="ghost"
+            onClick={() => {
+              setScope(view.scope);
+              setStatus(view.status);
+              setSeverity(view.severity);
+              setQuery(view.q);
+              setPage(1);
+            }}
+          >
+            {view.name}
+          </Button>
+        ))}
+        <Button
+          type="button"
+          variant="ghost"
+          onClick={() => {
+            setSavingView(true);
+            setViewName(status === "Triggered" ? "未认领" : "当前筛选");
+          }}
+        >
+          保存当前视图
+        </Button>
+      </div>
+      {savingView ? (
+        <form
+          className="flex flex-wrap items-end gap-2"
+          onSubmit={(event) => {
+            event.preventDefault();
+            const name = viewName.trim();
+            if (!name) return;
+            const next = [...savedViews.filter((view) => view.name !== name), { name, scope, status, severity, q: query }];
+            setSavedViews(next);
+            localStorage.setItem(savedViewsKey, JSON.stringify(next));
+            setSavingView(false);
+            setViewName("");
+          }}
+        >
+          <label className="space-y-1 text-sm">
+            视图名称
+            <Input value={viewName} onChange={(event) => setViewName(event.target.value)} placeholder="例如 未认领 P1" />
+          </label>
+          <Button type="submit">保存视图</Button>
+          <Button type="button" variant="ghost" onClick={() => setSavingView(false)}>
+            取消
+          </Button>
+        </form>
+      ) : null}
+
+      {/* 手工创建默认收起，避免压过告警进来的故障列表。测试仍能通过标签找到输入框。 */}
+      {showCreate ? (
+        <form className="surface grid gap-4 p-5 md:grid-cols-4" onSubmit={(event) => void onCreate(event)}>
+          <div className="space-y-1">
+            <Label htmlFor="manual-incident-title">手工创建故障</Label>
+            <Input
+              id="manual-incident-title"
+              value={createTitle}
+              onChange={(event) => setCreateTitle(event.target.value)}
+              placeholder="故障标题"
+              required
+            />
+          </div>
+          <label className="space-y-1 text-sm">
+            创建服务
+            <select
+              className="h-8 w-full rounded-lg border border-input bg-background px-2 text-sm"
+              value={createServiceId}
+              onChange={(event) => setCreateServiceId(event.target.value)}
+              required
+            >
+              <option value="">选择服务</option>
+              {(servicesQuery.data?.items ?? []).map((service) => (
+                <option key={service.id} value={service.id}>
+                  {service.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="space-y-1 text-sm">
+            创建级别
+            <select
+              className="h-8 w-full rounded-lg border border-input bg-background px-2 text-sm"
+              value={createSeverity}
+              onChange={(event) => setCreateSeverity(event.target.value)}
+            >
+              <option value="P1">P1</option>
+              <option value="P2">P2</option>
+              <option value="P3">P3</option>
+            </select>
+          </label>
+          <div className="flex items-end">
+            <Button type="submit" disabled={mutations.create.isPending}>
+              创建故障
+            </Button>
+          </div>
+        </form>
+      ) : null}
+
+      {/* 筛选：改服务/级别/状态会回到第 1 页。时间范围默认收起，避免压过列表。 */}
+      <div className="flex flex-wrap items-center gap-2">
+        <label className="flex items-center gap-2 text-xs text-muted-foreground">
+          <span className="sr-only">搜索</span>
+          <Input
+            aria-label="搜索"
+            value={query}
+            onChange={(event) => {
+              setQuery(event.target.value);
+              setPage(1);
+            }}
+            placeholder="搜索标题"
+            className="h-8 w-40"
+          />
+        </label>
+        <label className="flex items-center gap-2 text-xs text-muted-foreground">
           服务
           <select
-            className="h-8 rounded-lg border border-input bg-background px-2 text-sm"
             value={serviceId}
             onChange={(event) => {
               setServiceId(event.target.value);
@@ -222,10 +339,9 @@ export function IncidentsPage() {
             ))}
           </select>
         </label>
-        <label className="flex items-center gap-2 text-sm">
+        <label className="flex items-center gap-2 text-xs text-muted-foreground">
           级别
           <select
-            className="h-8 rounded-lg border border-input bg-background px-2 text-sm"
             value={severity}
             onChange={(event) => {
               setSeverity(event.target.value);
@@ -238,10 +354,9 @@ export function IncidentsPage() {
             <option value="P3">P3</option>
           </select>
         </label>
-        <label className="flex items-center gap-2 text-sm">
+        <label className="flex items-center gap-2 text-xs text-muted-foreground">
           状态
           <select
-            className="h-8 rounded-lg border border-input bg-background px-2 text-sm"
             value={status}
             onChange={(event) => {
               setStatus(event.target.value);
@@ -256,7 +371,38 @@ export function IncidentsPage() {
             <option value="Suppressed">已抑制</option>
           </select>
         </label>
+        <Button type="button" variant="ghost" size="sm" onClick={() => setShowTime((current) => !current)}>
+          {showTime ? "收起时间" : "时间"}
+        </Button>
       </div>
+      {showTime ? (
+        <div className="flex flex-wrap items-center gap-3">
+          <label className="flex items-center gap-2 text-xs text-muted-foreground">
+            开始时间
+            <Input
+              type="datetime-local"
+              value={createdFrom}
+              onChange={(event) => {
+                setCreatedFrom(event.target.value);
+                setPage(1);
+              }}
+              className="h-8"
+            />
+          </label>
+          <label className="flex items-center gap-2 text-xs text-muted-foreground">
+            结束时间
+            <Input
+              type="datetime-local"
+              value={createdTo}
+              onChange={(event) => {
+                setCreatedTo(event.target.value);
+                setPage(1);
+              }}
+              className="h-8"
+            />
+          </label>
+        </div>
+      ) : null}
 
       {incidentsQuery.isLoading ? <p className="text-sm text-muted-foreground">正在加载故障列表</p> : null}
       {actionFailed ? <StatusNotice title="处理失败" nextStep={errorCopy.action} /> : null}
@@ -288,7 +434,10 @@ export function IncidentsPage() {
       ) : null}
 
       {!incidentsQuery.isLoading && !incidentsQuery.isError && items.length === 0 ? (
-        <StatusNotice title="空列表" nextStep={emptyCopy.incidents} />
+        <StatusNotice
+          title="空列表"
+          nextStep={status === "Triggered" ? "当前没有未认领故障。把状态改成全部，可以查看已认领和已关闭的记录。" : emptyCopy.incidents}
+        />
       ) : null}
 
       {!incidentsQuery.isError && items.length > 0 ? (
@@ -307,7 +456,7 @@ export function IncidentsPage() {
             <Button type="button" variant="outline" disabled={page <= 1} onClick={() => setPage((current) => current - 1)}>
               上一页
             </Button>
-            <span className="font-data text-sm text-muted-foreground">
+            <span className="font-data text-sm tabular-nums text-muted-foreground">
               {page} / {pageCount}
             </span>
             <Button

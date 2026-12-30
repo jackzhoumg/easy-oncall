@@ -84,6 +84,9 @@ function mockScheduleApis(options?: {
     if (url.includes("/overrides") && init?.method && init.method !== "GET") {
       return options?.onOverrideWrite?.(input, init) ?? jsonResponse(200, {});
     }
+    if (url.includes("/layers")) {
+      return jsonResponse(200, { items: [] });
+    }
     if (url.includes("/overrides")) {
       if (options?.overridesFail) {
         return jsonResponse(500, { error: "load_failed" });
@@ -91,7 +94,12 @@ function mockScheduleApis(options?: {
       return jsonResponse(200, options?.overrides ?? []);
     }
     if (url.includes("/oncall")) {
-      return jsonResponse(200, { user_id: "user-admin" });
+      return jsonResponse(200, {
+        user_id: "user-admin",
+        next_user_id: "user-member",
+        handoff_at: "2026-12-29T00:00:00+08:00",
+        override: false,
+      });
     }
     if (url.includes("/api/v1/schedules") && init?.method && init.method !== "GET") {
       return options?.onScheduleWrite?.(input, init) ?? jsonResponse(200, {});
@@ -285,6 +293,9 @@ test("override list failure still shows current on-call and the rotation timelin
   expect(oncallCard).toBeTruthy();
   expect(within(oncallCard as HTMLElement).getByText("Admin")).toBeInTheDocument();
   expect(screen.getByRole("heading", { name: today })).toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: addShanghaiDays(today, 6) })).toBeInTheDocument();
+  expect(screen.queryByRole("heading", { name: addShanghaiDays(today, 13) })).not.toBeInTheDocument();
+  await userEvent.setup().click(screen.getByRole("button", { name: "近 14 天" }));
   expect(screen.getByRole("heading", { name: addShanghaiDays(today, 13) })).toBeInTheDocument();
   expect(screen.queryByText("还没有覆盖")).not.toBeInTheDocument();
 });
@@ -375,10 +386,22 @@ test("switching schedules closes an open override draft so it cannot be saved ag
   expect(overrideWrites.filter((write) => write.url.includes(`/api/v1/schedules/${scheduleB.id}/overrides`))).toEqual([]);
 });
 
+test("shows next on-call person and handoff time", async () => {
+  mockScheduleApis();
+  renderSchedules();
+  const nextCard = (await screen.findByText("下一班")).closest("div");
+  expect(nextCard).toBeTruthy();
+  expect(await within(nextCard as HTMLElement).findByText("Member")).toBeInTheDocument();
+  const handoffCard = screen.getByText("交接时间").closest("div");
+  expect(handoffCard).toBeTruthy();
+  expect(within(handoffCard as HTMLElement).getByText(/2026\/12\/29/)).toBeInTheDocument();
+});
+
 test("team management is reachable and empty list explains the next step", async () => {
   mockScheduleApis({ teams: [] });
 
   renderSchedules();
+  await userEvent.setup().click(await screen.findByRole("button", { name: "团队" }));
   expect(await screen.findByRole("heading", { name: "团队" })).toBeInTheDocument();
   expect(await screen.findByText("还没有团队")).toBeInTheDocument();
   expect(

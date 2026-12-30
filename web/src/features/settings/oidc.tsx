@@ -97,7 +97,7 @@ export function OIDCPanel() {
   return (
     <section className="space-y-3">
       <div>
-        <h2 className="text-base font-semibold">单点登录</h2>
+        <h2 className="text-sm font-medium">单点登录</h2>
         <p className="mt-1 text-sm text-muted-foreground">
           用公司身份源登录。先按稳定用户 ID 绑定，对不上再按邮箱、用户名或手机号匹配。默认不会自动创建账号。
         </p>
@@ -105,7 +105,7 @@ export function OIDCPanel() {
       {settingsQuery.isLoading ? <p className="text-sm text-muted-foreground">正在加载单点登录配置</p> : null}
       {settingsQuery.isError ? <StatusNotice title="单点登录配置加载失败" nextStep="确认当前账号是管理员后重试。" /> : null}
       {settingsQuery.data ? (
-        <form className="grid gap-3 rounded-md border border-border bg-card p-4 md:grid-cols-2" onSubmit={(event) => void submit(event)}>
+        <form className="grid gap-3 surface p-4 md:grid-cols-2" onSubmit={(event) => void submit(event)}>
           <label className="flex items-center gap-2 text-sm md:col-span-2">
             <input
               type="checkbox"

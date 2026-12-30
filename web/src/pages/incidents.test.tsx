@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter } from "react-router";
+import { MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, beforeEach, vi } from "vitest";
 import { IncidentsPage } from "./incidents";
 
@@ -204,15 +204,14 @@ test("resolves the open drawer incident with R even when it is not on the curren
 });
 
 test("explains service list failure and retry on the incidents page", async () => {
-  let servicesCalls = 0;
+  let servicesFail = true;
   fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
     const url = requestUrl(input);
     if (url.includes("/api/v1/users")) {
       return jsonResponse(200, { items: [], page: 1, page_size: 100, total: 0 });
     }
     if (url.includes("/api/v1/services")) {
-      servicesCalls += 1;
-      if (servicesCalls === 1) return jsonResponse(500, { error: "internal_error" });
+      if (servicesFail) return jsonResponse(500, { error: "internal_error" });
       return jsonResponse(200, {
         items: [{ id: "svc-1", name: "checkout" }],
         page: 1,
@@ -239,6 +238,7 @@ test("explains service list failure and retry on the incidents page", async () =
   expect(screen.queryByText("故障列表加载失败")).not.toBeInTheDocument();
   expect(screen.getByRole("button", { name: "认领" })).toBeInTheDocument();
 
+  servicesFail = false;
   await userEvent.click(screen.getByRole("button", { name: "重试" }));
   expect((await screen.findAllByRole("option", { name: "checkout" })).length).toBeGreaterThan(0);
   expect(screen.queryByText("服务列表加载失败")).not.toBeInTheDocument();
@@ -583,6 +583,7 @@ test("creates a manual incident from the incidents page", async () => {
   });
 
   renderIncidents();
+  await user.click(await screen.findByRole("button", { name: "手工创建" }));
   await user.type(await screen.findByLabelText("手工创建故障"), "manual outage");
   await user.selectOptions(screen.getByLabelText("创建服务"), "svc-1");
   await user.click(screen.getByRole("button", { name: "创建故障" }));
@@ -666,4 +667,63 @@ test("reassigns an incident to a schedule from the drawer", async () => {
   await waitFor(() => {
     expect(fetchMock).toHaveBeenCalledWith("/api/v1/incidents/inc-1/reassign", expect.anything());
   });
+});
+
+test("opens the incident workspace page with duration, assignee and grouped alerts", async () => {
+  fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+    const url = requestUrl(input);
+    if (url.includes("/api/v1/users")) {
+      return jsonResponse(200, {
+        items: [{ id: "user-alice", username: "alice", role: "member", display_name: "Alice" }],
+        page: 1,
+        page_size: 100,
+        total: 1,
+      });
+    }
+    if (url.includes("/api/v1/services")) {
+      return jsonResponse(200, { items: [{ id: "svc-1", name: "checkout" }], page: 1, page_size: 100, total: 1 });
+    }
+    if (url.includes("/api/v1/schedules")) {
+      return jsonResponse(200, { items: [], page: 1, page_size: 100, total: 0 });
+    }
+    if (url.includes("/api/v1/incidents/inc-1")) {
+      return jsonResponse(200, {
+        ...listIncident("inc-1", "HighError", {
+          service_id: "svc-1",
+          assignee_id: "user-alice",
+          created_at: "2026-12-30T00:00:00Z",
+          status: "Acknowledged",
+        }),
+        events: [{ id: "ev-1", source: "system", action: "notified", created_at: "2026-12-30T00:01:00Z" }],
+        alerts: [
+          { id: "a1", fingerprint: "fp-1", title: "HighError", severity: "P1", status: "firing" },
+          { id: "a2", fingerprint: "fp-1", title: "HighError", severity: "P1", status: "firing" },
+        ],
+        recommendations: [{ id: "kb-1", title: "先看错误率", body: "检查 checkout 5xx", matchers: {} }],
+      });
+    }
+    return jsonResponse(404, { error: "not_found" });
+  });
+
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  });
+  const { IncidentDetailPage } = await import("./incident-detail");
+  render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter initialEntries={["/incidents/inc-1"]}>
+        <Routes>
+          <Route path="/incidents/:id" element={<IncidentDetailPage />} />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+
+  expect(await screen.findByRole("heading", { name: "HighError" })).toBeInTheDocument();
+  expect(await screen.findByText("checkout")).toBeInTheDocument();
+  expect(screen.getByText("处理人").closest("div")?.textContent).toContain("Alice");
+  expect(screen.getByText("已通知")).toBeInTheDocument();
+  expect(screen.getByText(/2 条/)).toBeInTheDocument();
+  expect(screen.getByText("先看错误率")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "关闭" })).toBeInTheDocument();
 });

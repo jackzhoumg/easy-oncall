@@ -73,7 +73,8 @@ test("stats page loads the default seven day window", async () => {
     </QueryClientProvider>,
   );
 
-  expect(await screen.findByText("原始 Alert 数")).toBeInTheDocument();
+  expect(await screen.findByText("原始告警数")).toBeInTheDocument();
+  expect(screen.getByText("告警收敛")).toBeInTheDocument();
   expect(screen.getByText("10")).toBeInTheDocument();
   expect(screen.getByText("fp-noisy")).toBeInTheDocument();
   expect(screen.getByText("Alice")).toBeInTheDocument();

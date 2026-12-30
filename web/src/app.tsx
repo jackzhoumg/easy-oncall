@@ -5,8 +5,12 @@ import { AppShell } from "@/components/app-shell";
 import { errorCopy } from "@/components/status-notice";
 import { ThemeProvider } from "@/components/theme-provider";
 import { Button } from "@/components/ui/button";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import { DeskPage } from "@/pages/desk";
+import { IncidentDetailPage } from "@/pages/incident-detail";
 import { IncidentsPage } from "@/pages/incidents";
+import { IntegrationDetailPage } from "@/pages/integration-detail";
+import { IntegrationsPage } from "@/pages/integrations";
 import { LoginPage } from "@/pages/login";
 import { MonitorsPage } from "@/pages/monitors";
 import { PublicStatusPage } from "@/pages/public-status";
@@ -35,8 +39,11 @@ function AuthenticatedApp({
       <Route element={<AppShell user={user} onLogout={onLogout} />}>
         <Route index element={<DeskPage />} />
         <Route path="incidents" element={<IncidentsPage />} />
+        <Route path="incidents/:id" element={<IncidentDetailPage />} />
         <Route path="monitors" element={<MonitorsPage />} />
         <Route path="schedules" element={<SchedulesPage />} />
+        <Route path="integrations" element={<IntegrationsPage isAdmin={user?.role === "admin"} />} />
+        <Route path="integrations/:id" element={<IntegrationDetailPage isAdmin={user?.role === "admin"} />} />
         <Route path="stats" element={<StatsPage />} />
         <Route path="settings" element={<SettingsPage user={user} />} />
         {/* 已登录还访问 /login，或访问未知路径，都回到值班台。 */}
@@ -170,7 +177,9 @@ export function App() {
   return (
     <QueryClientProvider client={queryClient}>
       <ThemeProvider>
-        <AppRoutes />
+        <TooltipProvider>
+          <AppRoutes />
+        </TooltipProvider>
       </ThemeProvider>
     </QueryClientProvider>
   );

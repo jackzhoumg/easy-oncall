@@ -33,6 +33,10 @@ export type IncidentListParams = {
   service_id?: string;
   severity?: string;
   status?: string;
+  scope?: string;
+  q?: string;
+  created_from?: string;
+  created_to?: string;
 };
 
 /** 把列表筛选编成查询串。空筛选不写入，避免 queryKey 和 URL 出现无意义的空参数。 */
@@ -43,6 +47,10 @@ function toSearch(params: IncidentListParams) {
   if (params.service_id) search.set("service_id", params.service_id);
   if (params.severity) search.set("severity", params.severity);
   if (params.status) search.set("status", params.status);
+  if (params.scope) search.set("scope", params.scope);
+  if (params.q) search.set("q", params.q);
+  if (params.created_from) search.set("created_from", params.created_from);
+  if (params.created_to) search.set("created_to", params.created_to);
   return search.toString();
 }
 

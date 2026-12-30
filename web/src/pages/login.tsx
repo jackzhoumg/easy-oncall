@@ -80,7 +80,7 @@ export function LoginPage({ onLoggedIn }: LoginPageProps) {
       <div className="w-full max-w-[22.5rem]">
         <div className="mb-8">
           <p className="text-sm font-medium tracking-tight text-foreground">Easy Oncall</p>
-          <h1 className="mt-3 text-[1.75rem] font-semibold tracking-tight">登录 Easy Oncall</h1>
+          <h1 className="mt-3 text-2xl font-medium tracking-tight">登录 Easy Oncall</h1>
           <p className="mt-2 text-sm leading-6 text-muted-foreground">
             {oidcEnabled ? "先用公司账号进入值班台。" : "使用管理员创建的本地账号。"}
           </p>

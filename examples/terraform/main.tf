@@ -2,7 +2,7 @@ terraform {
   required_version = ">= 1.5.0"
   required_providers {
     easyoncall = {
-      source  = "easy-oncall/easyoncall"
+      source  = "jackzhoumg/easyoncall"
       version = "0.5.0"
     }
   }

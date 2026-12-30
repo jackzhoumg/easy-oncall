@@ -11,7 +11,7 @@
 
 @theme inline {
     --font-heading: var(--font-sans);
-    --font-sans: "IBM Plex Sans", "PingFang SC", "Noto Sans SC", sans-serif;
+    --font-sans: "IBM Plex Sans", "PingFang SC", "Noto Sans SC", ui-sans-serif, sans-serif;
     --font-mono: "IBM Plex Mono", ui-monospace, monospace;
     --color-sidebar-ring: var(--sidebar-ring);
     --color-sidebar-border: var(--sidebar-border);
@@ -51,6 +51,7 @@
     --color-p2: var(--p2);
     --color-p3: var(--p3);
     --color-unacked: var(--unacked);
+    --color-ok: var(--ok);
     --radius-sm: calc(var(--radius) * 0.6);
     --radius-md: calc(var(--radius) * 0.8);
     --radius-lg: var(--radius);
@@ -61,88 +62,88 @@
 }
 
 :root {
-    --background: #f4f6f8;
-    --foreground: #1a2330;
+    --background: #fafafa;
+    --foreground: #18181b;
     --card: #ffffff;
-    --card-foreground: #1a2330;
+    --card-foreground: #18181b;
     --popover: #ffffff;
-    --popover-foreground: #1a2330;
-    --primary: #1f4f46;
-    --primary-foreground: #f7fbfa;
-    --secondary: #e8edf1;
-    --secondary-foreground: #1a2330;
-    --muted: #eef2f5;
-    --muted-foreground: #5d6b78;
-    --accent: #e7f0ee;
-    --accent-foreground: #1f4f46;
-    --destructive: #b42318;
-    --border: #d7dee5;
-    --input: #cfd8e0;
-    --ring: #1f4f46;
-    --chart-1: #1f4f46;
-    --chart-2: #b45309;
-    --chart-3: #1d4e89;
-    --chart-4: #3d6b62;
-    --chart-5: #5d6b78;
-    --radius: 0.45rem;
-    --sidebar: #151c24;
-    --sidebar-foreground: #e8eef3;
-    --sidebar-primary: #d7ebe6;
-    --sidebar-primary-foreground: #14352f;
-    --sidebar-accent: #222c38;
-    --sidebar-accent-foreground: #f4f7f8;
-    --sidebar-border: #24303c;
-    --sidebar-ring: #8fb8ae;
-    --rail: #151c24;
-    --rail-foreground: #e8eef3;
-    --signal: #1f4f46;
-    --p1: #c0352b;
-    --p2: #c2410c;
-    --p3: #1d4e89;
-    --unacked: #c2410c;
-    --panel-shadow: none;
+    --popover-foreground: #18181b;
+    --primary: #18181b;
+    --primary-foreground: #fafafa;
+    --secondary: #f4f4f5;
+    --secondary-foreground: #18181b;
+    --muted: #f4f4f5;
+    --muted-foreground: #71717a;
+    --accent: #f4f4f5;
+    --accent-foreground: #18181b;
+    --destructive: #dc2626;
+    --border: rgb(228 228 231 / 0.6);
+    --input: rgb(228 228 231 / 0.8);
+    --ring: #a1a1aa;
+    --chart-1: #3f3f46;
+    --chart-2: #71717a;
+    --chart-3: #a1a1aa;
+    --chart-4: #52525b;
+    --chart-5: #d4d4d8;
+    --radius: 0.625rem;
+    --sidebar: #fafafa;
+    --sidebar-foreground: #3f3f46;
+    --sidebar-primary: #18181b;
+    --sidebar-primary-foreground: #fafafa;
+    --sidebar-accent: #f4f4f5;
+    --sidebar-accent-foreground: #18181b;
+    --sidebar-border: rgb(228 228 231 / 0.6);
+    --sidebar-ring: #a1a1aa;
+    --rail: #fafafa;
+    --rail-foreground: #3f3f46;
+    --signal: #3f3f46;
+    --p1: #dc2626;
+    --p2: #d97706;
+    --p3: #71717a;
+    --unacked: #d97706;
+    --ok: #16a34a;
 }
 
 .dark {
-    --background: #10151b;
-    --foreground: #e8eef3;
-    --card: #171e27;
-    --card-foreground: #e8eef3;
-    --popover: #1b232d;
-    --popover-foreground: #e8eef3;
-    --primary: #c5ddd7;
-    --primary-foreground: #14352f;
-    --secondary: #222b36;
-    --secondary-foreground: #e8eef3;
-    --muted: #1c2530;
-    --muted-foreground: #93a3b2;
-    --accent: #1d2c2a;
-    --accent-foreground: #d7ebe6;
-    --destructive: #ffb4ab;
-    --border: #2a3542;
-    --input: #33404e;
-    --ring: #8fb8ae;
-    --chart-1: #c5ddd7;
-    --chart-2: #ffb067;
-    --chart-3: #8eb6ff;
-    --chart-4: #8fb8ae;
-    --chart-5: #93a3b2;
-    --sidebar: #0d1218;
-    --sidebar-foreground: #e8eef3;
-    --sidebar-primary: #c5ddd7;
-    --sidebar-primary-foreground: #14352f;
-    --sidebar-accent: #1a232e;
-    --sidebar-accent-foreground: #f4f7f8;
-    --sidebar-border: #222c38;
-    --sidebar-ring: #8fb8ae;
-    --rail: #0d1218;
-    --rail-foreground: #e8eef3;
-    --signal: #8fb8ae;
-    --p1: #ffb4ab;
-    --p2: #ffd08a;
-    --p3: #9ec5ff;
-    --unacked: #ffd08a;
-    --panel-shadow: none;
+    --background: #09090b;
+    --foreground: #fafafa;
+    --card: #111113;
+    --card-foreground: #fafafa;
+    --popover: #18181b;
+    --popover-foreground: #fafafa;
+    --primary: #fafafa;
+    --primary-foreground: #18181b;
+    --secondary: #18181b;
+    --secondary-foreground: #fafafa;
+    --muted: #18181b;
+    --muted-foreground: #a1a1aa;
+    --accent: #18181b;
+    --accent-foreground: #fafafa;
+    --destructive: #f87171;
+    --border: rgb(39 39 42 / 0.6);
+    --input: rgb(39 39 42 / 0.8);
+    --ring: #52525b;
+    --chart-1: #e4e4e7;
+    --chart-2: #a1a1aa;
+    --chart-3: #71717a;
+    --chart-4: #d4d4d8;
+    --chart-5: #3f3f46;
+    --sidebar: #09090b;
+    --sidebar-foreground: #a1a1aa;
+    --sidebar-primary: #fafafa;
+    --sidebar-primary-foreground: #18181b;
+    --sidebar-accent: #18181b;
+    --sidebar-accent-foreground: #fafafa;
+    --sidebar-border: rgb(39 39 42 / 0.6);
+    --sidebar-ring: #52525b;
+    --rail: #09090b;
+    --rail-foreground: #a1a1aa;
+    --signal: #e4e4e7;
+    --p1: #f87171;
+    --p2: #fbbf24;
+    --p3: #a1a1aa;
+    --unacked: #fbbf24;
+    --ok: #4ade80;
 }
 
 @layer base {
@@ -158,6 +159,12 @@
   h1 {
     letter-spacing: -0.03em;
   }
+  select {
+    @apply h-8 rounded-lg border border-input bg-transparent px-2 text-sm text-foreground outline-none;
+  }
+  select:focus-visible {
+    @apply border-ring ring-3 ring-ring/50;
+  }
 }
 
 @utility font-data {
@@ -165,9 +172,17 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* 业务面板只保留一层浅边框，层次靠间距和字号，不靠阴影。 */
+@utility tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* 区域靠底色阶差和极淡描边分开，不用厚实线网格。 */
 @utility surface {
-  border: 1px solid var(--border);
   background: var(--card);
   border-radius: var(--radius);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+
+@utility hairline {
+  border-color: var(--border);
 }

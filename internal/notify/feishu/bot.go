@@ -47,8 +47,18 @@ func (b *Bot) ParseCallback(r *http.Request) (notify.Action, error) {
 // botPayload 组装飞书群文本。有 open_id 或手机号时在文本前加 <at>。
 func botPayload(msg notify.Message, followUp bool) map[string]any {
 	text := fmt.Sprintf("[%s] %s\n状态: %s", msg.Severity, msg.Title, notify.StatusLabel(msg.Status))
-	if followUp || msg.Kind == "status" {
+	if msg.Kind == "test" {
+		text = "Easy Oncall 测试通知\n这个群已经能收到值班呼叫。"
+	} else if msg.Kind == "handoff" {
+		text = msg.Title
+	} else if followUp || msg.Kind == "status" {
 		text = fmt.Sprintf("故障状态变更: %s → %s", msg.Title, notify.StatusLabel(msg.Status))
+	}
+	if msg.Kind != "test" && msg.DisplayName != "" {
+		text += "\n值班: " + msg.DisplayName
+	}
+	if msg.Kind != "test" && msg.URL != "" {
+		text += "\n处理: " + msg.URL
 	}
 	if mention := feishuAtID(msg); mention != "" {
 		name := msg.DisplayName

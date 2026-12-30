@@ -46,7 +46,7 @@ export function KBPanel() {
   return (
     <section className="space-y-3">
       <div>
-        <h2 className="text-base font-semibold">知识库</h2>
+        <h2 className="text-sm font-medium">知识库</h2>
         <p className="mt-1 text-sm text-muted-foreground">按服务和告警标签匹配。打开故障时，匹配的文章会出现在“推荐处理”。</p>
       </div>
       {query.isError ? <StatusNotice title="知识库加载失败" nextStep="检查网络后重试。" /> : null}
@@ -54,7 +54,7 @@ export function KBPanel() {
         <StatusNotice title="还没有文章" nextStep="先写标题和处理步骤，再用 alertname= 限定适用的告警。" />
       ) : null}
       {items.length > 0 ? (
-        <ul className="divide-y divide-border rounded-md border border-border bg-card">
+        <ul className="divide-y divide-border surface">
           {items.map((item) => (
             <li key={item.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-sm">
               <div>
@@ -68,7 +68,7 @@ export function KBPanel() {
           ))}
         </ul>
       ) : null}
-      <form className="space-y-3 rounded-md border border-border bg-card p-4" onSubmit={(event) => void submit(event)}>
+      <form className="space-y-3 surface p-4" onSubmit={(event) => void submit(event)}>
         <div className="space-y-1">
           <Label htmlFor="kb-title">标题</Label>
           <Input id="kb-title" value={title} onChange={(event) => setTitle(event.target.value)} required />

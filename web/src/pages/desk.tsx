@@ -139,16 +139,16 @@ export function DeskPage() {
           : oncallNames.join("、");
 
   return (
-    <section className="space-y-6">
+    <section className="space-y-8">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="text-xl font-semibold">值班台</h1>
-          <p className="mt-1 text-sm text-muted-foreground">先处理未认领，再看自己的待办。</p>
+          <h1 className="text-lg font-medium tracking-tight">值班台</h1>
+          <p className="mt-1 text-[13px] text-muted-foreground">先处理未认领，再看自己的待办。</p>
         </div>
-        <p className="font-data text-xs text-muted-foreground">A 认领 · R 关闭</p>
+        <p className="font-data text-xs tabular-nums text-muted-foreground">A 认领 · R 关闭</p>
       </div>
 
-      <div className="flex flex-wrap items-end gap-x-8 gap-y-4 border-b border-border pb-5">
+      <div className="flex flex-wrap items-end gap-x-10 gap-y-5 pb-1">
         <div className="min-w-40">
           <p className="text-xs text-muted-foreground">当前值班人</p>
           {schedulesQuery.isError ? (
@@ -172,7 +172,7 @@ export function DeskPage() {
               </Button>
             </div>
           ) : (
-            <p className="mt-1 text-base font-medium tracking-tight">{oncallLabel}</p>
+            <p className="mt-1 text-[15px] font-medium tracking-tight">{oncallLabel}</p>
           )}
           {scheduleIds.length === 0 && !schedulesQuery.isLoading && !schedulesQuery.isError ? (
             <p className="mt-1 text-xs leading-5 text-muted-foreground">请管理员创建排班。</p>
@@ -193,7 +193,13 @@ export function DeskPage() {
             onClick={() => document.getElementById(item.target)?.scrollIntoView({ behavior: "smooth", block: "start" })}
           >
             <span className="block text-xs text-muted-foreground">{item.label}</span>
-            <span className="mt-1 block font-data text-2xl tabular-nums">{item.count}</span>
+            <span
+              className={`mt-1 block font-data text-2xl tabular-nums tracking-tight ${
+                item.label === "未认领" && item.count > 0 ? "text-p1" : ""
+              }`}
+            >
+              {item.count}
+            </span>
           </button>
         ))}
       </div>

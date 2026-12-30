@@ -27,7 +27,7 @@ function renderChannels() {
   return render(
     <QueryClientProvider client={client}>
       <MemoryRouter>
-        <ChannelsPanel />
+        <ChannelsPanel isAdmin />
       </MemoryRouter>
     </QueryClientProvider>,
   );
@@ -66,6 +66,7 @@ test("requires wecom app callback secrets and shows callback urls", async () => 
   expect(await screen.findByText(`/api/v1/callbacks/wecom?platform_token=${callbackToken}`)).toBeInTheDocument();
   expect(screen.getByText(`/api/v1/callbacks/feishu?platform_token=${callbackToken}`)).toBeInTheDocument();
   expect(screen.queryByText(/platform_token=平台回调令牌/)).not.toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "新建渠道" }));
   await user.selectOptions(screen.getByLabelText("类型"), "wecom_app");
   expect(screen.getByLabelText("Token")).toBeRequired();
   expect(screen.getByLabelText("EncodingAESKey")).toBeRequired();

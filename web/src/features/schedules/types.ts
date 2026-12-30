@@ -9,6 +9,20 @@ export type ScheduleDetail = {
   interval_hours?: number;
   participants: string[];
   starts_at: string;
+  weekday_mask?: number;
+  handoff_notify?: boolean;
+};
+
+export type ScheduleLayer = {
+  id?: string;
+  name: string;
+  rotation: ScheduleRotation;
+  interval_hours?: number;
+  participants: string[];
+  starts_at: string;
+  start_hour: number;
+  end_hour: number;
+  weekday_mask: number;
 };
 
 /** 临时覆盖：在 [starts_at, ends_at) 内由指定人替班，优先级高于正常轮转。 */
@@ -38,6 +52,8 @@ export type EscalationPolicy = {
   loop_last_level: boolean;
   app_channel_id?: string;
   group_channel_id?: string;
+  notify_delay_seconds?: number;
+  message_template?: string;
   steps: EscalationStep[];
 };
 

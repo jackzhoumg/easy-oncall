@@ -247,7 +247,7 @@ func (q *Queries) FinishProbeTest(ctx context.Context, arg FinishProbeTestParams
 }
 
 const getIntegrationByName = `-- name: GetIntegrationByName :one
-select id, name, type, key_hash, key_suffix, default_service_id, enabled, created_at, updated_at from integrations where name = $1
+select id, name, type, key_hash, key_suffix, default_service_id, enabled, created_at, updated_at, source, last_event_at, first_event_at, no_event_after_seconds, extra_labels, field_mapping, drop_matchers, no_event_open from integrations where name = $1
 `
 
 func (q *Queries) GetIntegrationByName(ctx context.Context, name string) (Integration, error) {
@@ -263,6 +263,14 @@ func (q *Queries) GetIntegrationByName(ctx context.Context, name string) (Integr
 		&i.Enabled,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Source,
+		&i.LastEventAt,
+		&i.FirstEventAt,
+		&i.NoEventAfterSeconds,
+		&i.ExtraLabels,
+		&i.FieldMapping,
+		&i.DropMatchers,
+		&i.NoEventOpen,
 	)
 	return i, err
 }
@@ -618,6 +626,47 @@ type ListMonitorResultsParams struct {
 
 func (q *Queries) ListMonitorResults(ctx context.Context, arg ListMonitorResultsParams) ([]MonitorResult, error) {
 	rows, err := q.db.Query(ctx, listMonitorResults, arg.MonitorID, arg.Limit, arg.Offset)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []MonitorResult
+	for rows.Next() {
+		var i MonitorResult
+		if err := rows.Scan(
+			&i.ID,
+			&i.MonitorID,
+			&i.ProbeID,
+			&i.Ok,
+			&i.LatencyMs,
+			&i.Error,
+			&i.Detail,
+			&i.CheckedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listMonitorResultsSince = `-- name: ListMonitorResultsSince :many
+select id, monitor_id, probe_id, ok, latency_ms, error, detail, checked_at from monitor_results
+where monitor_id = $1
+  and checked_at >= $2
+order by checked_at desc
+`
+
+type ListMonitorResultsSinceParams struct {
+	MonitorID pgtype.UUID
+	CheckedAt pgtype.Timestamptz
+}
+
+func (q *Queries) ListMonitorResultsSince(ctx context.Context, arg ListMonitorResultsSinceParams) ([]MonitorResult, error) {
+	rows, err := q.db.Query(ctx, listMonitorResultsSince, arg.MonitorID, arg.CheckedAt)
 	if err != nil {
 		return nil, err
 	}

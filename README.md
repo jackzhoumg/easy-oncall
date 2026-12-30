@@ -90,17 +90,38 @@ bash scripts/phase1_accept.sh
 ## 第三期 Terraform 与 Operator
 
 - 管理员可在 **设置 → 机器令牌** 创建 Bearer 令牌。Compose 默认令牌是 `compose-admin-api-token`。
-- Provider 源码在 `provider/`，示例在 `examples/terraform/`。资源覆盖服务、排班、升级策略、接入、通知渠道、静默、Monitor 和 OIDC；`easyoncall_user` 数据源按用户名查出排班要用的用户 ID。
+- Provider 源码在 `provider/`，示例在 `examples/terraform/`。资源覆盖服务、排班、升级策略、接入、通知渠道、静默、Monitor 和 OIDC；`easyoncall_user` 数据源按用户名查出排班要用的用户 ID。发布仓库是 [jackzhoumg/terraform-provider-easyoncall](https://github.com/jackzhoumg/terraform-provider-easyoncall)，OpenTofu 源地址是 `jackzhoumg/easyoncall`。
 - Operator 源码在 `operator/`，CRD 和 RBAC 在 `operator/config/`。
 - 给 Service 或 Ingress 加上 `oncall.easy.dev/enabled: "true"` 后，Operator 会自动生成 HTTP Monitor。
 - 管理员可在 **设置 → 抑制** 配置源故障盖住目标告警，**设置 → 知识库** 维护处理步骤。打开故障详情会看到匹配的推荐。统计页会展示按上海时区切周的上一周周报。
 
-本地用 Terraform 创建服务和排班：
+用 OpenTofu 安装 Provider 并创建服务和排班：
+
+```hcl
+terraform {
+  required_providers {
+    easyoncall = {
+      source  = "jackzhoumg/easyoncall"
+      version = "0.5.0"
+    }
+  }
+}
+```
 
 ```bash
-cd provider && go build -o terraform-provider-easyoncall .
-# 把二进制放到 Terraform 插件目录后，在 examples/terraform 里 terraform apply
+cd examples/terraform
+tofu init
+tofu apply
 ```
+
+OpenTofu Registry 收录完成前，`tofu init` 还不能从官方源下载这个 Provider。本机可以先装进 filesystem mirror，示例里的 `source` 和 `version` 保持不变：
+
+```bash
+bash scripts/install-provider-mirror.sh
+TF_CLI_CONFIG_FILE="$HOME/.terraform.d/easy-oncall/cli.tfrc" tofu init
+```
+
+Registry 可用之后，直接 `tofu init` 即可，不必再走 mirror。本地改 Provider 时，可以继续 `cd provider && go build`，再用 `dev_overrides` 指向这个目录。
 
 镜像由 GitHub Actions 构建，推到 GitHub Container Registry：
 
@@ -110,7 +131,7 @@ cd provider && go build -o terraform-provider-easyoncall .
 - `ghcr.io/jackzhoumg/easy-oncall-web`
 - `ghcr.io/jackzhoumg/easy-oncall-operator`
 
-`main` 会发布 `0.5.0` 和 `latest`，同时带上 commit SHA。版本标签 `v*` 会发布对应版本号。镜像支持 `linux/amd64` 和 `linux/arm64`。
+`main` 会发布 `0.6.0` 和 `latest`，同时带上 commit SHA。版本标签 `v*` 会发布对应版本号。镜像支持 `linux/amd64` 和 `linux/arm64`。
 
 在目标集群安装控制面和 Operator：
 

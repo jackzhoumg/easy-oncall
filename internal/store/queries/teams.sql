@@ -37,3 +37,8 @@ insert into team_members (team_id, user_id) values ($1, $2);
 
 -- name: ListTeamMemberIDs :many
 select user_id from team_members where team_id = $1 order by user_id;
+
+-- name: ListUserIDsByTeamIDs :many
+select distinct user_id from team_members
+where team_id = any($1::uuid[])
+order by user_id;

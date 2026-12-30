@@ -36,7 +36,7 @@ func (q *Queries) CountIntegrations(ctx context.Context) (int64, error) {
 const createIntegration = `-- name: CreateIntegration :one
 insert into integrations (name, type, key_hash, key_suffix, default_service_id, enabled)
 values ($1, $2, $3, $4, $5, $6)
-returning id, name, type, key_hash, key_suffix, default_service_id, enabled, created_at, updated_at
+returning id, name, type, key_hash, key_suffix, default_service_id, enabled, created_at, updated_at, source, last_event_at, first_event_at, no_event_after_seconds, extra_labels, field_mapping, drop_matchers, no_event_open
 `
 
 type CreateIntegrationParams struct {
@@ -68,6 +68,47 @@ func (q *Queries) CreateIntegration(ctx context.Context, arg CreateIntegrationPa
 		&i.Enabled,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Source,
+		&i.LastEventAt,
+		&i.FirstEventAt,
+		&i.NoEventAfterSeconds,
+		&i.ExtraLabels,
+		&i.FieldMapping,
+		&i.DropMatchers,
+		&i.NoEventOpen,
+	)
+	return i, err
+}
+
+const createIntegrationRoute = `-- name: CreateIntegrationRoute :one
+insert into integration_routes (integration_id, priority, matchers, service_id)
+values ($1, $2, $3, $4)
+returning id, integration_id, priority, matchers, service_id, created_at, updated_at
+`
+
+type CreateIntegrationRouteParams struct {
+	IntegrationID pgtype.UUID
+	Priority      int32
+	Matchers      []byte
+	ServiceID     pgtype.UUID
+}
+
+func (q *Queries) CreateIntegrationRoute(ctx context.Context, arg CreateIntegrationRouteParams) (IntegrationRoute, error) {
+	row := q.db.QueryRow(ctx, createIntegrationRoute,
+		arg.IntegrationID,
+		arg.Priority,
+		arg.Matchers,
+		arg.ServiceID,
+	)
+	var i IntegrationRoute
+	err := row.Scan(
+		&i.ID,
+		&i.IntegrationID,
+		&i.Priority,
+		&i.Matchers,
+		&i.ServiceID,
+		&i.CreatedAt,
+		&i.UpdatedAt,
 	)
 	return i, err
 }
@@ -81,8 +122,17 @@ func (q *Queries) DeleteIntegration(ctx context.Context, id pgtype.UUID) error {
 	return err
 }
 
+const deleteIntegrationRoutes = `-- name: DeleteIntegrationRoutes :exec
+delete from integration_routes where integration_id = $1
+`
+
+func (q *Queries) DeleteIntegrationRoutes(ctx context.Context, integrationID pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, deleteIntegrationRoutes, integrationID)
+	return err
+}
+
 const getIntegration = `-- name: GetIntegration :one
-select id, name, type, key_hash, key_suffix, default_service_id, enabled, created_at, updated_at from integrations where id = $1
+select id, name, type, key_hash, key_suffix, default_service_id, enabled, created_at, updated_at, source, last_event_at, first_event_at, no_event_after_seconds, extra_labels, field_mapping, drop_matchers, no_event_open from integrations where id = $1
 `
 
 func (q *Queries) GetIntegration(ctx context.Context, id pgtype.UUID) (Integration, error) {
@@ -98,12 +148,20 @@ func (q *Queries) GetIntegration(ctx context.Context, id pgtype.UUID) (Integrati
 		&i.Enabled,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Source,
+		&i.LastEventAt,
+		&i.FirstEventAt,
+		&i.NoEventAfterSeconds,
+		&i.ExtraLabels,
+		&i.FieldMapping,
+		&i.DropMatchers,
+		&i.NoEventOpen,
 	)
 	return i, err
 }
 
 const getIntegrationByKeyHash = `-- name: GetIntegrationByKeyHash :one
-select id, name, type, key_hash, key_suffix, default_service_id, enabled, created_at, updated_at from integrations where key_hash = $1
+select id, name, type, key_hash, key_suffix, default_service_id, enabled, created_at, updated_at, source, last_event_at, first_event_at, no_event_after_seconds, extra_labels, field_mapping, drop_matchers, no_event_open from integrations where key_hash = $1
 `
 
 func (q *Queries) GetIntegrationByKeyHash(ctx context.Context, keyHash string) (Integration, error) {
@@ -119,12 +177,54 @@ func (q *Queries) GetIntegrationByKeyHash(ctx context.Context, keyHash string) (
 		&i.Enabled,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Source,
+		&i.LastEventAt,
+		&i.FirstEventAt,
+		&i.NoEventAfterSeconds,
+		&i.ExtraLabels,
+		&i.FieldMapping,
+		&i.DropMatchers,
+		&i.NoEventOpen,
 	)
 	return i, err
 }
 
+const listIntegrationRoutes = `-- name: ListIntegrationRoutes :many
+select id, integration_id, priority, matchers, service_id, created_at, updated_at from integration_routes
+where integration_id = $1
+order by priority, id
+`
+
+func (q *Queries) ListIntegrationRoutes(ctx context.Context, integrationID pgtype.UUID) ([]IntegrationRoute, error) {
+	rows, err := q.db.Query(ctx, listIntegrationRoutes, integrationID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []IntegrationRoute
+	for rows.Next() {
+		var i IntegrationRoute
+		if err := rows.Scan(
+			&i.ID,
+			&i.IntegrationID,
+			&i.Priority,
+			&i.Matchers,
+			&i.ServiceID,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listIntegrations = `-- name: ListIntegrations :many
-select id, name, type, key_hash, key_suffix, default_service_id, enabled, created_at, updated_at from integrations order by updated_at desc, id desc
+select id, name, type, key_hash, key_suffix, default_service_id, enabled, created_at, updated_at, source, last_event_at, first_event_at, no_event_after_seconds, extra_labels, field_mapping, drop_matchers, no_event_open from integrations order by updated_at desc, id desc
 limit $1 offset $2
 `
 
@@ -152,6 +252,14 @@ func (q *Queries) ListIntegrations(ctx context.Context, arg ListIntegrationsPara
 			&i.Enabled,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.Source,
+			&i.LastEventAt,
+			&i.FirstEventAt,
+			&i.NoEventAfterSeconds,
+			&i.ExtraLabels,
+			&i.FieldMapping,
+			&i.DropMatchers,
+			&i.NoEventOpen,
 		); err != nil {
 			return nil, err
 		}
@@ -163,6 +271,108 @@ func (q *Queries) ListIntegrations(ctx context.Context, arg ListIntegrationsPara
 	return items, nil
 }
 
+const listWatchedIntegrations = `-- name: ListWatchedIntegrations :many
+select id, name, type, key_hash, key_suffix, default_service_id, enabled, created_at, updated_at, source, last_event_at, first_event_at, no_event_after_seconds, extra_labels, field_mapping, drop_matchers, no_event_open from integrations
+where enabled = true
+  and no_event_after_seconds > 0
+order by id
+`
+
+func (q *Queries) ListWatchedIntegrations(ctx context.Context) ([]Integration, error) {
+	rows, err := q.db.Query(ctx, listWatchedIntegrations)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Integration
+	for rows.Next() {
+		var i Integration
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.Type,
+			&i.KeyHash,
+			&i.KeySuffix,
+			&i.DefaultServiceID,
+			&i.Enabled,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.Source,
+			&i.LastEventAt,
+			&i.FirstEventAt,
+			&i.NoEventAfterSeconds,
+			&i.ExtraLabels,
+			&i.FieldMapping,
+			&i.DropMatchers,
+			&i.NoEventOpen,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const setIntegrationNoEventOpen = `-- name: SetIntegrationNoEventOpen :exec
+update integrations
+set no_event_open = $2,
+    updated_at = now()
+where id = $1
+`
+
+type SetIntegrationNoEventOpenParams struct {
+	ID          pgtype.UUID
+	NoEventOpen bool
+}
+
+func (q *Queries) SetIntegrationNoEventOpen(ctx context.Context, arg SetIntegrationNoEventOpenParams) error {
+	_, err := q.db.Exec(ctx, setIntegrationNoEventOpen, arg.ID, arg.NoEventOpen)
+	return err
+}
+
+const touchIntegrationEvent = `-- name: TouchIntegrationEvent :one
+update integrations
+set last_event_at = $2,
+    first_event_at = coalesce(first_event_at, $2),
+    no_event_open = false,
+    updated_at = now()
+where id = $1
+returning id, name, type, key_hash, key_suffix, default_service_id, enabled, created_at, updated_at, source, last_event_at, first_event_at, no_event_after_seconds, extra_labels, field_mapping, drop_matchers, no_event_open
+`
+
+type TouchIntegrationEventParams struct {
+	ID          pgtype.UUID
+	LastEventAt pgtype.Timestamptz
+}
+
+func (q *Queries) TouchIntegrationEvent(ctx context.Context, arg TouchIntegrationEventParams) (Integration, error) {
+	row := q.db.QueryRow(ctx, touchIntegrationEvent, arg.ID, arg.LastEventAt)
+	var i Integration
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.Type,
+		&i.KeyHash,
+		&i.KeySuffix,
+		&i.DefaultServiceID,
+		&i.Enabled,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.Source,
+		&i.LastEventAt,
+		&i.FirstEventAt,
+		&i.NoEventAfterSeconds,
+		&i.ExtraLabels,
+		&i.FieldMapping,
+		&i.DropMatchers,
+		&i.NoEventOpen,
+	)
+	return i, err
+}
+
 const updateIntegration = `-- name: UpdateIntegration :one
 update integrations
 set name = $2,
@@ -170,7 +380,7 @@ set name = $2,
     enabled = $4,
     updated_at = now()
 where id = $1
-returning id, name, type, key_hash, key_suffix, default_service_id, enabled, created_at, updated_at
+returning id, name, type, key_hash, key_suffix, default_service_id, enabled, created_at, updated_at, source, last_event_at, first_event_at, no_event_after_seconds, extra_labels, field_mapping, drop_matchers, no_event_open
 `
 
 type UpdateIntegrationParams struct {
@@ -198,6 +408,76 @@ func (q *Queries) UpdateIntegration(ctx context.Context, arg UpdateIntegrationPa
 		&i.Enabled,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Source,
+		&i.LastEventAt,
+		&i.FirstEventAt,
+		&i.NoEventAfterSeconds,
+		&i.ExtraLabels,
+		&i.FieldMapping,
+		&i.DropMatchers,
+		&i.NoEventOpen,
+	)
+	return i, err
+}
+
+const updateIntegrationPipeline = `-- name: UpdateIntegrationPipeline :one
+update integrations
+set name = $2,
+    default_service_id = $3,
+    enabled = $4,
+    source = $5,
+    no_event_after_seconds = $6,
+    extra_labels = $7,
+    field_mapping = $8,
+    drop_matchers = $9,
+    updated_at = now()
+where id = $1
+returning id, name, type, key_hash, key_suffix, default_service_id, enabled, created_at, updated_at, source, last_event_at, first_event_at, no_event_after_seconds, extra_labels, field_mapping, drop_matchers, no_event_open
+`
+
+type UpdateIntegrationPipelineParams struct {
+	ID                  pgtype.UUID
+	Name                string
+	DefaultServiceID    pgtype.UUID
+	Enabled             bool
+	Source              string
+	NoEventAfterSeconds int32
+	ExtraLabels         []byte
+	FieldMapping        []byte
+	DropMatchers        []byte
+}
+
+func (q *Queries) UpdateIntegrationPipeline(ctx context.Context, arg UpdateIntegrationPipelineParams) (Integration, error) {
+	row := q.db.QueryRow(ctx, updateIntegrationPipeline,
+		arg.ID,
+		arg.Name,
+		arg.DefaultServiceID,
+		arg.Enabled,
+		arg.Source,
+		arg.NoEventAfterSeconds,
+		arg.ExtraLabels,
+		arg.FieldMapping,
+		arg.DropMatchers,
+	)
+	var i Integration
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.Type,
+		&i.KeyHash,
+		&i.KeySuffix,
+		&i.DefaultServiceID,
+		&i.Enabled,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.Source,
+		&i.LastEventAt,
+		&i.FirstEventAt,
+		&i.NoEventAfterSeconds,
+		&i.ExtraLabels,
+		&i.FieldMapping,
+		&i.DropMatchers,
+		&i.NoEventOpen,
 	)
 	return i, err
 }

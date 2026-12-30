@@ -127,7 +127,7 @@ test("opens the detail drawer from a row", async () => {
   await userEvent.click(screen.getByRole("button", { name: "HighError" }));
   expect(await screen.findByRole("dialog", { name: "故障详情" })).toBeInTheDocument();
   expect(await screen.findByText("时间线")).toBeInTheDocument();
-  expect(screen.getByText("关联 Alert")).toBeInTheDocument();
+  expect(screen.getByText("关联告警")).toBeInTheDocument();
 });
 
 test("acks the focused incident with keyboard A", async () => {

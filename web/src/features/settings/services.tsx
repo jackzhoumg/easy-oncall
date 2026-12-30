@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { StatusNotice } from "@/components/status-notice";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -9,6 +10,17 @@ import {
   useSettingsMutations,
   type ServiceDetail,
 } from "@/features/settings/queries";
+import { apiJson } from "@/lib/api";
+
+type EscalationRule = {
+  id?: string;
+  policy_id: string;
+  priority: number;
+  match_severities: string[];
+  match_labels: Array<{ key: string; op: string; value: string }>;
+  hours_start?: string;
+  hours_end?: string;
+};
 
 const selectClass = "h-8 w-full rounded-lg border border-input bg-background px-2 text-sm";
 
@@ -27,6 +39,15 @@ export function ServicesPanel() {
     escalation_policy_id: "",
     aggregate_window_seconds: "300",
     ignore_labels: "",
+  });
+  const [ruleSeverity, setRuleSeverity] = useState("P1");
+  const [rulePolicy, setRulePolicy] = useState("");
+  const [ruleHoursStart, setRuleHoursStart] = useState("00:00");
+  const [ruleHoursEnd, setRuleHoursEnd] = useState("08:00");
+  const rulesQuery = useQuery({
+    queryKey: ["escalation-rules", editing?.id],
+    enabled: Boolean(editing?.id),
+    queryFn: () => apiJson<{ items: EscalationRule[] }>(`/api/v1/services/${editing?.id}/escalation-rules`),
   });
 
   /** 把已有服务填进表单。ignore_labels 数组拼回逗号分隔字符串，方便输入框编辑。 */
@@ -67,7 +88,7 @@ export function ServicesPanel() {
   return (
     <section className="space-y-3">
       <div>
-        <h2 className="text-base font-semibold">服务与路由</h2>
+        <h2 className="text-sm font-medium">服务与路由</h2>
         <p className="mt-1 text-sm text-muted-foreground">每个服务绑定一条升级策略。聚合窗口和忽略标签决定降噪方式。</p>
       </div>
       {servicesQuery.isError ? (
@@ -81,22 +102,22 @@ export function ServicesPanel() {
       ) : null}
       {/* 服务列表：展示聚合窗口和绑定的策略名，方便核对路由是否配对。 */}
       {items.length > 0 ? (
-        <ul className="divide-y divide-border rounded-md border border-border bg-card">
+        <ul className="divide-y divide-border surface">
           {items.map((item) => (
-            <li key={item.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-sm">
+            <li key={item.id} className="group flex min-h-[52px] flex-wrap items-center justify-between gap-2 px-5 py-3 text-sm">
               <div>
                 <p className="font-medium">{item.name}</p>
                 <p className="font-data text-xs text-muted-foreground">
-                  窗口 {item.aggregate_window_seconds}s · 策略 {policies.find((policy) => policy.id === item.escalation_policy_id)?.name ?? item.escalation_policy_id}
+                  窗口 {item.aggregate_window_seconds} 秒 · 策略 {policies.find((policy) => policy.id === item.escalation_policy_id)?.name ?? item.escalation_policy_id}
                 </p>
               </div>
-              <div className="flex gap-2">
-                <Button type="button" variant="outline" onClick={() => fill(item)}>
+              <div className="flex gap-1 opacity-100 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100">
+                <Button type="button" variant="ghost" size="sm" onClick={() => fill(item)}>
                   编辑
                 </Button>
                 {/* unrouted 是系统兜底服务，不能删。 */}
                 {item.name !== "unrouted" ? (
-                  <Button type="button" variant="destructive" onClick={() => void mutations.deleteService.mutateAsync(item.id)}>
+                  <Button type="button" variant="ghost" size="sm" onClick={() => void mutations.deleteService.mutateAsync(item.id)}>
                     删除
                   </Button>
                 ) : null}
@@ -106,7 +127,7 @@ export function ServicesPanel() {
         </ul>
       ) : null}
       {/* 服务表单：策略决定通知谁；聚合窗口和忽略标签决定同类告警如何合成一条故障。 */}
-      <form className="grid gap-3 rounded-md border border-border bg-card p-4 md:grid-cols-2" onSubmit={(event) => void submit(event)}>
+      <form className="grid gap-3 surface p-4 md:grid-cols-2" onSubmit={(event) => void submit(event)}>
         <div className="space-y-1">
           <Label htmlFor="service-name">名称</Label>
           <Input id="service-name" value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} required />
@@ -164,6 +185,84 @@ export function ServicesPanel() {
       </form>
       {mutations.createService.isError || mutations.updateService.isError || mutations.deleteService.isError ? (
         <StatusNotice title="服务保存失败" nextStep="检查策略绑定后重试。仍有故障或接入的服务不能删除。" />
+      ) : null}
+      {editing ? (
+        <section className="space-y-3 surface p-4">
+          <h3 className="text-sm font-medium">按级别和时段匹配升级策略</h3>
+          <p className="text-sm text-muted-foreground">未命中规则时仍走服务上绑定的默认策略。编辑服务后可在这里追加规则。</p>
+          {(rulesQuery.data?.items ?? []).length === 0 ? (
+            <p className="text-sm text-muted-foreground">还没有匹配规则。</p>
+          ) : (
+            <ul className="divide-y divide-border">
+              {(rulesQuery.data?.items ?? []).map((rule) => (
+                <li key={rule.id ?? `${rule.policy_id}-${rule.priority}`} className="px-3 py-2 text-sm">
+                  {(rule.match_severities ?? []).join(",") || "全部级别"} · {rule.hours_start || "全天"}–{rule.hours_end || "全天"} ·{" "}
+                  {policies.find((policy) => policy.id === rule.policy_id)?.name ?? rule.policy_id}
+                </li>
+              ))}
+            </ul>
+          )}
+          <div className="grid gap-3 md:grid-cols-4">
+            <label className="space-y-1 text-sm">
+              匹配级别
+              <select className={selectClass} value={ruleSeverity} onChange={(event) => setRuleSeverity(event.target.value)}>
+                <option value="P1">P1</option>
+                <option value="P2">P2</option>
+                <option value="P3">P3</option>
+              </select>
+            </label>
+            <label className="space-y-1 text-sm">
+              匹配策略
+              <select className={selectClass} value={rulePolicy} onChange={(event) => setRulePolicy(event.target.value)}>
+                <option value="">选择策略</option>
+                {policies.map((policy) => (
+                  <option key={policy.id} value={policy.id}>
+                    {policy.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="space-y-1 text-sm">
+              开始时刻
+              <Input value={ruleHoursStart} onChange={(event) => setRuleHoursStart(event.target.value)} />
+            </label>
+            <label className="space-y-1 text-sm">
+              结束时刻
+              <Input value={ruleHoursEnd} onChange={(event) => setRuleHoursEnd(event.target.value)} />
+            </label>
+          </div>
+          <Button
+            type="button"
+            disabled={!rulePolicy}
+            onClick={() => {
+              if (!editing || !rulePolicy) return;
+              const items = [
+                ...(rulesQuery.data?.items ?? []).map((rule, index) => ({
+                  policy_id: rule.policy_id,
+                  priority: rule.priority ?? index,
+                  match_severities: rule.match_severities ?? [],
+                  match_labels: rule.match_labels ?? [],
+                  hours_start: rule.hours_start ?? "",
+                  hours_end: rule.hours_end ?? "",
+                })),
+                {
+                  policy_id: rulePolicy,
+                  priority: (rulesQuery.data?.items ?? []).length,
+                  match_severities: [ruleSeverity],
+                  match_labels: [],
+                  hours_start: ruleHoursStart,
+                  hours_end: ruleHoursEnd,
+                },
+              ];
+              void apiJson(`/api/v1/services/${editing.id}/escalation-rules`, {
+                method: "PUT",
+                body: JSON.stringify({ items }),
+              }).then(() => rulesQuery.refetch());
+            }}
+          >
+            添加匹配规则
+          </Button>
+        </section>
       ) : null}
     </section>
   );
