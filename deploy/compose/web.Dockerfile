@@ -1,4 +1,4 @@
-FROM node:26.15.1 AS build
+FROM --platform=$BUILDPLATFORM node:26.15.1 AS build
 WORKDIR /src
 COPY web/package.json web/package-lock.json ./
 RUN npm ci
