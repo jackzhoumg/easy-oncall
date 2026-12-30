@@ -83,14 +83,14 @@ test("explains user directory failure and retry on the incidents page", async ()
   renderIncidents();
   expect(await screen.findByText("HighError")).toBeInTheDocument();
   expect(await screen.findByText("用户列表加载失败")).toBeInTheDocument();
-  expect(screen.getByText("检查网络后重试。故障仍可处理；转交前请先刷新用户列表。")).toBeInTheDocument();
+  expect(screen.getByText("请检查网络后重试。故障仍可处理；转交前请先刷新用户列表。")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "重试" })).toBeInTheDocument();
   expect(screen.queryByText("故障列表加载失败")).not.toBeInTheDocument();
 
   await userEvent.click(screen.getByRole("button", { name: "HighError" }));
   const drawer = await screen.findByRole("dialog", { name: "故障详情" });
   expect(within(drawer).getByText("用户列表加载失败")).toBeInTheDocument();
-  expect(within(drawer).getByText("检查网络后重试。故障仍可处理；转交前请先刷新用户列表。")).toBeInTheDocument();
+  expect(within(drawer).getByText("请检查网络后重试。故障仍可处理；转交前请先刷新用户列表。")).toBeInTheDocument();
   expect(within(drawer).getByRole("button", { name: "重试" })).toBeInTheDocument();
 });
 
@@ -233,7 +233,7 @@ test("explains service list failure and retry on the incidents page", async () =
   renderIncidents();
   expect(await screen.findByText("HighError")).toBeInTheDocument();
   expect(await screen.findByText("服务列表加载失败")).toBeInTheDocument();
-  expect(screen.getByText("检查网络后重试。故障仍可处理；按服务筛选前请先刷新服务列表。")).toBeInTheDocument();
+  expect(screen.getByText("请检查网络后重试。故障仍可处理；按服务筛选前请先刷新服务列表。")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "重试" })).toBeInTheDocument();
   expect(screen.queryByText("故障列表加载失败")).not.toBeInTheDocument();
   expect(screen.getByRole("button", { name: "认领" })).toBeInTheDocument();
@@ -291,7 +291,7 @@ test("shows drawer-open hotkey ack failure inside the drawer", async () => {
 
   await user.keyboard("a");
   expect(await within(drawer).findByText("处理失败")).toBeInTheDocument();
-  expect(within(drawer).getByText("刷新列表后重试，或打开详情确认当前状态。")).toBeInTheDocument();
+  expect(within(drawer).getByText("请刷新列表后重试，或打开详情确认当前状态。")).toBeInTheDocument();
 });
 
 test("clears incidents-page action failure when closing the drawer", async () => {
@@ -583,8 +583,8 @@ test("creates a manual incident from the incidents page", async () => {
   });
 
   renderIncidents();
-  await user.click(await screen.findByRole("button", { name: "手工创建" }));
-  await user.type(await screen.findByLabelText("手工创建故障"), "manual outage");
+  await user.click(await screen.findByRole("button", { name: "创建故障" }));
+  await user.type(await screen.findByLabelText("故障标题"), "manual outage");
   await user.selectOptions(screen.getByLabelText("创建服务"), "svc-1");
   await user.click(screen.getByRole("button", { name: "创建故障" }));
   await waitFor(() => {
@@ -725,5 +725,5 @@ test("opens the incident workspace page with duration, assignee and grouped aler
   expect(screen.getByText("已通知")).toBeInTheDocument();
   expect(screen.getByText(/2 条/)).toBeInTheDocument();
   expect(screen.getByText("先看错误率")).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "关闭" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "解决" })).toBeInTheDocument();
 });

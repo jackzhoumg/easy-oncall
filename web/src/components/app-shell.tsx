@@ -4,20 +4,11 @@ import { NavLink, Outlet } from "react-router";
 import { CommandPalette } from "@/components/command-palette";
 import { useTheme } from "@/components/theme-provider";
 import { Button } from "@/components/ui/button";
+import { LocaleSwitch, useLocale } from "@/lib/i18n";
 import type { SessionUser } from "@/lib/session";
 
-const navItems = [
-  { to: "/", label: "值班台", end: true, icon: LayoutDashboard },
-  { to: "/incidents", label: "故障", icon: Siren },
-  { to: "/monitors", label: "拨测", icon: Activity },
-  { to: "/schedules", label: "排班", icon: CalendarClock },
-  { to: "/integrations", label: "集成中心", icon: Plug },
-  { to: "/stats", label: "统计", icon: BarChart3 },
-  { to: "/settings", label: "设置", icon: Settings },
-];
-
-function shanghaiClock(now: Date) {
-  return new Intl.DateTimeFormat("zh-CN", {
+function shanghaiClock(now: Date, locale: string) {
+  return new Intl.DateTimeFormat(locale === "en" ? "en-GB" : "zh-CN", {
     timeZone: "Asia/Shanghai",
     month: "2-digit",
     day: "2-digit",
@@ -39,8 +30,18 @@ export function AppShell({
   onLogout: () => Promise<void> | void;
 }) {
   const { theme, toggleTheme } = useTheme();
+  const { locale, t } = useLocale();
   const [now, setNow] = useState(() => new Date());
   const [loggingOut, setLoggingOut] = useState(false);
+  const navItems = [
+    { to: "/", label: t("navDesk"), end: true, icon: LayoutDashboard },
+    { to: "/incidents", label: t("navIncidents"), icon: Siren },
+    { to: "/monitors", label: t("navMonitors"), icon: Activity },
+    { to: "/schedules", label: t("navSchedules"), icon: CalendarClock },
+    { to: "/integrations", label: t("navIntegrations"), icon: Plug },
+    { to: "/stats", label: t("navStats"), icon: BarChart3 },
+    { to: "/settings", label: t("navSettings"), icon: Settings },
+  ];
 
   async function handleLogout() {
     if (loggingOut) return;
@@ -59,11 +60,11 @@ export function AppShell({
 
   return (
     <div className="flex min-h-svh flex-col bg-background text-foreground md:flex-row">
-      <aside className="flex shrink-0 flex-col border-b border-border bg-rail text-rail-foreground md:w-56 md:border-r md:border-b-0">
-        <div className="px-5 py-6">
-          <p className="text-[13px] font-medium tracking-tight text-foreground">Easy Oncall</p>
+      <aside className="flex shrink-0 flex-col border-b border-border bg-rail text-rail-foreground md:w-52 md:border-r md:border-b-0">
+        <div className="px-4 py-5">
+          <p className="text-[13px] font-medium tracking-tight text-foreground">{t("brand")}</p>
         </div>
-        <nav className="flex flex-wrap gap-0.5 px-3 pb-4 md:flex-1 md:flex-col" aria-label="主导航">
+        <nav className="flex flex-wrap gap-0.5 px-2 pb-3 md:flex-1 md:flex-col" aria-label={t("navMain")}>
           {navItems.map((item) => {
             const Icon = item.icon;
             return (
@@ -72,10 +73,10 @@ export function AppShell({
                 to={item.to}
                 end={item.end}
                 className={({ isActive }) =>
-                  `flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13px] transition-colors ${
+                  `flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-[13px] transition-colors ${
                     isActive
-                      ? "bg-sidebar-accent font-medium text-foreground"
-                      : "text-muted-foreground hover:bg-muted hover:text-foreground"
+                      ? "bg-white/[0.06] font-medium text-foreground"
+                      : "text-muted-foreground hover:bg-white/[0.04] hover:text-foreground"
                   }`
                 }
               >
@@ -87,18 +88,19 @@ export function AppShell({
         </nav>
       </aside>
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="flex h-14 items-center justify-between gap-3 px-5 md:px-8">
+        <header className="flex h-12 items-center justify-between gap-3 border-b border-border px-4 md:px-6">
           <button
             type="button"
-            className="flex h-8 min-w-0 max-w-sm flex-1 items-center gap-2 rounded-lg px-2.5 text-left text-[13px] text-muted-foreground hover:bg-muted hover:text-foreground"
+            className="flex h-8 min-w-0 max-w-sm flex-1 items-center gap-2 rounded-md border border-border px-2.5 text-left text-[13px] text-muted-foreground hover:border-white/15 hover:text-foreground"
             onClick={() => window.dispatchEvent(new Event("easy-oncall-open-palette"))}
           >
             <Search className="size-3.5 shrink-0" aria-hidden="true" />
-            <span className="truncate">搜索</span>
+            <span className="truncate">{t("search")}</span>
             <span className="ml-auto hidden font-data text-[11px] text-muted-foreground/80 sm:inline">⌘K</span>
           </button>
           <div className="ml-auto flex items-center gap-1">
-            <p className="hidden px-2 font-data text-xs tabular-nums text-muted-foreground lg:block">{shanghaiClock(now)}</p>
+            <p className="hidden px-2 font-data text-xs tabular-nums text-muted-foreground lg:block">{shanghaiClock(now, locale)}</p>
+            <LocaleSwitch />
             {user ? (
               <span
                 className="mr-1 hidden size-7 items-center justify-center rounded-full bg-muted text-[11px] font-medium text-foreground sm:inline-flex"
@@ -112,8 +114,8 @@ export function AppShell({
               variant="ghost"
               size="icon-sm"
               onClick={toggleTheme}
-              aria-label={theme === "dark" ? "切换到浅色" : "切换到暗色"}
-              title={theme === "dark" ? "切换到浅色" : "切换到暗色"}
+              aria-label={theme === "dark" ? t("themeToLight") : t("themeToDark")}
+              title={theme === "dark" ? t("themeToLight") : t("themeToDark")}
             >
               {theme === "dark" ? <Sun className="size-4" /> : <Moon className="size-4" />}
             </Button>
@@ -123,14 +125,14 @@ export function AppShell({
               size="icon-sm"
               onClick={() => void handleLogout()}
               disabled={loggingOut}
-              aria-label={loggingOut ? "正在退出" : "退出登录"}
-              title={loggingOut ? "正在退出" : "退出登录"}
+              aria-label={loggingOut ? t("loggingOut") : t("logout")}
+              title={loggingOut ? t("loggingOut") : t("logout")}
             >
               <LogOut className="size-3.5" aria-hidden="true" />
             </Button>
           </div>
         </header>
-        <main className="flex-1 px-5 py-6 md:px-8 md:py-8">
+        <main className="flex-1 px-4 py-5 md:px-6 md:py-6">
           <Outlet />
         </main>
       </div>

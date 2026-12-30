@@ -51,7 +51,15 @@ export type StatusPage = {
   }[];
 };
 
-export function statusLabel(status: string, enabled = true) {
+export function statusLabel(status: string, enabled = true, locale: "zh" | "en" = "zh") {
+  if (locale === "en") {
+    if (!enabled) return "Paused";
+    if (status === "up") return "Healthy";
+    if (status === "global" || status === "down") return "Down";
+    if (status === "partial") return "Partial";
+    if (status === "unknown") return "Unknown";
+    return "Waiting for first check";
+  }
   if (!enabled) return "已暂停";
   if (status === "up") return "正常";
   if (status === "global" || status === "down") return "故障";

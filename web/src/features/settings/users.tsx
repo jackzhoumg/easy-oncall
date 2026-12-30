@@ -107,7 +107,7 @@ export function UsersPanel() {
   return (
     <section className="space-y-3">
       <div>
-        <h2 className="text-sm font-medium">用户绑定</h2>
+        <h2 className="text-sm font-medium">用户</h2>
         <p className="mt-1 text-sm text-muted-foreground">绑定邮箱、企业微信 userid、飞书 open_id 和手机号后，才能匹配公司账号并收到应用私聊或被群机器人 @。</p>
       </div>
       {usersQuery.isLoading ? <p className="text-sm text-muted-foreground">正在加载用户</p> : null}

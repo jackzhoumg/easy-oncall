@@ -27,7 +27,7 @@ export function TokensPanel() {
   return (
     <div className="space-y-4">
       <div>
-        <h2 className="text-sm font-medium">机器令牌</h2>
+        <h2 className="text-sm font-medium">访问令牌</h2>
         <p className="mt-1 text-sm text-muted-foreground">
           给 Terraform 和 Operator 用。请求头写成 <span className="font-data">Authorization: Bearer {"{token}"}</span>
           。明文只显示一次。
@@ -50,7 +50,7 @@ export function TokensPanel() {
         ))}
       </ul>
       {items.length === 0 && !tokensQuery.isLoading ? (
-        <p className="text-sm text-muted-foreground">还没有机器令牌。创建一个后，把明文配到 Terraform 或 Operator。</p>
+        <p className="text-sm text-muted-foreground">还没有访问令牌。创建后请立即保存明文，列表里只保留末尾几位。</p>
       ) : null}
       <form className="grid gap-3 md:grid-cols-[1fr_auto]" onSubmit={submit}>
         <div className="space-y-1">

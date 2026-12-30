@@ -18,22 +18,23 @@ import {
   type Monitor,
 } from "@/features/monitors/types";
 import { useMeQuery, useServicesQuery } from "@/features/incidents/queries";
+import { useLocale } from "@/lib/i18n";
 import { formatShanghai } from "@/lib/time";
 
-const sections = [
-  { id: "monitors", label: "监控" },
-  { id: "probes", label: "探针" },
-  { id: "status", label: "状态页" },
-] as const;
-
-/** 拨测页：左边监控列表，右边选中项的可用率、心跳和延迟曲线。 */
+/** 监控页：左边检查项列表，右边选中项的可用率和延迟曲线。 */
 export function MonitorsPage() {
-  const [section, setSection] = useState<(typeof sections)[number]["id"]>("monitors");
+  const { t } = useLocale();
+  const [section, setSection] = useState<"monitors" | "probes" | "status">("monitors");
+  const sections = [
+    { id: "monitors" as const, label: t("monitorsSection") },
+    { id: "probes" as const, label: t("probesSection") },
+    { id: "status" as const, label: t("statusSection") },
+  ];
   return (
     <section className="space-y-4">
       <div>
-        <h1 className="text-lg font-medium tracking-tight">拨测</h1>
-        <p className="mt-1 text-[13px] text-muted-foreground">连续失败达到阈值后才会进入值班台。先看心跳条，再看延迟。</p>
+        <h1 className="text-lg font-medium tracking-tight">{t("monitorsTitle")}</h1>
+        <p className="mt-1 text-[13px] text-muted-foreground">{t("monitorsLead")}</p>
       </div>
       <div className="flex flex-wrap gap-1">
         {sections.map((item) => (
@@ -50,6 +51,7 @@ export function MonitorsPage() {
 }
 
 function MonitorPanel() {
+  const { t, locale } = useLocale();
   const userQuery = useMeQuery();
   const isAdmin = userQuery.data?.role === "admin";
   const [status, setStatus] = useState("");
@@ -62,7 +64,9 @@ function MonitorPanel() {
   const mutations = useMonitorMutations();
   const [creating, setCreating] = useState(false);
   const items = monitorsQuery.data?.items ?? [];
-  const selected = items.find((item) => item.id === selectedId) ?? items[0] ?? null;
+  const selectedFromList = items.find((item) => item.id === selectedId) ?? null;
+  const selectedDetailQuery = useMonitorQuery(selectedId && !selectedFromList ? selectedId : null);
+  const selected = selectedFromList ?? selectedDetailQuery.data ?? items[0] ?? null;
   const upCount = items.filter((item) => item.enabled && item.last_status === "up").length;
   const downCount = items.filter((item) => item.enabled && item.last_status !== "up" && item.last_status !== "unknown").length;
 
@@ -70,37 +74,37 @@ function MonitorPanel() {
     <div className="space-y-4">
       <div className="flex flex-wrap items-end gap-3">
         <label className="text-sm">
-          状态
+          {t("status")}
           <select className="ml-2" value={status} onChange={(e) => setStatus(e.target.value)}>
-            <option value="">全部</option>
-            <option value="up">正常</option>
-            <option value="global">全局故障</option>
-            <option value="partial">局部故障</option>
+            <option value="">{t("all")}</option>
+            <option value="up">{t("healthy")}</option>
+            <option value="global">{t("globalDown")}</option>
+            <option value="partial">{t("partialDown")}</option>
           </select>
         </label>
         <label className="text-sm">
-          类型
+          {t("type")}
           <select className="ml-2" value={type} onChange={(e) => setType(e.target.value)}>
-            <option value="">全部</option>
+            <option value="">{t("all")}</option>
             {["http", "tcp", "icmp", "dns", "ssl", "heartbeat"].map((item) => (
               <option key={item} value={item}>{item}</option>
             ))}
           </select>
         </label>
         <label className="text-sm">
-          服务
+          {t("service")}
           <select className="ml-2" value={serviceId} onChange={(e) => setServiceId(e.target.value)}>
-            <option value="">全部</option>
+            <option value="">{t("all")}</option>
             {(servicesQuery.data?.items ?? []).map((svc) => (
               <option key={svc.id} value={svc.id}>{svc.name}</option>
             ))}
           </select>
         </label>
-        {isAdmin ? <Button type="button" onClick={() => setCreating(true)}>创建监控</Button> : null}
+        {isAdmin ? <Button type="button" onClick={() => setCreating(true)}>{t("createMonitor")}</Button> : null}
       </div>
-      {monitorsQuery.isError ? <StatusNotice title="拨测列表加载失败" nextStep="检查网络后重试。" /> : null}
+      {monitorsQuery.isError ? <StatusNotice title={locale === "en" ? "Could not load checks" : "监控列表加载失败"} nextStep={locale === "en" ? "Check the network, then retry." : "检查网络后重试。"} /> : null}
       {items.length === 0 && !monitorsQuery.isLoading ? (
-        <StatusNotice title="还没有监控" nextStep={isAdmin ? "先创建探针，再添加一项 HTTP 或心跳检查。" : "请管理员创建拨测后再查看。"} />
+        <StatusNotice title={t("noMonitors")} nextStep={isAdmin ? (locale === "en" ? "Create a probe, then add an HTTP or heartbeat check." : "先创建探针，再添加一项 HTTP 或心跳检查。") : (locale === "en" ? "Ask an administrator to create checks." : "请管理员创建检查项后再查看。")} />
       ) : null}
       {items.length > 0 ? (
         <div className="grid gap-4 lg:grid-cols-[minmax(0,22rem)_minmax(0,1fr)]">
@@ -110,7 +114,7 @@ function MonitorPanel() {
                 key={item.id}
                 type="button"
                 onClick={() => setSearchParams({ monitor: item.id })}
-                className={`w-full rounded-xl px-5 py-5 text-left ${selected?.id === item.id ? "bg-muted" : "bg-card hover:bg-muted/40"}`}
+                className={`w-full rounded-md border px-4 py-2.5 text-left ${selected?.id === item.id ? "border-white/15 bg-white/[0.04]" : "border-border bg-card hover:border-white/15 hover:bg-white/[0.03]"}`}
               >
                 <div className="flex items-start justify-between gap-3">
                   <div className="min-w-0">
@@ -137,6 +141,7 @@ function MonitorPanel() {
             upCount={upCount}
             downCount={downCount}
             total={items.length}
+            locale={locale}
             serviceName={(servicesQuery.data?.items ?? []).find((svc) => svc.id === selected?.service_id)?.name}
             onTest={(id) => mutations.test.mutate(id)}
             onPause={(id) => mutations.pause.mutate(id)}
@@ -157,6 +162,7 @@ function MonitorDetail({
   downCount,
   total,
   serviceName,
+  locale,
   onTest,
   onPause,
   onResume,
@@ -168,11 +174,13 @@ function MonitorDetail({
   downCount: number;
   total: number;
   serviceName?: string;
+  locale: "zh" | "en";
   onTest: (id: string) => void;
   onPause: (id: string) => void;
   onResume: (id: string) => void;
   testResult?: { ok: boolean; error?: string };
 }) {
+  const { t } = useLocale();
   const query = useMonitorQuery(monitor?.id ?? null);
   const detail = query.data ?? monitor;
   const chart = useMemo(
@@ -185,13 +193,13 @@ function MonitorDetail({
   );
   if (!detail) {
     return (
-      <div className="surface p-5">
-        <p className="text-sm text-muted-foreground">从左侧选一项监控。</p>
+      <div className="surface px-4 py-3">
+        <p className="text-sm text-muted-foreground">{t("pickMonitor")}</p>
       </div>
     );
   }
   return (
-    <div className="surface space-y-4 p-5">
+    <div className="surface space-y-4 px-4 py-3">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <div className="flex items-center gap-2">
@@ -202,30 +210,29 @@ function MonitorDetail({
         </div>
         {isAdmin ? (
           <div className="flex flex-wrap gap-2">
-            <Button type="button" variant="outline" onClick={() => onTest(detail.id)}>立即检查</Button>
+            <Button type="button" variant="outline" onClick={() => onTest(detail.id)}>{t("checkNow")}</Button>
             {detail.enabled ? (
-              <Button type="button" variant="outline" onClick={() => onPause(detail.id)}>暂停</Button>
+              <Button type="button" variant="outline" onClick={() => onPause(detail.id)}>{t("pause")}</Button>
             ) : (
-              <Button type="button" variant="outline" onClick={() => onResume(detail.id)}>恢复</Button>
+              <Button type="button" variant="outline" onClick={() => onResume(detail.id)}>{t("resume")}</Button>
             )}
           </div>
         ) : null}
       </div>
       <div className="grid gap-3 sm:grid-cols-4">
-        <Stat label="当前" value={statusLabel(detail.last_status, detail.enabled)} tone={statusTextTone(detail.last_status, detail.enabled)} />
+        <Stat label={t("current")} value={statusLabel(detail.last_status, detail.enabled, locale)} tone={statusTextTone(detail.last_status, detail.enabled)} />
         <Stat
-          label="24 小时可用率"
+          label={t("uptime24h")}
           value={formatUptime(detail.uptime_24h)}
           tone={!detail.enabled ? undefined : detail.last_status === "up" ? "text-ok" : "text-p1"}
         />
-        <Stat label="最近延迟" value={detail.last_latency_ms != null ? `${detail.last_latency_ms} ms` : "—"} />
+        <Stat label={t("lastLatency")} value={detail.last_latency_ms != null ? `${detail.last_latency_ms} ms` : "—"} />
         <Stat
-          label="连续失败"
+          label={t("consecutiveFail")}
           value={`${detail.consecutive_fail ?? 0} / ${detail.fail_threshold ?? 3}`}
           tone={(detail.consecutive_fail ?? 0) > 0 ? "text-p1" : undefined}
         />
       </div>
-      <HeartbeatBar beats={detail.heartbeat ?? []} size="lg" />
       <div className="h-48">
         <ResponsiveContainer width="100%" height="100%">
           <LineChart data={chart}>
@@ -238,24 +245,24 @@ function MonitorDetail({
       </div>
       <dl className="grid gap-2 text-sm sm:grid-cols-2">
         <div>
-          <dt className="text-muted-foreground">服务</dt>
+          <dt className="text-muted-foreground">{t("service")}</dt>
           <dd>{serviceName ?? "—"}</dd>
         </div>
         <div>
-          <dt className="text-muted-foreground">最近检查</dt>
+          <dt className="text-muted-foreground">{t("lastCheck")}</dt>
           <dd className="font-data">{formatShanghai(detail.last_checked_at)}</dd>
         </div>
         <div>
-          <dt className="text-muted-foreground">检查间隔</dt>
-          <dd className="font-data">{detail.interval_seconds} 秒</dd>
+          <dt className="text-muted-foreground">{t("interval")}</dt>
+          <dd className="font-data">{detail.interval_seconds} {t("seconds")}</dd>
         </div>
         <div>
-          <dt className="text-muted-foreground">本页汇总</dt>
+          <dt className="text-muted-foreground">{t("pageSummary")}</dt>
           <dd>
-            <span className="text-ok">{upCount} 正常</span>
+            <span className="text-ok">{upCount} {t("healthy")}</span>
             {" · "}
-            <span className={downCount > 0 ? "text-p1" : ""}>{downCount} 故障</span>
-            {" · "}共 {total}
+            <span className={downCount > 0 ? "text-p1" : ""}>{downCount} {t("down")}</span>
+            {" · "}{total}
           </dd>
         </div>
       </dl>
@@ -264,7 +271,7 @@ function MonitorDetail({
           {testResult.ok ? "本次检查成功" : `本次检查失败：${testResult.error ?? "未知错误"}`}
         </p>
       ) : null}
-      <Link className="text-sm underline" to="/incidents">查看相关故障</Link>
+      <Link className="text-sm underline" to="/incidents">{t("relatedIncidents")}</Link>
     </div>
   );
 }
@@ -314,7 +321,7 @@ function CreateMonitorForm({ onClose }: { onClose: () => void }) {
 
   return (
     <form className="space-y-3 surface p-4" onSubmit={onSubmit}>
-      <h2 className="text-sm font-medium">创建监控</h2>
+      <h2 className="text-sm font-medium">创建检查项</h2>
       <p className="text-sm text-muted-foreground">第 {step} 步 / 3 · 默认连续失败 3 次才呼叫</p>
       {step === 1 ? (
         <>
@@ -335,7 +342,7 @@ function CreateMonitorForm({ onClose }: { onClose: () => void }) {
               <Input id="monitor-url" value={url} onChange={(e) => setUrl(e.target.value)} />
             </>
           ) : type === "heartbeat" ? (
-            <p className="text-sm text-muted-foreground">保存后会生成打卡 URL，任务成功后 POST 即可。</p>
+            <p className="text-sm text-muted-foreground">保存后会生成心跳地址，任务成功后向该地址发送请求即可。</p>
           ) : type === "dns" ? (
             <>
               <Label htmlFor="monitor-dns">域名</Label>
@@ -394,7 +401,7 @@ function CreateMonitorForm({ onClose }: { onClose: () => void }) {
               ) : null}
             </>
           ) : null}
-          {createdToken ? <p className="font-data text-sm">打卡令牌只显示一次：{createdToken}</p> : null}
+          {createdToken ? <p className="font-data text-sm">心跳令牌只显示一次：{createdToken}</p> : null}
           <div className="flex gap-2">
             <Button type="button" variant="outline" onClick={() => setStep(2)}>上一步</Button>
             <Button type="submit">保存</Button>
@@ -471,6 +478,7 @@ function ProbePanel() {
 }
 
 function StatusPanel() {
+  const { locale } = useLocale();
   const userQuery = useMeQuery();
   const isAdmin = userQuery.data?.role === "admin";
   const pagesQuery = useStatusPagesQuery();
@@ -537,7 +545,7 @@ function StatusPanel() {
                     <p className="text-sm font-medium">{monitor.name}</p>
                   </div>
                   <p className={`font-data text-xs ${statusTextTone(monitor.status)}`}>
-                    {statusLabel(monitor.status)} · {formatUptime(monitor.uptime_24h)}
+                    {statusLabel(monitor.status, true, locale)} · {formatUptime(monitor.uptime_24h)}
                     {monitor.last_latency_ms != null ? ` · ${monitor.last_latency_ms} ms` : ""}
                   </p>
                 </div>

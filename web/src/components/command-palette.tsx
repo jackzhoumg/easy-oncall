@@ -14,17 +14,7 @@ import { displayIncidentTitle } from "@/features/incidents/types";
 import { monitorKeys } from "@/features/monitors/queries";
 import type { Monitor } from "@/features/monitors/types";
 import { apiJson, type ListResponse } from "@/lib/api";
-
-/** 命令面板可跳转的页面。和侧栏入口保持同一组路径。 */
-const pages = [
-  { to: "/", label: "值班台" },
-  { to: "/incidents", label: "故障" },
-  { to: "/monitors", label: "拨测" },
-  { to: "/schedules", label: "排班" },
-  { to: "/integrations", label: "集成中心" },
-  { to: "/stats", label: "统计" },
-  { to: "/settings", label: "设置" },
-];
+import { useLocale } from "@/lib/i18n";
 
 /**
  * 命令面板（command palette）：⌘K / Ctrl+K 打开，可搜页面或未关闭故障。
@@ -32,9 +22,19 @@ const pages = [
  * queryKey 复用 incidentKeys，这样认领后 invalidate 也能刷新面板里的结果。
  */
 export function CommandPalette({ onLogout }: { onLogout?: () => void }) {
+  const { locale, t } = useLocale();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const navigate = useNavigate();
+  const pages = [
+    { to: "/", label: t("navDesk") },
+    { to: "/incidents", label: t("navIncidents") },
+    { to: "/monitors", label: t("navMonitors") },
+    { to: "/schedules", label: t("navSchedules") },
+    { to: "/integrations", label: t("navIntegrations") },
+    { to: "/stats", label: t("navStats") },
+    { to: "/settings", label: t("navSettings") },
+  ];
   // React Query：面板打开才拉未关闭故障。queryKey 复用 incidentKeys，认领后 invalidate 也能刷新这里。
   const incidentsQuery = useQuery({
     queryKey: [...incidentKeys.all, "open"],
@@ -73,7 +73,7 @@ export function CommandPalette({ onLogout }: { onLogout?: () => void }) {
   const pageMatches = useMemo(() => {
     if (!needle) return pages;
     return pages.filter((page) => page.label.toLowerCase().includes(needle));
-  }, [needle]);
+  }, [needle, pages]);
 
   // 故障在前端过滤：标题、告警名、id、级别、状态都能搜到。
   const monitorMatches = useMemo(() => {
@@ -98,20 +98,18 @@ export function CommandPalette({ onLogout }: { onLogout?: () => void }) {
     <CommandDialog
       open={open}
       onOpenChange={setOpen}
-      title="命令面板"
-      description="搜索故障或跳转页面"
+      title={t("commandTitle")}
+      description={t("commandPlaceholder")}
       // 自己做过滤，因为故障搜索要同时匹配标题、ID、级别，不能只靠 cmdk 默认的 value 匹配。
       shouldFilter={false}
     >
-      <CommandInput placeholder="搜索故障或跳转页面" value={query} onValueChange={setQuery} />
+      <CommandInput placeholder={t("commandPlaceholder")} value={query} onValueChange={setQuery} />
       <CommandList>
         <CommandEmpty>
-          {searchingIncidents
-            ? "正在搜索故障"
-            : "没有匹配结果。换个关键词，或从左侧入口进入对应页面。"}
+          {searchingIncidents ? t("commandSearching") : t("commandEmpty")}
         </CommandEmpty>
         {/* 页面组：选中后 navigate 并关掉面板。 */}
-        <CommandGroup heading="页面">
+        <CommandGroup heading={t("commandPages")}>
           {pageMatches.map((page) => (
             <CommandItem
               key={page.to}
@@ -126,7 +124,7 @@ export function CommandPalette({ onLogout }: { onLogout?: () => void }) {
           ))}
         </CommandGroup>
         {/* 故障组：选中后跳到 /incidents?incident=，故障页会据此打开抽屉。 */}
-        <CommandGroup heading="Monitor">
+        <CommandGroup heading={t("commandMonitors")}>
           {monitorMatches.map((monitor) => (
             <CommandItem
               key={monitor.id}
@@ -141,15 +139,15 @@ export function CommandPalette({ onLogout }: { onLogout?: () => void }) {
             </CommandItem>
           ))}
         </CommandGroup>
-        <CommandGroup heading="故障">
+        <CommandGroup heading={t("commandIncidents")}>
           {searchingIncidents ? (
-            <CommandItem value="正在搜索故障" disabled>
-              正在搜索故障
+            <CommandItem value={t("commandSearching")} disabled>
+              {t("commandSearching")}
             </CommandItem>
           ) : null}
           {incidentsQuery.isError ? (
-            <CommandItem value="故障搜索失败" disabled>
-              故障搜索失败。关闭面板后检查网络，或打开故障列表查看。
+            <CommandItem value={t("commandSearchFailed")} disabled>
+              {t("commandSearchFailedNext")}
             </CommandItem>
           ) : null}
           {matches.map((incident) => (
@@ -163,22 +161,22 @@ export function CommandPalette({ onLogout }: { onLogout?: () => void }) {
                 setQuery("");
               }}
             >
-              {displayIncidentTitle(incident.title)}
+              {displayIncidentTitle(incident.title, locale)}
               <span className="ml-2 font-data text-xs text-muted-foreground">{incident.severity}</span>
             </CommandItem>
           ))}
         </CommandGroup>
         {onLogout ? (
-          <CommandGroup heading="账号">
+          <CommandGroup heading={t("commandAccount")}>
             <CommandItem
-              value="退出登录"
+              value={t("logout")}
               onSelect={() => {
                 setOpen(false);
                 setQuery("");
                 onLogout();
               }}
             >
-              退出登录
+              {t("logout")}
             </CommandItem>
           </CommandGroup>
         ) : null}

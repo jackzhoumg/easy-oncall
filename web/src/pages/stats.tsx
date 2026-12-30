@@ -1,24 +1,37 @@
 import { useMemo, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
-import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import { emptyCopy, errorCopy, forbiddenCopy, StatusNotice } from "@/components/status-notice";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useNavigate } from "react-router";
+import { Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { errorCopy, forbiddenCopy, StatusNotice } from "@/components/status-notice";
 import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { useServicesQuery, useUsersQuery } from "@/features/incidents/queries";
+import { IncidentDrawer } from "@/features/incidents/drawer";
+import { useMeQuery, useServicesQuery } from "@/features/incidents/queries";
 import { ApiError, apiJson } from "@/lib/api";
-import { addShanghaiDays, formatDuration, formatPercent, fromShanghaiInput, shanghaiDate, toShanghaiInput } from "@/lib/time";
+import { useLocale } from "@/lib/i18n";
+import { formatDuration, formatPercent, fromShanghaiInput, toShanghaiInput } from "@/lib/time";
 
-/** 统计总览。MTTA 是平均认领时长，MTTR 是平均关闭时长，降噪比看告警聚合成故障的效果。 */
-type WeeklyReport = {
-  id: string;
-  week_start: string;
-  week_end: string;
-  stats: {
-    incident_count: number;
-    mtta_seconds: number;
-    mttr_seconds: number;
-    ack_rate: number;
-  };
+type RangePreset = "24h" | "7d" | "30d" | "custom";
+
+type GovernanceItem = {
+  fingerprint: string;
+  title: string;
+  service_id: string;
+  service_name: string;
+  count: number;
+  share: number;
+  auto_resolve_rate: number;
+  avg_resolve_seconds: number;
+  flapping: boolean;
+  sample_incident_id?: string;
 };
 
 type StatsOverview = {
@@ -30,55 +43,156 @@ type StatsOverview = {
   ack_rate: number;
   escalate_rate: number;
   auto_resolve_rate: number;
+  noise_ratio?: number;
+  noise_ratio_delta?: number;
+  off_hours_pages?: number;
+  human_mtta_seconds?: number;
+  human_mttr_seconds?: number;
   top_fingerprints: { fingerprint: string; count: number }[];
-  user_stats: { user_id: string; ack_count: number; avg_handle_seconds: number }[];
+  top_alerts?: GovernanceItem[];
+  hourly?: { hour: number; count: number }[];
+  trend_grain?: "hour" | "day";
+  trend?: { bucket: string; alert_count: number; human_incident_count: number }[];
+  prev_trend?: { bucket: string; alert_count: number; human_incident_count: number }[];
+  alert_deltas?: {
+    fingerprint: string;
+    title: string;
+    service_id: string;
+    service_name: string;
+    current_count: number;
+    previous_count: number;
+    delta: number;
+  }[];
+  user_stats: {
+    user_id: string;
+    display_name?: string;
+    ack_count: number;
+    resolve_count?: number;
+    avg_handle_seconds: number;
+    off_hours_ack_count?: number;
+  }[];
 };
 
-/** 把统计加载错误翻译成提示。401/403 和普通失败分开，方便判断是登录还是权限问题。 */
-function statsError(error: unknown) {
+function statsError(error: unknown, locale: "zh" | "en") {
   if (error instanceof ApiError && error.kind === "unauthorized") {
-    return { title: "登录已失效", nextStep: "重新登录后再查看统计。" };
+    return { title: locale === "en" ? "Session expired" : "登录已失效", nextStep: locale === "en" ? "Sign in again to view analytics." : "重新登录后再查看分析。" };
   }
   if (error instanceof ApiError && error.kind === "forbidden") {
-    return { title: "没有权限", nextStep: forbiddenCopy.generic };
+    return { title: locale === "en" ? "Permission denied" : "没有权限", nextStep: forbiddenCopy.generic };
   }
-  return { title: "统计加载失败", nextStep: errorCopy.stats };
+  return { title: locale === "en" ? "Could not load analytics" : "分析数据加载失败", nextStep: errorCopy.stats };
 }
 
-/** 列表里不铺完整 hash，悬停仍能看到原文，方便对照告警。 */
 function shortFingerprint(value: string) {
-  if (value.length <= 28) return value;
-  return `${value.slice(0, 14)}…${value.slice(-8)}`;
+  const compact = value.replace(/^monitor:/, "").replace(/:cert$/, "");
+  const hex = compact.replace(/[^a-zA-Z0-9]/g, "");
+  return `#${(hex || compact).slice(-6)}`;
 }
 
-/** 默认窗口：上海时区最近 7 天，结束取明天 00:00，这样“今天”的数据也包含在内。 */
-function defaultRange() {
-  const today = shanghaiDate();
-  return {
-    from: `${addShanghaiDays(today, -6)}T00:00`,
-    to: `${addShanghaiDays(today, 1)}T00:00`,
-  };
+function toLocalInput(date: Date) {
+  return toShanghaiInput(date.toISOString());
 }
 
-/** 统计页。时间范围按 Asia/Shanghai 填写，提交前转成 UTC ISO 再请求。 */
+function presetWindow(preset: Exclude<RangePreset, "custom">) {
+  const to = new Date();
+  const hours = preset === "24h" ? 24 : preset === "7d" ? 24 * 7 : 24 * 30;
+  const from = new Date(to.getTime() - hours * 60 * 60 * 1000);
+  return { from: toLocalInput(from), to: toLocalInput(to) };
+}
+
+function formatDelta(delta: number | undefined, locale: "zh" | "en") {
+  if (delta == null || Number.isNaN(delta) || delta === 0) {
+    return locale === "en" ? "flat vs previous" : "较上期持平";
+  }
+  const pct = Math.abs(delta * 100).toFixed(0);
+  if (locale === "en") return delta < 0 ? `vs previous -${pct} pp` : `vs previous +${pct} pp`;
+  return delta < 0 ? `较上期 -${pct} 个百分点` : `较上期 +${pct} 个百分点`;
+}
+
+function weeklyMarkdown(data: StatsOverview, from: string, to: string, locale: "zh" | "en") {
+  const noise = data.noise_ratio ?? data.auto_resolve_rate;
+  const mtta = data.human_mtta_seconds ?? data.mtta_seconds;
+  const mttr = data.human_mttr_seconds ?? data.mttr_seconds;
+  const rows = data.top_alerts ?? [];
+  if (locale === "en") {
+    const lines = [
+      "# EasyOncall weekly report",
+      "",
+      `Window: ${from.replace("T", " ")} – ${to.replace("T", " ")} (Asia/Shanghai)`,
+      "",
+      "## Core metrics",
+      `- Noise ratio: ${formatPercent(noise)} (${formatDelta(data.noise_ratio_delta, locale)})`,
+      `- Off-hours incidents: ${data.off_hours_pages ?? 0}`,
+      `- Human response: MTTA ${formatDuration(mtta)} / MTTR ${formatDuration(mttr)}`,
+      `- Escalation rate: ${formatPercent(data.escalate_rate)}`,
+      "",
+      "## Top incidents",
+    ];
+    if (rows.length === 0) {
+      lines.push("- No repeating alerts in this window.");
+    } else {
+      rows.slice(0, 10).forEach((item, index) => {
+        const flap = item.flapping ? " · Flapping" : "";
+        lines.push(`${index + 1}. ${item.title} (${item.service_name}) ${item.count} times, share ${formatPercent(item.share)}${flap}`);
+      });
+    }
+    return lines.join("\n");
+  }
+  const lines = [
+    "# EasyOncall 运营周报",
+    "",
+    `时间范围：${from.replace("T", " ")} – ${to.replace("T", " ")}（Asia/Shanghai）`,
+    "",
+    "## 核心指标",
+    `- 噪音占比：${formatPercent(noise)}（${formatDelta(data.noise_ratio_delta, locale)}）`,
+    `- 非工作时间故障：${data.off_hours_pages ?? 0}`,
+    `- 人工响应：MTTA ${formatDuration(mtta)} / MTTR ${formatDuration(mttr)}`,
+    `- 升级率：${formatPercent(data.escalate_rate)}`,
+    "",
+    "## 高频故障摘要",
+  ];
+  if (rows.length === 0) {
+    lines.push("- 当前时间范围内没有重复告警。");
+  } else {
+    rows.slice(0, 10).forEach((item, index) => {
+      const flap = item.flapping ? " · 高频抖动" : "";
+      lines.push(
+        `${index + 1}. ${item.title}（${item.service_name}）${item.count} 次，占比 ${formatPercent(item.share)}${flap}`,
+      );
+    });
+  }
+  return lines.join("\n");
+}
+
+function tunePath(item: GovernanceItem) {
+  if (item.fingerprint.startsWith("monitor:")) {
+    const id = item.fingerprint.slice("monitor:".length).replace(/:cert$/, "");
+    return `/monitors?monitor=${id}`;
+  }
+  return "/integrations";
+}
+
 export function StatsPage() {
-  const initial = useMemo(() => defaultRange(), []);
+  const { t, locale } = useLocale();
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const initial = useMemo(() => presetWindow("7d"), []);
+  const [preset, setPreset] = useState<RangePreset>("7d");
   const [from, setFrom] = useState(initial.from);
   const [to, setTo] = useState(initial.to);
   const [serviceId, setServiceId] = useState("");
+  const [reportOpen, setReportOpen] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [sampleId, setSampleId] = useState<string | null>(null);
+  const [actionError, setActionError] = useState("");
   const servicesQuery = useServicesQuery();
-  const usersQuery = useUsersQuery();
-  // React Query：from/to/serviceId 都进 queryKey。改筛选会自动重新请求，旧结果仍可按 key 命中缓存。
-  const weeklyQuery = useQuery({
-    queryKey: ["weekly-reports"],
-    queryFn: () => apiJson<{ items: WeeklyReport[] }>("/api/v1/reports/weekly?page=1&page_size=4"),
-  });
+  const meQuery = useMeQuery();
+  const isAdmin = meQuery.data?.role === "admin";
+
   const statsQuery = useQuery({
-    // 筛选条件进 queryKey，改时间或服务会自动重新请求，并各自缓存一份结果。
     queryKey: ["stats", from, to, serviceId],
     queryFn: () => {
       const search = new URLSearchParams();
-      // datetime-local 填的是 Asia/Shanghai 本地时间，请求前转成 UTC ISO。
       const fromIso = fromShanghaiInput(from);
       const toIso = fromShanghaiInput(to);
       if (fromIso) search.set("from", fromIso);
@@ -88,199 +202,432 @@ export function StatsPage() {
     },
   });
 
-  // 统计接口只返回 user_id，表格和柱状图要用用户名单翻成显示名。
-  const usersById = useMemo(() => {
-    const map = new Map<string, string>();
-    for (const user of usersQuery.data?.items ?? []) {
-      map.set(user.id, user.display_name);
-    }
-    return map;
-  }, [usersQuery.data]);
+  const silenceMutation = useMutation({
+    mutationFn: (item: GovernanceItem) =>
+      apiJson("/api/v1/silences", {
+        method: "POST",
+        body: JSON.stringify({
+          service_id: item.service_id,
+          matchers: { fingerprint: item.fingerprint },
+          starts_at: new Date().toISOString(),
+          ends_at: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
+          comment: `stats silence 24h: ${item.title}`,
+        }),
+      }),
+    onSuccess: () => {
+      setActionError("");
+      void queryClient.invalidateQueries({ queryKey: ["silences"] });
+    },
+    onError: () => setActionError(t("statsSilenceFailed")),
+  });
+
+  function applyPreset(next: RangePreset) {
+    setPreset(next);
+    if (next === "custom") return;
+    const window = presetWindow(next);
+    setFrom(window.from);
+    setTo(window.to);
+  }
 
   const data = statsQuery.data;
   const empty = Boolean(data && data.alert_count === 0 && data.incident_count === 0);
+  const rows: GovernanceItem[] = data?.top_alerts?.length
+    ? data.top_alerts
+    : (data?.top_fingerprints ?? []).map((item) => ({
+        fingerprint: item.fingerprint,
+        title: item.fingerprint,
+        service_id: "",
+        service_name: "—",
+        count: item.count,
+        share: data && data.alert_count > 0 ? item.count / data.alert_count : 0,
+        auto_resolve_rate: 0,
+        avg_resolve_seconds: 0,
+        flapping: false,
+      }));
+  const hourly = data?.hourly ?? Array.from({ length: 24 }, (_, hour) => ({ hour, count: 0 }));
+  const hourlyMax = Math.max(1, ...hourly.map((item) => item.count));
+  const trendRows = (data?.trend ?? []).map((item, index) => ({
+    label: data?.trend_grain === "hour" ? item.bucket.slice(11, 16) : item.bucket.slice(5),
+    alerts: item.alert_count,
+    human: item.human_incident_count,
+    prev: data?.prev_trend?.[index]?.alert_count ?? 0,
+  }));
+  const deltas = data?.alert_deltas ?? [];
+  const loadRows = data?.user_stats ?? [];
+  const reportText = data ? weeklyMarkdown(data, from, to, locale) : "";
+  const noise = data ? (data.noise_ratio ?? data.auto_resolve_rate) : 0;
+  const mtta = data ? (data.human_mtta_seconds ?? data.mtta_seconds) : 0;
+  const mttr = data ? (data.human_mttr_seconds ?? data.mttr_seconds) : 0;
+
+  async function copyReport() {
+    try {
+      await navigator.clipboard.writeText(reportText);
+      setCopied(true);
+      setActionError("");
+      return;
+    } catch {
+      // 浏览器拒绝 Clipboard API 时，退回隐藏文本框再复制。
+    }
+    const area = document.createElement("textarea");
+    area.value = reportText;
+    area.setAttribute("readonly", "");
+    area.style.position = "fixed";
+    area.style.left = "-9999px";
+    document.body.appendChild(area);
+    area.select();
+    const copiedByCommand = document.execCommand("copy");
+    document.body.removeChild(area);
+    if (copiedByCommand) {
+      setCopied(true);
+      setActionError("");
+      return;
+    }
+    const preview = document.getElementById("weekly-report-md");
+    if (preview) {
+      const range = document.createRange();
+      range.selectNodeContents(preview);
+      const selection = window.getSelection();
+      selection?.removeAllRanges();
+      selection?.addRange(range);
+    }
+    setCopied(false);
+    setActionError(locale === "en" ? "Report selected. Press Command+C or Ctrl+C to copy." : "周报已选中。按 Command+C 或 Ctrl+C 复制。");
+  }
 
   return (
-    <section className="space-y-5">
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <h1 className="text-lg font-medium tracking-tight">统计</h1>
-          <p className="mt-1 text-sm text-muted-foreground">默认最近 7 天，可改时间范围并按服务过滤。</p>
-        </div>
-        <p className="font-data text-sm text-muted-foreground">Asia/Shanghai</p>
-      </div>
-
-      {/* 时间范围和服务筛选。datetime-local 没有时区，页面约定按 Asia/Shanghai 理解。 */}
-      <div className="flex flex-wrap gap-3">
-        <label className="space-y-1 text-sm">
-          开始
-          <Input className="font-data" type="datetime-local" value={from} onChange={(event) => setFrom(event.target.value)} />
-        </label>
-        <label className="space-y-1 text-sm">
-          结束
-          <Input className="font-data" type="datetime-local" value={to} onChange={(event) => setTo(event.target.value)} />
-        </label>
-        <label className="space-y-1 text-sm">
-          服务
+    <section className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h1 className="text-[15px] font-medium tracking-tight">{t("statsTitle")}</h1>
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex h-8 items-center rounded-md border border-white/[0.08] bg-[#12151B] p-0.5">
+            {(["24h", "7d", "30d", "custom"] as const).map((item) => (
+              <button
+                key={item}
+                type="button"
+                className={`h-7 rounded px-2.5 text-xs ${preset === item ? "bg-white/10 text-foreground" : "text-muted-foreground"}`}
+                onClick={() => applyPreset(item)}
+              >
+                {item === "custom" ? t("statsCustom") : item}
+              </button>
+            ))}
+          </div>
           <select
-            className="mt-1 block h-8 rounded-lg border border-input bg-background px-2 text-sm"
+            aria-label={t("service")}
+            className="h-8 rounded-md border border-white/[0.08] bg-[#12151B] px-2 text-xs"
             value={serviceId}
             onChange={(event) => setServiceId(event.target.value)}
           >
-            <option value="">全部</option>
+            <option value="">{t("scopeAll")}</option>
             {(servicesQuery.data?.items ?? []).map((service) => (
               <option key={service.id} value={service.id}>
                 {service.name}
               </option>
             ))}
           </select>
-        </label>
+          <Button
+            type="button"
+            size="sm"
+            onClick={() => {
+              setCopied(false);
+              setActionError("");
+              setReportOpen(true);
+            }}
+            disabled={!data}
+          >
+            {t("statsWeekly")}
+          </Button>
+        </div>
       </div>
 
-      <section className="surface p-5">
-        <h2 className="text-sm font-medium">周报</h2>
-        <p className="mt-1 text-sm text-muted-foreground">按 Asia/Shanghai 的自然周汇总上一周。打开本页时如果还没有，会自动补生成。</p>
-        {weeklyQuery.isLoading ? <p className="mt-3 text-sm text-muted-foreground">正在加载周报</p> : null}
-        {weeklyQuery.isError ? <StatusNotice title="周报加载失败" nextStep="检查网络后刷新统计页。" /> : null}
-        <ul className="mt-3 divide-y divide-border">
-          {(weeklyQuery.data?.items ?? []).map((report) => (
-            <li key={report.id} className="px-3 py-2 text-sm">
-              <p className="font-data">
-                {toShanghaiInput(report.week_start).slice(0, 10)} – {addShanghaiDays(toShanghaiInput(report.week_end).slice(0, 10), -1)}
-              </p>
-              <p className="text-muted-foreground">
-                故障 {report.stats.incident_count} · MTTA {formatDuration(report.stats.mtta_seconds)} · MTTR {formatDuration(report.stats.mttr_seconds)} · 认领率 {formatPercent(report.stats.ack_rate)}
-              </p>
-            </li>
-          ))}
-        </ul>
-      </section>
-
-      {servicesQuery.isError ? (
-        <StatusNotice title="服务列表加载失败" nextStep={errorCopy.services} />
-      ) : null}
-
-      {statsQuery.isLoading ? <p className="text-sm text-muted-foreground">正在加载统计</p> : null}
-      {statsQuery.isError ? (
-        <div className="space-y-2">
-          <StatusNotice {...statsError(statsQuery.error)} />
-          <Button type="button" variant="outline" onClick={() => void statsQuery.refetch()}>
-            重试
-          </Button>
+      {preset === "custom" ? (
+        <div className="flex flex-wrap gap-2">
+          <Input className="h-8 w-48 font-mono text-xs" type="datetime-local" value={from} onChange={(event) => setFrom(event.target.value)} />
+          <Input className="h-8 w-48 font-mono text-xs" type="datetime-local" value={to} onChange={(event) => setTo(event.target.value)} />
         </div>
       ) : null}
 
-      {empty ? <StatusNotice title="空列表" nextStep={emptyCopy.stats} /> : null}
+      {servicesQuery.isError ? <StatusNotice title={t("statsServicesFailed")} nextStep={errorCopy.services} /> : null}
+      {statsQuery.isLoading ? (
+        <p className="text-sm text-muted-foreground">{t("statsLoading")}</p>
+      ) : null}
+      {statsQuery.isError ? (
+        <div className="space-y-2">
+          <StatusNotice {...statsError(statsQuery.error, locale)} />
+          <Button type="button" variant="outline" onClick={() => void statsQuery.refetch()}>
+            {t("retry")}
+          </Button>
+        </div>
+      ) : null}
+      {empty ? <StatusNotice title={t("noResults")} nextStep={t("statsEmpty")} /> : null}
+      {actionError ? <StatusNotice title={actionError} nextStep={locale === "en" ? "Retry the same action after fixing the issue." : "处理后再点一次对应操作。"} /> : null}
 
-      {data && !statsQuery.isError ? (
+      {data && !statsQuery.isError && !empty ? (
         <>
-          {/* 总览指标：告警数、故障数、降噪比、MTTA/MTTR、认领/升级/自动关闭率。 */}
-          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+          <div className="grid h-[90px] grid-cols-4 gap-px overflow-hidden rounded-md border border-white/[0.08] bg-white/[0.08]">
             {[
-              { label: "原始告警数", value: String(data.alert_count) },
-              { label: "故障数", value: String(data.incident_count) },
               {
-                label: "告警收敛",
-                value: data.alert_count === 0 ? "—" : formatPercent(data.noise_reduction),
-                hint:
-                  data.alert_count === 0
-                    ? "这个窗口没有原始告警。"
-                    : data.incident_count > data.alert_count
-                      ? "故障数多于告警数，常见于手工故障或拨测故障。"
-                      : "告警被合成故障后的收敛比例。",
+                label: t("statsNoise"),
+                value: formatPercent(noise),
+                hint: formatDelta(data.noise_ratio_delta, locale),
               },
-              { label: "MTTA", value: formatDuration(data.mtta_seconds) },
-              { label: "MTTR", value: formatDuration(data.mttr_seconds) },
-              { label: "认领率", value: formatPercent(data.ack_rate) },
-              { label: "升级率", value: formatPercent(data.escalate_rate) },
-              { label: "自动关闭率", value: formatPercent(data.auto_resolve_rate) },
+              {
+                label: t("statsOffHours"),
+                value: String(data.off_hours_pages ?? 0),
+                hint: t("statsOffHoursHint"),
+              },
+              {
+                label: t("statsHumanResponse"),
+                value: `MTTA ${formatDuration(mtta)} / MTTR ${formatDuration(mttr)}`,
+                hint: t("statsHumanHint"),
+              },
+              {
+                label: t("statsEscalate"),
+                value: formatPercent(data.escalate_rate),
+                hint: t("statsEscalateHint"),
+              },
             ].map((item) => (
-              <div key={item.label} className="surface px-5 py-5">
-                <p className="text-xs text-muted-foreground">{item.label}</p>
-                <p className="mt-1 font-data text-xl tabular-nums">{item.value}</p>
-                {item.hint ? <p className="mt-1 text-xs leading-5 text-muted-foreground">{item.hint}</p> : null}
+              <div key={item.label} className="flex h-[90px] flex-col justify-center bg-[#12151B] px-4">
+                <p className="text-[11px] text-muted-foreground">{item.label}</p>
+                <p className="mt-1 font-mono text-lg tabular-nums tracking-tight">{item.value}</p>
+                <p className="mt-0.5 truncate text-[11px] text-zinc-500">{item.hint}</p>
               </div>
             ))}
           </div>
 
-          <div className="grid gap-4 xl:grid-cols-2">
-            {/* fingerprint 是告警去重键。次数高说明同类告警反复进来，可回头看聚合窗口和忽略标签。 */}
-            <div className="surface p-5">
-              <h2 className="text-sm font-medium">最吵的 10 个告警指纹</h2>
-              {data.top_fingerprints.length === 0 ? (
-                <p className="mt-2 text-sm text-muted-foreground">这个窗口没有重复告警。换个时间范围或服务再看。</p>
-              ) : (
-                <div className="mt-3 h-64">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <BarChart data={data.top_fingerprints}>
-                      <CartesianGrid strokeDasharray="3 3" />
-                      <XAxis dataKey="fingerprint" hide />
-                      <YAxis allowDecimals={false} />
-                      <Tooltip />
-                      <Bar dataKey="count" fill="var(--chart-2)" radius={[4, 4, 0, 0]} />
-                    </BarChart>
-                  </ResponsiveContainer>
-                </div>
-              )}
-              <ul className="mt-3 space-y-1">
-                {data.top_fingerprints.map((item) => (
-                  <li key={item.fingerprint} className="flex justify-between gap-3 text-sm">
-                    <span className="truncate font-data" title={item.fingerprint}>
-                      {shortFingerprint(item.fingerprint)}
-                    </span>
-                    <span className="font-data">{item.count}</span>
-                  </li>
-                ))}
-              </ul>
+          <section className="rounded-md border border-white/[0.08] bg-[#12151B] px-4 py-3">
+            <div className="flex flex-wrap items-end justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-medium">{t("statsTrend")}</h2>
+                <p className="mt-1 text-[11px] text-muted-foreground">{t("statsTrendHint")}</p>
+              </div>
+              <div className="flex flex-wrap gap-3 text-[11px] text-muted-foreground">
+                <span className="inline-flex items-center gap-1"><span className="size-1.5 rounded-full bg-sky-400" />{t("statsTrendAlerts")}</span>
+                <span className="inline-flex items-center gap-1"><span className="size-1.5 rounded-full bg-emerald-400" />{t("statsTrendHuman")}</span>
+                <span className="inline-flex items-center gap-1"><span className="size-1.5 rounded-full bg-zinc-500" />{t("statsTrendPrev")}</span>
+              </div>
             </div>
+            <div className="mt-3 h-[140px]">
+              <ResponsiveContainer width="100%" height="100%">
+                <LineChart data={trendRows}>
+                  <XAxis dataKey="label" tick={{ fontSize: 10, fill: "#71717A" }} axisLine={false} tickLine={false} />
+                  <YAxis allowDecimals={false} tick={{ fontSize: 10, fill: "#71717A" }} axisLine={false} tickLine={false} width={28} />
+                  <Tooltip
+                    contentStyle={{ background: "#12151B", border: "1px solid rgb(255 255 255 / 0.08)", fontSize: 12 }}
+                  />
+                  <Line type="monotone" dataKey="alerts" name={t("statsTrendAlerts")} stroke="#38bdf8" dot={false} strokeWidth={1.6} />
+                  <Line type="monotone" dataKey="human" name={t("statsTrendHuman")} stroke="#34d399" dot={false} strokeWidth={1.6} />
+                  <Line type="monotone" dataKey="prev" name={t("statsTrendPrev")} stroke="#71717A" dot={false} strokeDasharray="4 4" strokeWidth={1.4} />
+                </LineChart>
+              </ResponsiveContainer>
+            </div>
+          </section>
 
-            {/* 按人统计认领次数和平均处理时长，用来看值班负荷是否集中在少数人身上。 */}
-            <div className="surface p-5">
-              <h2 className="text-sm font-medium">每人认领数</h2>
-              {data.user_stats.length === 0 ? (
-                <p className="mt-2 text-sm text-muted-foreground">这个窗口还没有认领记录。处理故障后会出现在这里。</p>
+          <div className="grid gap-3 lg:grid-cols-[minmax(0,2.5fr)_minmax(200px,0.75fr)]">
+            <section className="overflow-hidden rounded-md border border-white/[0.08] bg-[#12151B]">
+              <div className="flex items-center justify-between border-b border-white/[0.08] px-4 py-2.5">
+                <h2 className="text-sm font-medium">{t("statsTopTitle")}</h2>
+                <p className="font-mono text-[11px] tabular-nums text-muted-foreground">{rows.length} / 10</p>
+              </div>
+              {rows.length === 0 ? (
+                <p className="px-4 py-6 text-sm text-muted-foreground">{t("statsTopEmpty")}</p>
               ) : (
-                <div className="mt-3 h-64">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <BarChart
-                      data={data.user_stats.map((item) => ({
-                        name: usersById.get(item.user_id) ?? item.user_id,
-                        ack_count: item.ack_count,
-                      }))}
-                    >
-                      <CartesianGrid strokeDasharray="3 3" />
-                      <XAxis dataKey="name" />
-                      <YAxis allowDecimals={false} />
-                      <Tooltip />
-                      <Bar dataKey="ack_count" fill="var(--chart-2)" radius={[4, 4, 0, 0]} />
-                    </BarChart>
-                  </ResponsiveContainer>
+                <div className="overflow-x-auto">
+                  <table className="w-full min-w-[680px] text-left text-sm">
+                    <thead className="text-[11px] text-muted-foreground">
+                      <tr className="border-b border-white/[0.08]">
+                        <th className="px-3 py-2 font-medium">{t("statsColAlert")}</th>
+                        <th className="px-2 py-2 font-medium">{t("statsColCount")}</th>
+                        <th className="px-2 py-2 font-medium">{t("statsColHeal")}</th>
+                        <th className="px-3 py-2 text-right font-medium">{t("statsColAction")}</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {rows.map((item) => (
+                        <tr key={`${item.service_id}-${item.fingerprint}`} className="border-b border-white/[0.06] last:border-0">
+                          <td className="px-3 py-2.5">
+                            <p className="truncate font-medium">{item.title}</p>
+                            <p className="mt-0.5 font-mono text-[11px] text-muted-foreground">
+                              {item.service_name} · {shortFingerprint(item.fingerprint)}
+                            </p>
+                          </td>
+                          <td className="px-2 py-2.5">
+                            <p className="font-mono text-xs tabular-nums">
+                              {item.count} {locale === "en" ? "times" : "次"} ({formatPercent(item.share)})
+                            </p>
+                            <div className="mt-1.5 h-1 w-28 overflow-hidden rounded-full bg-white/[0.06]">
+                              <div className="h-full bg-sky-400/70" style={{ width: `${Math.min(100, item.share * 100)}%` }} />
+                            </div>
+                          </td>
+                          <td className="px-2 py-2.5">
+                            {item.flapping ? (
+                              <span className="inline-flex rounded-full bg-amber-400/15 px-2 py-0.5 text-[11px] text-amber-300">
+                                {t("statsFlapping")}
+                              </span>
+                            ) : (
+                              <span className="font-mono text-xs tabular-nums text-muted-foreground">
+                                {formatPercent(item.auto_resolve_rate)}
+                              </span>
+                            )}
+                          </td>
+                          <td className="px-3 py-2.5">
+                            <div className="flex flex-wrap justify-end gap-1">
+                              <Button type="button" size="xs" variant="ghost" onClick={() => navigate(tunePath(item))}>
+                                {t("statsTune")}
+                              </Button>
+                              {isAdmin ? (
+                                <Button
+                                  type="button"
+                                  size="xs"
+                                  variant="ghost"
+                                  disabled={silenceMutation.isPending}
+                                  onClick={() => silenceMutation.mutate(item)}
+                                >
+                                  {t("statsSilence")}
+                                </Button>
+                              ) : null}
+                              <Button
+                                type="button"
+                                size="xs"
+                                variant="ghost"
+                                disabled={!item.sample_incident_id}
+                                onClick={() => item.sample_incident_id && setSampleId(item.sample_incident_id)}
+                              >
+                                {t("statsSample")}
+                              </Button>
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
                 </div>
               )}
-              {data.user_stats.length > 0 ? (
-                <table className="mt-3 w-full text-sm">
-                  <thead>
-                    <tr className="text-left text-muted-foreground">
-                      <th className="py-1 font-medium">处理人</th>
-                      <th className="py-1 font-medium">认领数</th>
-                      <th className="py-1 font-medium">平均处理时长</th>
+            </section>
+
+            <section className="rounded-md border border-white/[0.08] bg-[#12151B] px-4 py-3">
+              <h2 className="text-sm font-medium">{t("statsHourly")}</h2>
+              <p className="mt-1 text-[11px] text-muted-foreground">{t("statsHourlyHint")}</p>
+              <div className="mt-4 flex h-36 items-end gap-1">
+                {hourly.map((item) => {
+                  const offHours = item.hour >= 22 || item.hour < 8;
+                  return (
+                    <div key={item.hour} className="flex min-w-0 flex-1 flex-col items-center gap-1">
+                      <div
+                        title={`${String(item.hour).padStart(2, "0")}:00 · ${item.count}`}
+                        className={`w-full rounded-sm ${offHours ? "bg-amber-400/70" : "bg-sky-400/55"}`}
+                        style={{ height: `${Math.max(4, (item.count / hourlyMax) * 112)}px` }}
+                      />
+                      {item.hour % 3 === 0 ? (
+                        <span className="font-mono text-[9px] tabular-nums text-zinc-500">{item.hour}</span>
+                      ) : (
+                        <span className="h-3" />
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          </div>
+
+          <div className="grid gap-3 lg:grid-cols-2">
+            <section className="overflow-hidden rounded-md border border-white/[0.08] bg-[#12151B]">
+              <div className="border-b border-white/[0.08] px-4 py-2.5">
+                <h2 className="text-sm font-medium">{t("statsDeltaTitle")}</h2>
+              </div>
+              {deltas.length === 0 ? (
+                <p className="px-4 py-6 text-sm text-muted-foreground">{t("statsDeltaEmpty")}</p>
+              ) : (
+                <table className="w-full text-left text-sm">
+                  <thead className="text-[11px] text-muted-foreground">
+                    <tr className="border-b border-white/[0.08]">
+                      <th className="px-3 py-2 font-medium">{t("statsColAlert")}</th>
+                      <th className="px-2 py-2 font-medium">{t("statsColCurrent")}</th>
+                      <th className="px-2 py-2 font-medium">{t("statsColPrevious")}</th>
+                      <th className="px-3 py-2 text-right font-medium">{t("statsColDelta")}</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {data.user_stats.map((item) => (
-                      <tr key={item.user_id} className="border-t border-border">
-                        <td className="py-1">{usersById.get(item.user_id) ?? item.user_id}</td>
-                        <td className="py-1 font-data">{item.ack_count}</td>
-                        <td className="py-1 font-data">{formatDuration(item.avg_handle_seconds)}</td>
+                    {deltas.map((item) => (
+                      <tr key={`${item.service_id}-${item.fingerprint}`} className="border-b border-white/[0.06] last:border-0">
+                        <td className="px-3 py-2.5">
+                          <p className="truncate font-medium">{item.title}</p>
+                          <p className="mt-0.5 font-mono text-[11px] text-muted-foreground">{item.service_name}</p>
+                        </td>
+                        <td className="px-2 py-2.5 font-mono text-xs tabular-nums">{item.current_count}</td>
+                        <td className="px-2 py-2.5 font-mono text-xs tabular-nums">{item.previous_count}</td>
+                        <td className={`px-3 py-2.5 text-right font-mono text-xs tabular-nums ${item.delta > 0 ? "text-amber-300" : "text-emerald-300"}`}>
+                          {item.delta > 0 ? `+${item.delta}` : item.delta}
+                        </td>
                       </tr>
                     ))}
                   </tbody>
                 </table>
-              ) : null}
-            </div>
+              )}
+            </section>
+
+            <section className="overflow-hidden rounded-md border border-white/[0.08] bg-[#12151B]">
+              <div className="border-b border-white/[0.08] px-4 py-2.5">
+                <h2 className="text-sm font-medium">{t("statsLoadTitle")}</h2>
+              </div>
+              {loadRows.length === 0 ? (
+                <p className="px-4 py-6 text-sm text-muted-foreground">{t("statsLoadEmpty")}</p>
+              ) : (
+                <table className="w-full text-left text-sm">
+                  <thead className="text-[11px] text-muted-foreground">
+                    <tr className="border-b border-white/[0.08]">
+                      <th className="px-3 py-2 font-medium">{t("statsColPerson")}</th>
+                      <th className="px-2 py-2 font-medium">{t("statsColAck")}</th>
+                      <th className="px-2 py-2 font-medium">{t("statsColResolve")}</th>
+                      <th className="px-2 py-2 font-medium">{t("statsColHandle")}</th>
+                      <th className="px-3 py-2 text-right font-medium">{t("statsColOffHours")}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {loadRows.map((item) => (
+                      <tr key={item.user_id} className="border-b border-white/[0.06] last:border-0">
+                        <td className="px-3 py-2.5 font-medium">{item.display_name || item.user_id}</td>
+                        <td className="px-2 py-2.5 font-mono text-xs tabular-nums">{item.ack_count}</td>
+                        <td className="px-2 py-2.5 font-mono text-xs tabular-nums">{item.resolve_count ?? 0}</td>
+                        <td className="px-2 py-2.5 font-mono text-xs tabular-nums">{formatDuration(item.avg_handle_seconds)}</td>
+                        <td className="px-3 py-2.5 text-right font-mono text-xs tabular-nums">{item.off_hours_ack_count ?? 0}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </section>
           </div>
         </>
       ) : null}
+
+      <Dialog
+        open={reportOpen}
+        onOpenChange={(open) => {
+          setReportOpen(open);
+          if (!open) setActionError("");
+        }}
+      >
+        <DialogContent className="max-w-2xl border-white/[0.08] bg-[#12151B] sm:max-w-2xl">
+          <DialogHeader>
+            <DialogTitle>{t("statsWeekly")}</DialogTitle>
+            <DialogDescription>{t("statsWeeklyLead")}</DialogDescription>
+          </DialogHeader>
+          <pre id="weekly-report-md" className="max-h-[50vh] overflow-auto rounded-md border border-white/[0.08] bg-[#0B0D10] p-3 font-mono text-xs leading-6 whitespace-pre-wrap">
+            {reportText}
+          </pre>
+          {actionError ? <p className="text-xs text-amber-300">{actionError}</p> : null}
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => setReportOpen(false)}>
+              {t("close")}
+            </Button>
+            <Button type="button" onClick={() => void copyReport()}>
+              {copied ? t("statsCopied") : t("statsCopy")}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <IncidentDrawer incidentId={sampleId} onClose={() => setSampleId(null)} />
     </section>
   );
 }

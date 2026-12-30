@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"sort"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgtype"
@@ -72,27 +73,51 @@ func (s *Server) monitorDetail(r *http.Request, mon sqlc.Monitor) (monitorRespon
 	for _, id := range ids {
 		probeIDs = append(probeIDs, formatUUID(id))
 	}
-	results, err := s.queries.ListRecentMonitorResults(r.Context(), sqlc.ListRecentMonitorResultsParams{MonitorID: mon.ID, Limit: 48})
-	if err != nil {
-		return monitorResponse{}, err
-	}
-	beats := make([]heartbeatBeat, 0, len(results))
-	for i := len(results) - 1; i >= 0; i-- {
-		beats = append(beats, heartbeatBeat{
-			OK:        results[i].Ok,
-			CheckedAt: results[i].CheckedAt.Time.UTC().Format(time.RFC3339),
-			LatencyMS: results[i].LatencyMs,
-			Error:     results[i].Error,
+	beats := make([]heartbeatBeat, 0)
+	var uptime *float64
+	if mon.Type == "heartbeat" {
+		rows, err := s.queries.ListRecentHeartbeats(r.Context(), sqlc.ListRecentHeartbeatsParams{MonitorID: mon.ID, Limit: 48})
+		if err != nil {
+			return monitorResponse{}, err
+		}
+		beats = make([]heartbeatBeat, 0, len(rows))
+		for i := len(rows) - 1; i >= 0; i-- {
+			beats = append(beats, heartbeatBeat{
+				OK:        true,
+				CheckedAt: rows[i].ReceivedAt.Time.UTC().Format(time.RFC3339),
+			})
+		}
+		dayRows, err := s.queries.ListHeartbeatsSince(r.Context(), sqlc.ListHeartbeatsSinceParams{
+			MonitorID:  mon.ID,
+			ReceivedAt: pgtype.Timestamptz{Time: time.Now().UTC().Add(-24 * time.Hour), Valid: true},
 		})
+		if err != nil {
+			return monitorResponse{}, err
+		}
+		uptime = heartbeatUptime(dayRows, mon.IntervalSeconds, mon.CreatedAt, time.Now().UTC())
+	} else {
+		results, err := s.queries.ListRecentMonitorResults(r.Context(), sqlc.ListRecentMonitorResultsParams{MonitorID: mon.ID, Limit: 48})
+		if err != nil {
+			return monitorResponse{}, err
+		}
+		beats = make([]heartbeatBeat, 0, len(results))
+		for i := len(results) - 1; i >= 0; i-- {
+			beats = append(beats, heartbeatBeat{
+				OK:        results[i].Ok,
+				CheckedAt: results[i].CheckedAt.Time.UTC().Format(time.RFC3339),
+				LatencyMS: results[i].LatencyMs,
+				Error:     results[i].Error,
+			})
+		}
+		dayResults, err := s.queries.ListMonitorResultsSince(r.Context(), sqlc.ListMonitorResultsSinceParams{
+			MonitorID: mon.ID,
+			CheckedAt: pgtype.Timestamptz{Time: time.Now().UTC().Add(-24 * time.Hour), Valid: true},
+		})
+		if err != nil {
+			return monitorResponse{}, err
+		}
+		uptime = uptimeSince(dayResults, time.Now().UTC().Add(-24*time.Hour))
 	}
-	dayResults, err := s.queries.ListMonitorResultsSince(r.Context(), sqlc.ListMonitorResultsSinceParams{
-		MonitorID: mon.ID,
-		CheckedAt: pgtype.Timestamptz{Time: time.Now().UTC().Add(-24 * time.Hour), Valid: true},
-	})
-	if err != nil {
-		return monitorResponse{}, err
-	}
-	uptime := uptimeSince(dayResults, time.Now().UTC().Add(-24*time.Hour))
 	out := monitorResponse{
 		ID:               formatUUID(mon.ID),
 		Name:             mon.Name,
@@ -458,6 +483,63 @@ func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+// heartbeatUptime 按心跳覆盖的时间计算可用率。
+// 每次成功心跳覆盖一个检查间隔；窗口从创建时间或 24 小时前起算，避免新监控被全天分母稀释。
+func heartbeatUptime(rows []sqlc.Heartbeat, intervalSeconds int32, createdAt pgtype.Timestamptz, now time.Time) *float64 {
+	if intervalSeconds <= 0 {
+		intervalSeconds = 60
+	}
+	windowStart := now.Add(-24 * time.Hour)
+	if createdAt.Valid && createdAt.Time.After(windowStart) {
+		windowStart = createdAt.Time
+	}
+	window := now.Sub(windowStart)
+	if window <= 0 {
+		return nil
+	}
+	interval := time.Duration(intervalSeconds) * time.Second
+	type span struct{ start, end time.Time }
+	spans := make([]span, 0, len(rows))
+	for _, row := range rows {
+		if !row.ReceivedAt.Valid {
+			continue
+		}
+		start := row.ReceivedAt.Time
+		if start.Before(windowStart) {
+			start = windowStart
+		}
+		end := row.ReceivedAt.Time.Add(interval)
+		if end.After(now) {
+			end = now
+		}
+		if end.After(start) {
+			spans = append(spans, span{start: start, end: end})
+		}
+	}
+	if len(spans) == 0 {
+		return nil
+	}
+	sort.Slice(spans, func(i, j int) bool { return spans[i].start.Before(spans[j].start) })
+	covered := time.Duration(0)
+	curStart, curEnd := spans[0].start, spans[0].end
+	for _, item := range spans[1:] {
+		if item.start.After(curEnd) {
+			covered += curEnd.Sub(curStart)
+			curStart, curEnd = item.start, item.end
+			continue
+		}
+		if item.end.After(curEnd) {
+			curEnd = item.end
+		}
+	}
+	covered += curEnd.Sub(curStart)
+	value := float64(covered) / float64(window) * 100
+	if value > 100 {
+		value = 100
+	}
+	return &value
 }
 
 // uptimeSince 计算 cutoff 之后的成功比例。没有样本时返回 nil，页面显示为尚未统计。

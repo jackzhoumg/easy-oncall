@@ -1,6 +1,7 @@
 import { emptyCopy, StatusNotice } from "@/components/status-notice";
 import { IncidentList } from "@/features/incidents/list";
 import type { Incident } from "@/features/incidents/types";
+import { useLocale } from "@/lib/i18n";
 
 type DeskPanelsProps = {
   mine: Incident[];
@@ -18,6 +19,7 @@ function Panel({
   items,
   emptyTitle,
   emptyNext,
+  hot,
   onOpen,
   focusedId,
   onFocusId,
@@ -27,6 +29,7 @@ function Panel({
   items: Incident[];
   emptyTitle: string;
   emptyNext: string;
+  hot?: boolean;
   onOpen: (id: string) => void;
   focusedId: string | null;
   onFocusId: (id: string) => void;
@@ -35,7 +38,7 @@ function Panel({
     <section id={id} className="space-y-3">
       <div className="flex items-baseline justify-between gap-3 px-1">
         <h2 className="text-[13px] font-medium text-foreground">{title}</h2>
-        <p className={`font-data text-xs tabular-nums ${title === "即将升级" && items.length > 0 ? "text-p1" : "text-muted-foreground"}`}>
+        <p className={`font-data text-xs tabular-nums ${hot && items.length > 0 ? "text-p1" : "text-muted-foreground"}`}>
           {items.length}
         </p>
       </div>
@@ -50,6 +53,7 @@ function Panel({
 
 /** 值班台三块面板：即将升级、我的待办、进行中。焦点 id 在三块之间共享。 */
 export function DeskPanels({ mine, escalating, open, onOpen, focusedId, onFocusId }: DeskPanelsProps) {
+  const { t } = useLocale();
   const shown = new Set([...escalating, ...mine].map((item) => item.id));
   const remaining = open.filter((item) => !shown.has(item.id));
   const allEmpty = mine.length === 0 && escalating.length === 0 && open.length === 0;
@@ -59,29 +63,30 @@ export function DeskPanels({ mine, escalating, open, onOpen, focusedId, onFocusI
         <section id="desk-escalating" />
         <section id="desk-mine" />
         <section id="desk-open" />
-        <StatusNotice title="现在没有待处理故障" nextStep="新告警进来后会出现在这里。也可以先去排班页确认当前值班人。" />
+        <StatusNotice title={t("noIncidents")} nextStep={t("noIncidentsNext")} />
       </div>
     );
   }
 
   return (
-    <div className="grid gap-8 xl:grid-cols-[minmax(0,1.2fr)_minmax(0,0.8fr)]">
-      <div className="space-y-8">
+    <div className="grid gap-5 xl:grid-cols-[minmax(0,1.2fr)_minmax(0,0.8fr)]">
+      <div className="space-y-5">
         <Panel
           id="desk-escalating"
-          title="即将升级"
+          title={t("escalating")}
           items={escalating}
-          emptyTitle="没有即将升级的故障"
-          emptyNext="新的未认领故障会出现在这里。"
+          emptyTitle={t("noEscalating")}
+          emptyNext={t("noEscalatingNext")}
+          hot
           onOpen={onOpen}
           focusedId={focusedId}
           onFocusId={onFocusId}
         />
         <Panel
           id="desk-mine"
-          title="我的待办"
+          title={t("myTodos")}
           items={mine}
-          emptyTitle="当前没有待办"
+          emptyTitle={t("noTodos")}
           emptyNext={emptyCopy.desk}
           onOpen={onOpen}
           focusedId={focusedId}
@@ -90,10 +95,10 @@ export function DeskPanels({ mine, escalating, open, onOpen, focusedId, onFocusI
       </div>
       <Panel
         id="desk-open"
-        title="进行中故障"
+        title={t("inProgress")}
         items={remaining}
-        emptyTitle="没有进行中故障"
-        emptyNext="已认领且未分给你的故障会出现在这里。"
+        emptyTitle={t("noOpen")}
+        emptyNext={t("noOpenNext")}
         onOpen={onOpen}
         focusedId={focusedId}
         onFocusId={onFocusId}

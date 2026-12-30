@@ -12,6 +12,7 @@ import {
   useSettingsMutations,
   type IntegrationItem,
 } from "@/features/settings/queries";
+import { useLocale } from "@/lib/i18n";
 import { formatShanghai } from "@/lib/time";
 
 const catalog = [
@@ -43,6 +44,7 @@ function eventHint(item: IntegrationItem) {
 }
 
 export function IntegrationsPage({ isAdmin }: { isAdmin: boolean }) {
+  const { t } = useLocale();
   const navigate = useNavigate();
   const integrationsQuery = useIntegrationsQuery();
   const servicesQuery = useServiceDetailsQuery();
@@ -84,10 +86,8 @@ export function IntegrationsPage({ isAdmin }: { isAdmin: boolean }) {
     <section className="space-y-6">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="text-lg font-medium tracking-tight">集成中心</h1>
-          <p className="mt-1 max-w-2xl text-[13px] text-muted-foreground">
-            告警源和通知渠道都在这一页。先选类型创建接入，再复制推送地址，最后发一条测试事件。
-          </p>
+          <h1 className="text-lg font-medium tracking-tight">{t("integrationsTitle")}</h1>
+          <p className="mt-1 max-w-2xl text-[13px] text-muted-foreground">{t("integrationsLead")}</p>
         </div>
         <Input
           value={query}
@@ -102,7 +102,7 @@ export function IntegrationsPage({ isAdmin }: { isAdmin: boolean }) {
           <button
             key={item.source}
             type="button"
-            className="surface px-5 py-5 text-left hover:bg-muted/50"
+            className="surface px-4 py-3 text-left hover:border-white/15 hover:bg-white/[0.03]"
             onClick={() => {
               setForm((current) => ({ ...current, source: item.source }));
               setCreating(true);

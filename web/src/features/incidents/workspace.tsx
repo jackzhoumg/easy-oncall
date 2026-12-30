@@ -1,11 +1,12 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { Link } from "react-router";
-import { SeverityBadge, UnackedBadge } from "@/components/severity-badge";
+import { SeverityBadge, StatusPill, UnackedBadge } from "@/components/severity-badge";
 import { StatusNotice, errorCopy, forbiddenCopy } from "@/components/status-notice";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { ApiError } from "@/lib/api";
+import { tx, useLocale } from "@/lib/i18n";
 import { formatShanghai } from "@/lib/time";
 import { useIncidentDetailQuery, useIncidentMutations, useSchedulesQuery, useServicesQuery, useUsersQuery } from "@/features/incidents/queries";
 import {
@@ -67,6 +68,7 @@ function groupAlerts(alerts: IncidentAlert[]) {
  * 抽屉和独立详情页共用这一块，避免两套按钮状态机走偏。
  */
 export function IncidentWorkspace({ incidentId, layout = "drawer", actionFailed: parentActionFailed = false }: IncidentWorkspaceProps) {
+  const { locale } = useLocale();
   const detailQuery = useIncidentDetailQuery(incidentId);
   const usersQuery = useUsersQuery();
   const schedulesQuery = useSchedulesQuery();
@@ -178,7 +180,7 @@ export function IncidentWorkspace({ incidentId, layout = "drawer", actionFailed:
                 ) : (
                   <ul className="space-y-2">
                     {(incident.recommendations ?? []).map((article) => (
-                      <li key={article.id} className="rounded-lg bg-muted/40 px-3 py-2">
+                      <li key={article.id} className="rounded-md border border-border px-3 py-2">
                         <p className="text-sm font-medium">{article.title}</p>
                         <p className="mt-1 whitespace-pre-wrap text-sm text-muted-foreground">{article.body}</p>
                       </li>
@@ -195,7 +197,7 @@ export function IncidentWorkspace({ incidentId, layout = "drawer", actionFailed:
                 <h3 className="text-sm font-medium">综合信息</h3>
                 <p>处理人 {assigneeName}</p>
                 <p>服务 {serviceName ?? "—"}</p>
-                <p>来源 {sourceName ?? (incident.fingerprint?.startsWith("manual") ? "手工创建" : "告警接入")}</p>
+                <p>来源 {sourceName ?? (incident.fingerprint?.startsWith("manual") ? "手动创建" : "告警接入")}</p>
                 <p className="font-data text-xs text-muted-foreground">创建 {formatShanghai(incident.created_at)}</p>
                 <p className="font-data text-xs text-muted-foreground">认领 {formatShanghai(incident.acknowledged_at)}</p>
               </section>
@@ -210,7 +212,7 @@ export function IncidentWorkspace({ incidentId, layout = "drawer", actionFailed:
                   {incident.events.map((event) => (
                     <li key={event.id} className="border-l border-border px-3 py-1.5">
                       <p className="text-sm">
-                        {eventLabel[event.action] ?? event.action}
+                        {eventLabel(event.action, locale)}
                         {event.action === "comment" && commentBody(event) ? `：${commentBody(event)}` : ""}
                       </p>
                       <p className="font-data text-xs text-muted-foreground">{formatShanghai(event.created_at)}</p>
@@ -228,10 +230,10 @@ export function IncidentWorkspace({ incidentId, layout = "drawer", actionFailed:
               ) : (
                 <ul className="space-y-2">
                   {groupAlerts(incident.alerts).map(([fingerprint, alerts]) => (
-                    <li key={fingerprint} className="rounded-lg bg-muted/40 px-3 py-2">
+                    <li key={fingerprint} className="rounded-md border border-border px-3 py-2">
                       <p className="text-sm">{alerts[0]?.title}</p>
                       <p className="font-data text-xs text-muted-foreground">
-                        {alerts[0]?.severity} · {alertStatusLabel(alerts[0]?.status ?? "")} · {fingerprint}
+                        {alerts[0]?.severity} · {alertStatusLabel(alerts[0]?.status ?? "", locale)} · {fingerprint}
                         {alerts[0]?.integration_name ? ` · ${alerts[0].integration_name}` : ""}
                         {alerts.length > 1 ? ` · ${alerts.length} 条` : ""}
                       </p>
@@ -247,7 +249,7 @@ export function IncidentWorkspace({ incidentId, layout = "drawer", actionFailed:
                 {incident.events
                   .filter((event) => event.action === "comment")
                   .map((event) => (
-                    <li key={event.id} className="rounded-lg bg-muted/40 px-3 py-2 text-sm">
+                    <li key={event.id} className="rounded-md border border-border px-3 py-2 text-sm">
                       {commentBody(event) || "（空评论）"}
                     </li>
                   ))}
@@ -292,6 +294,7 @@ function IncidentSummary({
   assigneeName: string;
   showPageLink: boolean;
 }) {
+  const { locale } = useLocale();
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center gap-2">
@@ -300,12 +303,14 @@ function IncidentSummary({
         ) : null}
         {incident.status === "Triggered" ? (
           <UnackedBadge />
+        ) : incident.status === "Resolved" ? (
+          <StatusPill status={incident.status} />
         ) : (
-          <span className="inline-flex rounded-full bg-muted px-2 py-0.5 text-[11px] text-muted-foreground">
-            {statusLabel[incident.status] ?? incident.status}
+          <span className="inline-flex rounded-full border border-white/10 bg-white/5 px-2 py-0.5 text-[11px] text-muted-foreground">
+            {statusLabel(incident.status, locale)}
           </span>
         )}
-        {incidentAttentionLabels(incident).map((label) => (
+        {incidentAttentionLabels(incident, locale).map((label) => (
           <span key={label} className="text-xs text-muted-foreground">
             {label}
           </span>
@@ -321,13 +326,21 @@ function IncidentSummary({
       ) : null}
       {incident.fingerprint?.startsWith("monitor:") ? (
         <Link className="text-[13px] text-muted-foreground hover:text-foreground" to={`/monitors?monitor=${encodeURIComponent(incident.fingerprint.split(":")[1] ?? "")}`}>
-          查看对应 Monitor
+          {tx(locale, "查看对应检查项", "Open related check")}
         </Link>
       ) : null}
       <dl className="grid grid-cols-2 gap-3 text-sm">
         <div>
+          <dt className="text-muted-foreground">故障 ID</dt>
+          <dd className="truncate font-data text-xs tabular-nums">{incident.id}</dd>
+        </div>
+        <div>
+          <dt className="text-muted-foreground">指纹</dt>
+          <dd className="truncate font-data text-xs tabular-nums">{incident.fingerprint ?? "—"}</dd>
+        </div>
+        <div>
           <dt className="text-muted-foreground">服务</dt>
-          <dd>{serviceName ?? incident.service_id ?? "—"}</dd>
+          <dd className="font-data text-[13px]">{serviceName ?? incident.service_id ?? "—"}</dd>
         </div>
         <div>
           <dt className="text-muted-foreground">处理人</dt>
@@ -374,17 +387,18 @@ function IncidentActions({
   onAssigneeId: (id: string) => void;
   onScheduleId: (id: string) => void;
 }) {
+  const { locale, t } = useLocale();
   return (
     <>
       <div className="flex flex-wrap gap-2">
         {canAck(incident.status) ? (
           <Button type="button" onClick={() => mutations.ack.mutate(incident)}>
-            认领
+            {t("ack")}
           </Button>
         ) : null}
         {canUnack(incident.status) ? (
           <Button type="button" variant="outline" onClick={() => mutations.unack.mutate(incident)}>
-            取消认领
+            {t("unack")}
           </Button>
         ) : null}
         {canSnooze(incident.status)
@@ -396,13 +410,13 @@ function IncidentActions({
                 size="sm"
                 onClick={() => mutations.snooze.mutate({ incident, duration_minutes: minutes })}
               >
-                延时 {minutes} 分钟
+                {tx(locale, `延时 ${minutes} 分钟`, `Snooze ${minutes} min`)}
               </Button>
             ))
           : null}
         {canResolve(incident.status) ? (
           <Button type="button" variant="outline" onClick={() => mutations.resolve.mutate(incident)}>
-            关闭
+            {t("resolve")}
           </Button>
         ) : null}
       </div>

@@ -2,7 +2,6 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { Navigate, Route, Routes, useLocation, useNavigate } from "react-router";
 import { AppShell } from "@/components/app-shell";
-import { errorCopy } from "@/components/status-notice";
 import { ThemeProvider } from "@/components/theme-provider";
 import { Button } from "@/components/ui/button";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -17,6 +16,7 @@ import { PublicStatusPage } from "@/pages/public-status";
 import { SchedulesPage } from "@/pages/schedules";
 import { SettingsPage } from "@/pages/settings";
 import { StatsPage } from "@/pages/stats";
+import { LocaleProvider, useLocale } from "@/lib/i18n";
 import { clearStoredUser, logoutRequest, probeSession, storeUser, type SessionUser } from "@/lib/session";
 
 // 全局 React Query 客户端。retry: false 表示失败立刻交给页面展示，避免值班台在网络抖动时反复打接口。
@@ -56,20 +56,22 @@ function AuthenticatedApp({
 
 /** 会话探测进行中的占位页，避免未确认登录状态时闪出登录表单或值班台。 */
 function SessionProbeStatus() {
+  const { t } = useLocale();
   return (
     <div className="flex min-h-svh items-center bg-background px-6 py-10">
-      <p className="text-sm text-muted-foreground">正在确认登录状态</p>
+      <p className="text-sm text-muted-foreground">{t("sessionChecking")}</p>
     </div>
   );
 }
 
 /** 会话探测失败（网络或 API 不可用）时的重试页。这和“未登录”不同：401 会走登录页。 */
 function SessionProbeError({ onRetry }: { onRetry: () => void }) {
+  const { t } = useLocale();
   return (
     <div className="flex min-h-svh flex-col items-start justify-center gap-4 bg-background px-6 py-10">
-      <p className="text-sm text-foreground">{errorCopy.session}</p>
+      <p className="text-sm text-foreground">{t("sessionError")}</p>
       <Button type="button" onClick={onRetry}>
-        重试
+        {t("retry")}
       </Button>
     </div>
   );
@@ -177,9 +179,11 @@ export function App() {
   return (
     <QueryClientProvider client={queryClient}>
       <ThemeProvider>
-        <TooltipProvider>
-          <AppRoutes />
-        </TooltipProvider>
+        <LocaleProvider>
+          <TooltipProvider>
+            <AppRoutes />
+          </TooltipProvider>
+        </LocaleProvider>
       </ThemeProvider>
     </QueryClientProvider>
   );

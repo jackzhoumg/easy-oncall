@@ -190,7 +190,7 @@ test("shows search in progress before open incidents finish loading", async () =
   await openPalette();
   await userEvent.type(screen.getByPlaceholderText("搜索故障或跳转页面"), "DiskFull");
   expect(await screen.findByText("正在搜索故障")).toBeInTheDocument();
-  expect(screen.queryByText("没有匹配结果。换个关键词，或从左侧入口进入对应页面。")).not.toBeInTheDocument();
+  expect(screen.queryByText("没有匹配结果。请更换关键词，或从左侧导航进入对应页面。")).not.toBeInTheDocument();
 
   releaseIncidents();
   expect(await screen.findByText("DiskFull")).toBeInTheDocument();
@@ -213,10 +213,10 @@ test("shows empty-result copy only after a successful search with no matches", a
   await openPalette();
   await userEvent.type(screen.getByPlaceholderText("搜索故障或跳转页面"), "NoSuchIncident");
   expect(await screen.findByText("正在搜索故障")).toBeInTheDocument();
-  expect(screen.queryByText("没有匹配结果。换个关键词，或从左侧入口进入对应页面。")).not.toBeInTheDocument();
+  expect(screen.queryByText("没有匹配结果。请更换关键词，或从左侧导航进入对应页面。")).not.toBeInTheDocument();
 
   releaseIncidents();
-  expect(await screen.findByText("没有匹配结果。换个关键词，或从左侧入口进入对应页面。")).toBeInTheDocument();
+  expect(await screen.findByText("没有匹配结果。请更换关键词，或从左侧导航进入对应页面。")).toBeInTheDocument();
   expect(screen.queryByText("正在搜索故障")).not.toBeInTheDocument();
 });
 

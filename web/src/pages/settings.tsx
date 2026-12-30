@@ -8,17 +8,18 @@ import { SilencesPanel } from "@/features/settings/silences";
 import { TokensPanel } from "@/features/settings/tokens";
 import { OIDCPanel } from "@/features/settings/oidc";
 import { UsersPanel } from "@/features/settings/users";
+import { useLocale } from "@/lib/i18n";
 import type { SessionUser } from "@/lib/session";
 
 /** 设置页分区。用按钮切换，不写进路由，刷新后回到默认的“接入”。 */
 const sections = [
-  { id: "services", label: "服务与路由" },
-  { id: "users", label: "用户绑定" },
-  { id: "oidc", label: "单点登录" },
-  { id: "silences", label: "静默" },
-  { id: "inhibitions", label: "抑制" },
-  { id: "kb", label: "知识库" },
-  { id: "tokens", label: "机器令牌" },
+  { id: "services", label: "settingsServices" },
+  { id: "users", label: "settingsUsers" },
+  { id: "oidc", label: "settingsOidc" },
+  { id: "silences", label: "settingsSilences" },
+  { id: "inhibitions", label: "settingsInhibitions" },
+  { id: "kb", label: "settingsKb" },
+  { id: "tokens", label: "settingsTokens" },
 ] as const;
 
 /** 分区 id 从 sections 推导，避免手写字符串和按钮列表对不上。 */
@@ -29,14 +30,15 @@ type SectionId = (typeof sections)[number]["id"];
  * 因为这些配置都在同一页完成，刷新后回到默认的“接入”即可。
  */
 export function SettingsPage({ user }: { user: SessionUser | null }) {
+  const { t } = useLocale();
   const isAdmin = user?.role === "admin";
   const [section, setSection] = useState<SectionId>("services");
 
   if (!isAdmin) {
     return (
       <section className="space-y-4">
-        <h1 className="text-lg font-medium tracking-tight">设置</h1>
-        <StatusNotice title="无权限" nextStep={forbiddenCopy.settings} />
+        <h1 className="text-lg font-medium tracking-tight">{t("settingsTitle")}</h1>
+        <StatusNotice title={t("forbidden")} nextStep={forbiddenCopy.settings} />
       </section>
     );
   }
@@ -44,8 +46,8 @@ export function SettingsPage({ user }: { user: SessionUser | null }) {
   return (
     <section className="space-y-5">
       <div>
-        <h1 className="text-lg font-medium tracking-tight">设置</h1>
-        <p className="mt-1 text-sm text-muted-foreground">用户、单点登录和静默规则在这里维护。告警源和通知渠道请到集成中心。</p>
+        <h1 className="text-lg font-medium tracking-tight">{t("settingsTitle")}</h1>
+        <p className="mt-1 text-sm text-muted-foreground">{t("settingsLead")}</p>
       </div>
       {/* 分区切换：一次只挂载当前面板，避免多个设置查询同时打满。桌面用左侧目录，手机仍横排。 */}
       <div className="grid gap-4 lg:grid-cols-[11rem_minmax(0,1fr)]">
@@ -58,7 +60,7 @@ export function SettingsPage({ user }: { user: SessionUser | null }) {
               className="justify-start"
               onClick={() => setSection(item.id)}
             >
-              {item.label}
+              {t(item.label)}
             </Button>
           ))}
         </div>

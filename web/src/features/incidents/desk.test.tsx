@@ -95,7 +95,7 @@ test("shows current oncall and desk panels", async () => {
   expect(await screen.findByText("Alice")).toBeInTheDocument();
   expect(screen.getByRole("heading", { name: "我的待办" })).toBeInTheDocument();
   expect(screen.getByRole("heading", { name: "即将升级" })).toBeInTheDocument();
-  expect(screen.getByRole("heading", { name: "进行中故障" })).toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: "处理中" })).toBeInTheDocument();
   expect(screen.getAllByText("HighError").length).toBeGreaterThan(0);
 });
 
@@ -362,7 +362,7 @@ test("shows oncall load failure separately from an empty oncall result", async (
 
   renderDesk();
   expect(await screen.findByText("值班人加载失败")).toBeInTheDocument();
-  expect(screen.getByText("检查网络后重试，或先处理下方未认领故障。")).toBeInTheDocument();
+  expect(screen.getByText("请检查网络后重试，或先处理下方未认领故障。")).toBeInTheDocument();
   expect(screen.queryByText("排班已存在，但此刻算不出值班人。请管理员检查参与人和开始时间，或先处理未认领故障。")).not.toBeInTheDocument();
 });
 
@@ -397,7 +397,7 @@ test("treats uncomputable oncall as empty rather than load failure", async () =>
   ).toBeInTheDocument();
   expect(screen.getByText("当前没有值班人")).toBeInTheDocument();
   expect(screen.queryByText("值班人加载失败")).not.toBeInTheDocument();
-  expect(screen.queryByText("检查网络后重试，或先处理下方未认领故障。")).not.toBeInTheDocument();
+  expect(screen.queryByText("请检查网络后重试，或先处理下方未认领故障。")).not.toBeInTheDocument();
 });
 
 test("keeps computed oncall names when another schedule cannot be computed", async () => {
@@ -496,7 +496,7 @@ test("shows desk action failure and retry next step", async () => {
   expect((await screen.findAllByText("HighError")).length).toBeGreaterThan(0);
   await userEvent.click(screen.getAllByRole("button", { name: "认领" })[0]);
   expect(await screen.findByText("处理失败")).toBeInTheDocument();
-  expect(screen.getByText("刷新列表后重试，或打开详情确认当前状态。")).toBeInTheDocument();
+  expect(screen.getByText("请刷新列表后重试，或打开详情确认当前状态。")).toBeInTheDocument();
 });
 
 function mockOpenUnacked(url: string) {
@@ -532,9 +532,9 @@ test("keeps unacked incidents visible when the user directory fails", async () =
   expect((await screen.findAllByText("UnackedStillOpen")).length).toBeGreaterThan(0);
   expect(screen.getByRole("heading", { name: "即将升级" })).toBeInTheDocument();
   expect(screen.getByRole("heading", { name: "我的待办" })).toBeInTheDocument();
-  expect(screen.getByRole("heading", { name: "进行中故障" })).toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: "处理中" })).toBeInTheDocument();
   expect(screen.getByText("用户列表加载失败")).toBeInTheDocument();
-  expect(screen.getByText("检查网络后重试。故障仍可处理；转交前请先刷新用户列表。")).toBeInTheDocument();
+  expect(screen.getByText("请检查网络后重试。故障仍可处理；转交前请先刷新用户列表。")).toBeInTheDocument();
   expect(screen.queryByText("值班台加载失败")).not.toBeInTheDocument();
 });
 
@@ -550,9 +550,9 @@ test("keeps unacked incidents visible when schedules fail", async () => {
   expect((await screen.findAllByText("UnackedStillOpen")).length).toBeGreaterThan(0);
   expect(screen.getByRole("heading", { name: "即将升级" })).toBeInTheDocument();
   expect(screen.getByRole("heading", { name: "我的待办" })).toBeInTheDocument();
-  expect(screen.getByRole("heading", { name: "进行中故障" })).toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: "处理中" })).toBeInTheDocument();
   expect(screen.getByText("排班加载失败")).toBeInTheDocument();
-  expect(screen.getByText("排班加载失败。检查网络后重试，或请管理员确认排班服务可用。")).toBeInTheDocument();
+  expect(screen.getByText("排班加载失败。请检查网络后重试，或请管理员确认排班服务可用。")).toBeInTheDocument();
   expect(screen.queryByText("值班台加载失败")).not.toBeInTheDocument();
   expect(screen.queryByText("请管理员创建排班。创建后这里会显示当前值班人，你也可以先处理下方故障。")).not.toBeInTheDocument();
 });
@@ -693,7 +693,7 @@ test("does not ack another incident after resolving the open drawer incident", a
   const drawer = await screen.findByRole("dialog", { name: "故障详情" });
   expect(await within(drawer).findByText("DrawerTarget")).toBeInTheDocument();
 
-  await user.click(within(drawer).getByRole("button", { name: "关闭" }));
+  await user.click(within(drawer).getByRole("button", { name: "解决" }));
   await waitFor(() => {
     expect(fetchMock).toHaveBeenCalledWith("/api/v1/incidents/inc-drawer/resolve", expect.anything());
   });
@@ -901,7 +901,7 @@ test("shows drawer-open hotkey ack failure inside the drawer", async () => {
 
   await user.keyboard("a");
   expect(await within(drawer).findByText("处理失败")).toBeInTheDocument();
-  expect(within(drawer).getByText("刷新列表后重试，或打开详情确认当前状态。")).toBeInTheDocument();
+  expect(within(drawer).getByText("请刷新列表后重试，或打开详情确认当前状态。")).toBeInTheDocument();
 });
 
 test("refreshes the desk so a new incident appears without a manual reload", async () => {
@@ -928,7 +928,7 @@ test("refreshes the desk so a new incident appears without a manual reload", asy
   });
 
   renderDesk();
-  expect(await screen.findByText("现在没有待处理故障")).toBeInTheDocument();
+  expect(await screen.findByText("当前没有待处理故障")).toBeInTheDocument();
   showNew = true;
   await vi.advanceTimersByTimeAsync(5000);
   expect((await screen.findAllByText("FreshAlert")).length).toBeGreaterThan(0);

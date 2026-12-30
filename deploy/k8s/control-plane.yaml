@@ -34,7 +34,7 @@ spec:
     spec:
       containers:
         - name: api
-          image: ghcr.io/jackzhoumg/easy-oncall-api:0.6.0
+          image: ghcr.io/jackzhoumg/easy-oncall-api:0.7.0
           imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 8080
@@ -98,7 +98,7 @@ spec:
     spec:
       containers:
         - name: worker
-          image: ghcr.io/jackzhoumg/easy-oncall-worker:0.6.0
+          image: ghcr.io/jackzhoumg/easy-oncall-worker:0.7.0
           imagePullPolicy: IfNotPresent
           env:
             - name: EASYONCALL_DATABASE_URL
@@ -148,7 +148,7 @@ spec:
     spec:
       containers:
         - name: web
-          image: ghcr.io/jackzhoumg/easy-oncall-web:0.6.0
+          image: ghcr.io/jackzhoumg/easy-oncall-web:0.7.0
           imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 80

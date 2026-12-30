@@ -155,11 +155,10 @@ test("opening an existing multi-day override keeps the original start and end", 
   renderSchedules();
   expect(await screen.findByRole("heading", { name: "排班" })).toBeInTheDocument();
   expect(await screen.findByRole("button", { name: "primary" })).toBeInTheDocument();
-  const laterSection = (await screen.findByRole("heading", { name: laterDay })).closest("section");
-  expect(laterSection).toBeTruthy();
-  await user.click(within(laterSection as HTMLElement).getByRole("button", { name: /Member/ }));
+  expect(await screen.findByRole("heading", { name: laterDay })).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: /Member.*临时代班/ }));
 
-  expect(await screen.findByRole("heading", { name: "修改临时覆盖" })).toBeInTheDocument();
+  expect(await screen.findByRole("heading", { name: "修改临时代班" })).toBeInTheDocument();
   expect(screen.getByLabelText("开始")).toHaveValue(toShanghaiInput(startsAt));
   expect(screen.getByLabelText("结束")).toHaveValue(toShanghaiInput(endsAt));
 });
@@ -192,12 +191,11 @@ test("clicking an overlapping override opens the later in-effect record", async 
 
   renderSchedules();
   expect(await screen.findByRole("heading", { name: today })).toBeInTheDocument();
-  const todaySection = (await screen.findByRole("heading", { name: today })).closest("section");
-  expect(todaySection).toBeTruthy();
-  const laterSlot = within(todaySection as HTMLElement).getByRole("button", { name: /Member.*临时覆盖/ });
+  expect(await screen.findByRole("heading", { name: today })).toBeInTheDocument();
+  const laterSlot = screen.getByRole("button", { name: /Member.*临时代班/ });
   await user.click(laterSlot);
 
-  expect(await screen.findByRole("heading", { name: "修改临时覆盖" })).toBeInTheDocument();
+  expect(await screen.findByRole("heading", { name: "修改临时代班" })).toBeInTheDocument();
   expect(screen.getByLabelText("开始")).toHaveValue(toShanghaiInput(laterStart));
   expect(screen.getByLabelText("结束")).toHaveValue(toShanghaiInput(laterEnd));
   expect(screen.getByLabelText("替班人")).toHaveValue(memberUser.id);
@@ -227,13 +225,12 @@ test("ended earlier overlap does not mark the still-active later override read-o
 
   renderSchedules();
   expect(await screen.findByRole("heading", { name: today })).toBeInTheDocument();
-  const todaySection = (await screen.findByRole("heading", { name: today })).closest("section");
-  expect(todaySection).toBeTruthy();
-  const overlapSlot = within(todaySection as HTMLElement).getByRole("button", { name: /Member.*临时覆盖/ });
-  expect(within(overlapSlot).queryByText("已结束，只读")).not.toBeInTheDocument();
+  expect(await screen.findByRole("heading", { name: today })).toBeInTheDocument();
+  const overlapSlot = screen.getByRole("button", { name: /Member.*临时代班/ });
+  expect(overlapSlot).not.toHaveTextContent("已结束，只读");
   await user.click(overlapSlot);
 
-  expect(await screen.findByRole("heading", { name: "修改临时覆盖" })).toBeInTheDocument();
+  expect(await screen.findByRole("heading", { name: "修改临时代班" })).toBeInTheDocument();
   expect(screen.getByLabelText("开始")).toHaveValue(toShanghaiInput(`${today}T08:00:00+08:00`));
   expect(screen.getByLabelText("结束")).toHaveValue(toShanghaiInput(`${today}T18:00:00+08:00`));
   expect(screen.queryByText("历史覆盖只读")).not.toBeInTheDocument();
@@ -256,14 +253,14 @@ test("ended override is not editable from the timeline", async () => {
 
   renderSchedules();
   expect((await screen.findAllByText(/已结束，只读/)).length).toBeGreaterThan(0);
-  const todaySection = (await screen.findByRole("heading", { name: today })).closest("section");
-  expect(todaySection).toBeTruthy();
-  const endedSlot = within(todaySection as HTMLElement).getByText("已结束，只读").closest("div");
+  expect(await screen.findByRole("heading", { name: today })).toBeInTheDocument();
+  const timeline = screen.getByRole("region", { name: "值班时间轴" });
+  const endedSlot = within(timeline).getByText(/已结束，只读/).closest("div");
   expect(endedSlot).toBeTruthy();
   expect(within(endedSlot as HTMLElement).queryByRole("button")).not.toBeInTheDocument();
-  expect(screen.queryByRole("heading", { name: "修改临时覆盖" })).not.toBeInTheDocument();
-  await user.click(within(todaySection as HTMLElement).getByText("已结束，只读"));
-  expect(screen.queryByRole("heading", { name: "修改临时覆盖" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("heading", { name: "修改临时代班" })).not.toBeInTheDocument();
+  await user.click(within(timeline).getByText(/已结束，只读/));
+  expect(screen.queryByRole("heading", { name: "修改临时代班" })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "保存覆盖" })).not.toBeInTheDocument();
 });
 
@@ -289,13 +286,13 @@ test("override list failure still shows current on-call and the rotation timelin
 
   renderSchedules();
   expect(await screen.findByText("覆盖列表加载失败")).toBeInTheDocument();
-  const oncallCard = screen.getByText("当前值班人").closest("div");
+  const oncallCard = screen.getByText("主值班").closest("div");
   expect(oncallCard).toBeTruthy();
   expect(within(oncallCard as HTMLElement).getByText("Admin")).toBeInTheDocument();
   expect(screen.getByRole("heading", { name: today })).toBeInTheDocument();
   expect(screen.getByRole("heading", { name: addShanghaiDays(today, 6) })).toBeInTheDocument();
   expect(screen.queryByRole("heading", { name: addShanghaiDays(today, 13) })).not.toBeInTheDocument();
-  await userEvent.setup().click(screen.getByRole("button", { name: "近 14 天" }));
+  await userEvent.setup().click(screen.getByRole("button", { name: "未来 14 天" }));
   expect(screen.getByRole("heading", { name: addShanghaiDays(today, 13) })).toBeInTheDocument();
   expect(screen.queryByText("还没有覆盖")).not.toBeInTheDocument();
 });
@@ -373,11 +370,11 @@ test("switching schedules closes an open override draft so it cannot be saved ag
   renderSchedules();
   expect(await screen.findByRole("button", { name: "primary" })).toBeInTheDocument();
   await user.click(await screen.findByRole("button", { name: "修改" }));
-  expect(await screen.findByRole("heading", { name: "修改临时覆盖" })).toBeInTheDocument();
+  expect(await screen.findByRole("heading", { name: "修改临时代班" })).toBeInTheDocument();
 
   await user.click(screen.getByRole("button", { name: "secondary" }));
 
-  expect(screen.queryByRole("heading", { name: "修改临时覆盖" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("heading", { name: "修改临时代班" })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "保存覆盖" })).not.toBeInTheDocument();
   const saveOverride = screen.queryByRole("button", { name: "保存覆盖" });
   if (saveOverride) {
@@ -389,10 +386,10 @@ test("switching schedules closes an open override draft so it cannot be saved ag
 test("shows next on-call person and handoff time", async () => {
   mockScheduleApis();
   renderSchedules();
-  const nextCard = (await screen.findByText("下一班")).closest("div");
+  const nextCard = (await screen.findByText("备值班")).closest("div");
   expect(nextCard).toBeTruthy();
   expect(await within(nextCard as HTMLElement).findByText("Member")).toBeInTheDocument();
-  const handoffCard = screen.getByText("交接时间").closest("div");
+  const handoffCard = screen.getByText("距下次交接").closest("div");
   expect(handoffCard).toBeTruthy();
   expect(within(handoffCard as HTMLElement).getByText(/2026\/12\/29/)).toBeInTheDocument();
 });

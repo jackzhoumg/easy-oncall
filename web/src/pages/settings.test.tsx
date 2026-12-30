@@ -69,7 +69,7 @@ test("settings keeps users and routing, and points alert sources to the integrat
 
   renderSettings();
   expect(await screen.findByRole("heading", { name: "设置" })).toBeInTheDocument();
-  expect(screen.getByText(/告警源和通知渠道请到集成中心/)).toBeInTheDocument();
+  expect(screen.getByText(/告警源和通知渠道请到集成页/)).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "服务与路由" })).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "接入" })).not.toBeInTheDocument();
 });

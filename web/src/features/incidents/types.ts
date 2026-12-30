@@ -80,37 +80,90 @@ export type ScheduleItem = {
   name: string;
 };
 
-/** 后端英文状态到中文展示文案。 */
-export const statusLabel: Record<string, string> = {
+const statusLabelZh: Record<string, string> = {
   Triggered: "未认领",
   Acknowledged: "已认领",
   Snoozed: "已延时",
-  Resolved: "已关闭",
+  Resolved: "已解决",
   Suppressed: "已抑制",
 };
 
-/** 时间线动作到中文文案。未知 action 会原样显示，避免新事件类型把页面弄空白。 */
-export const eventLabel: Record<string, string> = {
+const statusLabelEn: Record<string, string> = {
+  Triggered: "Unacknowledged",
+  Acknowledged: "Acknowledged",
+  Snoozed: "Snoozed",
+  Resolved: "Resolved",
+  Suppressed: "Suppressed",
+};
+
+const eventLabelZh: Record<string, string> = {
   create: "创建",
   ack: "认领",
   unack: "取消认领",
   snooze: "延时",
   reassign: "转交",
-  resolve: "关闭",
+  resolve: "解决",
   comment: "评论",
   escalate: "升级",
   notify: "通知",
   notified: "已通知",
   notify_failed: "通知失败",
-  notify_fallback: "通知改走群",
+  notify_fallback: "改由群通知",
   escalation_started: "开始升级",
-  escalation_exhausted: "升级耗尽",
-  no_notify_target: "无人可通知",
+  escalation_exhausted: "升级结束",
+  no_notify_target: "没有可通知对象",
   inhibited: "被抑制",
   silence_hit: "命中静默",
   suppressed: "已抑制",
   unsuppressed: "解除抑制",
 };
+
+const eventLabelEn: Record<string, string> = {
+  create: "Created",
+  ack: "Acknowledged",
+  unack: "Unacknowledged",
+  snooze: "Snoozed",
+  reassign: "Reassigned",
+  resolve: "Resolved",
+  comment: "Comment",
+  escalate: "Escalated",
+  notify: "Notify",
+  notified: "Notified",
+  notify_failed: "Notification failed",
+  notify_fallback: "Fell back to channel",
+  escalation_started: "Escalation started",
+  escalation_exhausted: "Escalation ended",
+  no_notify_target: "No notification target",
+  inhibited: "Inhibited",
+  silence_hit: "Silence matched",
+  suppressed: "Suppressed",
+  unsuppressed: "Unsuppressed",
+};
+
+/** 后端英文状态到当前语言的展示文案。 */
+export function statusLabel(status: string, locale: "zh" | "en" = "zh") {
+  return (locale === "en" ? statusLabelEn : statusLabelZh)[status] ?? status;
+}
+
+/** 时间线动作到当前语言文案。未知 action 会原样显示，避免新事件类型把页面弄空白。 */
+export function eventLabel(action: string, locale: "zh" | "en" = "zh") {
+  return (locale === "en" ? eventLabelEn : eventLabelZh)[action] ?? action;
+}
+
+/** 列表用的动态时长。未关闭故障按秒递增，方便值班台扫一眼看出拖了多久。 */
+export function incidentLiveDuration(createdAt?: string, resolvedAt?: string, now = Date.now()) {
+  if (!createdAt) return "—";
+  const start = new Date(createdAt).getTime();
+  if (Number.isNaN(start)) return "—";
+  const end = resolvedAt ? new Date(resolvedAt).getTime() : now;
+  if (Number.isNaN(end) || end < start) return "—";
+  const total = Math.floor((end - start) / 1000);
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const seconds = total % 60;
+  if (hours > 0) return `${hours}h ${String(minutes).padStart(2, "0")}m`;
+  return `${minutes}m ${String(seconds).padStart(2, "0")}s`;
+}
 
 /** 故障从创建到关闭（或此刻）持续了多久，给现场页看处理是否拖太久。 */
 export function incidentDuration(createdAt?: string, resolvedAt?: string, now = Date.now()) {
@@ -147,11 +200,14 @@ export function canUnack(status: string) {
  * 需要值班人额外注意的标签：无人认领、无人可通知、监控已恢复但故障还没关。
  * 这些不是状态机状态，而是运营侧的提醒。
  */
-export function incidentAttentionLabels(incident: Pick<Incident, "status" | "monitor_recovered" | "unclaimed" | "no_notify_target">) {
+export function incidentAttentionLabels(
+  incident: Pick<Incident, "status" | "monitor_recovered" | "unclaimed" | "no_notify_target">,
+  locale: "zh" | "en" = "zh",
+) {
   const labels: string[] = [];
-  if (incident.status === "Triggered" && incident.unclaimed) labels.push("无人认领");
-  if (incident.no_notify_target) labels.push("无人可通知");
-  if (incident.monitor_recovered && incident.status !== "Resolved") labels.push("监控已恢复");
+  if (incident.status === "Triggered" && incident.unclaimed) labels.push(locale === "en" ? "Unacknowledged" : "待认领");
+  if (incident.no_notify_target) labels.push(locale === "en" ? "No notification target" : "没有可通知对象");
+  if (incident.monitor_recovered && incident.status !== "Resolved") labels.push(locale === "en" ? "Check recovered" : "监控已恢复");
   return labels;
 }
 
@@ -171,16 +227,28 @@ export function isOpenIncident(status: string) {
 }
 
 /** 关联告警状态。接口仍是 firing/resolved，抽屉里给值班人看中文。 */
-export function alertStatusLabel(status: string) {
-  if (status === "firing") return "告警中";
-  if (status === "resolved") return "已恢复";
+export function alertStatusLabel(status: string, locale: "zh" | "en" = "zh") {
+  if (status === "firing") return locale === "en" ? "Firing" : "告警中";
+  if (status === "resolved") return locale === "en" ? "Recovered" : "已恢复";
   return status;
 }
 
-/** 拨测失败标题里的内部错误码翻成值班人能看懂的话。 */
-export function displayIncidentTitle(title: string) {
+/** 监控失败标题里的内部错误码翻成值班人能看懂的话。 */
+export function displayIncidentTitle(title: string, locale: "zh" | "en" = "zh") {
+  if (locale === "en") {
+    return title
+      .replace("拨测失败：private_target_denied", "Check failed: private target is not allowed")
+      .replace("拨测失败：target_denied", "Check failed: target is not allowed")
+      .replace("拨测失败：missing_name", "Check failed: host name is missing")
+      .replace("监控失败：private_target_denied", "Check failed: private target is not allowed")
+      .replace("监控失败：target_denied", "Check failed: target is not allowed")
+      .replace("监控失败：missing_name", "Check failed: host name is missing");
+  }
   return title
-    .replace("拨测失败：private_target_denied", "拨测失败：内网目标不允许探测")
-    .replace("拨测失败：target_denied", "拨测失败：目标不允许探测")
-    .replace("拨测失败：missing_name", "拨测失败：缺少域名");
+    .replace("拨测失败：private_target_denied", "监控失败：不允许探测内网目标")
+    .replace("拨测失败：target_denied", "监控失败：不允许探测该目标")
+    .replace("拨测失败：missing_name", "监控失败：缺少域名")
+    .replace("监控失败：private_target_denied", "监控失败：不允许探测内网目标")
+    .replace("监控失败：target_denied", "监控失败：不允许探测该目标")
+    .replace("监控失败：missing_name", "监控失败：缺少域名");
 }

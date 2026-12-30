@@ -162,6 +162,18 @@ insert into heartbeats (monitor_id, received_at) values ($1, $2);
 -- name: LatestHeartbeat :one
 select * from heartbeats where monitor_id = $1 order by received_at desc limit 1;
 
+-- name: ListRecentHeartbeats :many
+select * from heartbeats
+where monitor_id = $1
+order by received_at desc
+limit $2;
+
+-- name: ListHeartbeatsSince :many
+select * from heartbeats
+where monitor_id = $1
+  and received_at >= $2
+order by received_at desc;
+
 -- name: CreateProbeTestRequest :one
 insert into probe_test_requests (probe_id, monitor_id, monitor_type, spec, timeout_seconds)
 values ($1, $2, $3, $4, $5)

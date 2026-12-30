@@ -74,9 +74,9 @@ export function IntegrationDetailPage({ isAdmin }: { isAdmin: boolean }) {
     setNoEvent(String(item.no_event_after_seconds ?? 0));
   }, [item]);
 
-  if (!id) return <StatusNotice title="找不到这条集成" nextStep="回到集成中心重新打开。" />;
+  if (!id) return <StatusNotice title="找不到这条集成" nextStep="回到集成页重新打开。" />;
   if (detailQuery.isLoading) return <p className="text-sm text-muted-foreground">正在加载集成详情</p>;
-  if (detailQuery.isError || !item) return <StatusNotice title="集成加载失败" nextStep="回到集成中心刷新后再试。" />;
+  if (detailQuery.isError || !item) return <StatusNotice title="集成加载失败" nextStep="回到集成页刷新后再试。" />;
 
   const ingestURL = `${window.location.origin}${item.ingest_path || "/api/v1/webhook"}`;
   const sourceName = catalogTitle[item.source || item.type] ?? item.source ?? item.type;
@@ -135,7 +135,7 @@ export function IntegrationDetailPage({ isAdmin }: { isAdmin: boolean }) {
         <div>
           <p className="text-xs text-muted-foreground">
             <Link className="underline" to="/integrations">
-              集成中心
+              集成
             </Link>
             {" / 详情"}
           </p>
@@ -146,7 +146,7 @@ export function IntegrationDetailPage({ isAdmin }: { isAdmin: boolean }) {
           </p>
         </div>
         <Button type="button" variant="outline" asChild>
-          <Link to="/integrations">返回集成中心</Link>
+          <Link to="/integrations">返回集成</Link>
         </Button>
       </div>
 

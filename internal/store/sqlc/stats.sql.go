@@ -11,6 +11,72 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const avgStatsHumanMTTASeconds = `-- name: AvgStatsHumanMTTASeconds :one
+select coalesce(avg(extract(epoch from (first_ack_at - created_at))), 0)::float8
+from (
+  select
+    i.created_at,
+    coalesce(
+      (
+        select e.created_at
+        from incident_events e
+        where e.incident_id = i.id
+          and e.action = 'ack'
+        order by e.created_at, e.id
+        limit 1
+      ),
+      i.acknowledged_at
+    ) as first_ack_at
+  from incidents i
+  where i.created_at >= $1
+    and i.created_at < $2
+    and i.acknowledged_at is not null
+    and coalesce(i.resolve_reason, '') <> 'auto_resolved'
+    and ($3::uuid is null or i.service_id = $3)
+) acked
+where first_ack_at is not null
+`
+
+type AvgStatsHumanMTTASecondsParams struct {
+	FromTime  pgtype.Timestamptz
+	ToTime    pgtype.Timestamptz
+	ServiceID pgtype.UUID
+}
+
+// 只统计人工认领的故障。自动恢复且无人介入的不计入。
+func (q *Queries) AvgStatsHumanMTTASeconds(ctx context.Context, arg AvgStatsHumanMTTASecondsParams) (float64, error) {
+	row := q.db.QueryRow(ctx, avgStatsHumanMTTASeconds, arg.FromTime, arg.ToTime, arg.ServiceID)
+	var column_1 float64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const avgStatsHumanMTTRSeconds = `-- name: AvgStatsHumanMTTRSeconds :one
+select coalesce(avg(extract(epoch from (resolved_at - created_at))), 0)::float8
+from incidents
+where created_at >= $1
+  and created_at < $2
+  and status = 'Resolved'
+  and resolved_at is not null
+  and acknowledged_at is not null
+  and coalesce(resolve_reason, '') <> 'auto_resolved'
+  and ($3::uuid is null or service_id = $3)
+`
+
+type AvgStatsHumanMTTRSecondsParams struct {
+	FromTime  pgtype.Timestamptz
+	ToTime    pgtype.Timestamptz
+	ServiceID pgtype.UUID
+}
+
+// 只统计人工认领后关闭的故障，排除自动恢复噪音。
+func (q *Queries) AvgStatsHumanMTTRSeconds(ctx context.Context, arg AvgStatsHumanMTTRSecondsParams) (float64, error) {
+	row := q.db.QueryRow(ctx, avgStatsHumanMTTRSeconds, arg.FromTime, arg.ToTime, arg.ServiceID)
+	var column_1 float64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const avgStatsMTTASeconds = `-- name: AvgStatsMTTASeconds :one
 select coalesce(avg(extract(epoch from (first_ack_at - created_at))), 0)::float8
 from (
@@ -192,6 +258,57 @@ func (q *Queries) CountStatsIncidents(ctx context.Context, arg CountStatsInciden
 	return count, err
 }
 
+const countStatsNoiseIncidents = `-- name: CountStatsNoiseIncidents :one
+select count(*) from incidents
+where created_at >= $1
+  and created_at < $2
+  and (
+    resolve_reason = 'auto_resolved'
+    or (status = 'Resolved' and acknowledged_at is null)
+  )
+  and ($3::uuid is null or service_id = $3)
+`
+
+type CountStatsNoiseIncidentsParams struct {
+	FromTime  pgtype.Timestamptz
+	ToTime    pgtype.Timestamptz
+	ServiceID pgtype.UUID
+}
+
+// 自动恢复，或未认领就被关闭，都算无效打扰。
+func (q *Queries) CountStatsNoiseIncidents(ctx context.Context, arg CountStatsNoiseIncidentsParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countStatsNoiseIncidents, arg.FromTime, arg.ToTime, arg.ServiceID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countStatsOffHoursIncidents = `-- name: CountStatsOffHoursIncidents :one
+select count(*) from incidents
+where created_at >= $1
+  and created_at < $2
+  and (
+    extract(dow from timezone('Asia/Shanghai', created_at)) in (0, 6)
+    or extract(hour from timezone('Asia/Shanghai', created_at)) >= 22
+    or extract(hour from timezone('Asia/Shanghai', created_at)) < 8
+  )
+  and ($3::uuid is null or service_id = $3)
+`
+
+type CountStatsOffHoursIncidentsParams struct {
+	FromTime  pgtype.Timestamptz
+	ToTime    pgtype.Timestamptz
+	ServiceID pgtype.UUID
+}
+
+// 夜间 22:00-08:00 或周末，按 Asia/Shanghai 计。
+func (q *Queries) CountStatsOffHoursIncidents(ctx context.Context, arg CountStatsOffHoursIncidentsParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countStatsOffHoursIncidents, arg.FromTime, arg.ToTime, arg.ServiceID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countStatsResolvedIncidents = `-- name: CountStatsResolvedIncidents :one
 select count(*) from incidents
 where created_at >= $1
@@ -211,6 +328,345 @@ func (q *Queries) CountStatsResolvedIncidents(ctx context.Context, arg CountStat
 	var count int64
 	err := row.Scan(&count)
 	return count, err
+}
+
+const listStatsAlertTitleCounts = `-- name: ListStatsAlertTitleCounts :many
+with alert_counts as (
+  select
+    a.fingerprint,
+    a.service_id,
+    count(*)::bigint as alert_count,
+    (array_agg(a.title order by a.starts_at desc, a.id desc))[1] as alert_title
+  from alerts a
+  where a.starts_at >= $1
+    and a.starts_at < $2
+    and ($3::uuid is null or a.service_id = $3)
+  group by a.fingerprint, a.service_id
+),
+incident_stats as (
+  select
+    i.fingerprint,
+    i.service_id,
+    count(*)::bigint as incident_count,
+    (array_agg(i.title order by i.created_at desc, i.id desc))[1] as incident_title
+  from incidents i
+  where i.created_at >= $1
+    and i.created_at < $2
+    and ($3::uuid is null or i.service_id = $3)
+  group by i.fingerprint, i.service_id
+)
+select
+  coalesce(a.fingerprint, i.fingerprint)::text as fingerprint,
+  coalesce(a.service_id, i.service_id) as service_id,
+  s.name as service_name,
+  coalesce(nullif(i.incident_title, ''), nullif(a.alert_title, ''), coalesce(a.fingerprint, i.fingerprint))::text as title,
+  coalesce(a.alert_count, i.incident_count, 0)::bigint as count
+from alert_counts a
+full outer join incident_stats i
+  on a.fingerprint = i.fingerprint
+ and a.service_id = i.service_id
+join services s on s.id = coalesce(a.service_id, i.service_id)
+order by count desc, coalesce(a.fingerprint, i.fingerprint)
+`
+
+type ListStatsAlertTitleCountsParams struct {
+	FromTime  pgtype.Timestamptz
+	ToTime    pgtype.Timestamptz
+	ServiceID pgtype.UUID
+}
+
+type ListStatsAlertTitleCountsRow struct {
+	Fingerprint string
+	ServiceID   pgtype.UUID
+	ServiceName string
+	Title       string
+	Count       int64
+}
+
+func (q *Queries) ListStatsAlertTitleCounts(ctx context.Context, arg ListStatsAlertTitleCountsParams) ([]ListStatsAlertTitleCountsRow, error) {
+	rows, err := q.db.Query(ctx, listStatsAlertTitleCounts, arg.FromTime, arg.ToTime, arg.ServiceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListStatsAlertTitleCountsRow
+	for rows.Next() {
+		var i ListStatsAlertTitleCountsRow
+		if err := rows.Scan(
+			&i.Fingerprint,
+			&i.ServiceID,
+			&i.ServiceName,
+			&i.Title,
+			&i.Count,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listStatsDailyAlertTrend = `-- name: ListStatsDailyAlertTrend :many
+select
+  to_char((timezone('Asia/Shanghai', starts_at))::date, 'YYYY-MM-DD')::text as bucket,
+  count(*)::bigint as count
+from alerts
+where starts_at >= $1
+  and starts_at < $2
+  and ($3::uuid is null or service_id = $3)
+group by 1
+order by 1
+`
+
+type ListStatsDailyAlertTrendParams struct {
+	FromTime  pgtype.Timestamptz
+	ToTime    pgtype.Timestamptz
+	ServiceID pgtype.UUID
+}
+
+type ListStatsDailyAlertTrendRow struct {
+	Bucket string
+	Count  int64
+}
+
+func (q *Queries) ListStatsDailyAlertTrend(ctx context.Context, arg ListStatsDailyAlertTrendParams) ([]ListStatsDailyAlertTrendRow, error) {
+	rows, err := q.db.Query(ctx, listStatsDailyAlertTrend, arg.FromTime, arg.ToTime, arg.ServiceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListStatsDailyAlertTrendRow
+	for rows.Next() {
+		var i ListStatsDailyAlertTrendRow
+		if err := rows.Scan(&i.Bucket, &i.Count); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listStatsDailyHumanIncidentTrend = `-- name: ListStatsDailyHumanIncidentTrend :many
+select
+  to_char((timezone('Asia/Shanghai', created_at))::date, 'YYYY-MM-DD')::text as bucket,
+  count(*)::bigint as count
+from incidents
+where created_at >= $1
+  and created_at < $2
+  and coalesce(resolve_reason, '') <> 'auto_resolved'
+  and ($3::uuid is null or service_id = $3)
+group by 1
+order by 1
+`
+
+type ListStatsDailyHumanIncidentTrendParams struct {
+	FromTime  pgtype.Timestamptz
+	ToTime    pgtype.Timestamptz
+	ServiceID pgtype.UUID
+}
+
+type ListStatsDailyHumanIncidentTrendRow struct {
+	Bucket string
+	Count  int64
+}
+
+func (q *Queries) ListStatsDailyHumanIncidentTrend(ctx context.Context, arg ListStatsDailyHumanIncidentTrendParams) ([]ListStatsDailyHumanIncidentTrendRow, error) {
+	rows, err := q.db.Query(ctx, listStatsDailyHumanIncidentTrend, arg.FromTime, arg.ToTime, arg.ServiceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListStatsDailyHumanIncidentTrendRow
+	for rows.Next() {
+		var i ListStatsDailyHumanIncidentTrendRow
+		if err := rows.Scan(&i.Bucket, &i.Count); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listStatsHourlyAlertTrend = `-- name: ListStatsHourlyAlertTrend :many
+select
+  to_char(date_trunc('hour', timezone('Asia/Shanghai', starts_at)), 'YYYY-MM-DD"T"HH24:00')::text as bucket,
+  count(*)::bigint as count
+from alerts
+where starts_at >= $1
+  and starts_at < $2
+  and ($3::uuid is null or service_id = $3)
+group by 1
+order by 1
+`
+
+type ListStatsHourlyAlertTrendParams struct {
+	FromTime  pgtype.Timestamptz
+	ToTime    pgtype.Timestamptz
+	ServiceID pgtype.UUID
+}
+
+type ListStatsHourlyAlertTrendRow struct {
+	Bucket string
+	Count  int64
+}
+
+func (q *Queries) ListStatsHourlyAlertTrend(ctx context.Context, arg ListStatsHourlyAlertTrendParams) ([]ListStatsHourlyAlertTrendRow, error) {
+	rows, err := q.db.Query(ctx, listStatsHourlyAlertTrend, arg.FromTime, arg.ToTime, arg.ServiceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListStatsHourlyAlertTrendRow
+	for rows.Next() {
+		var i ListStatsHourlyAlertTrendRow
+		if err := rows.Scan(&i.Bucket, &i.Count); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listStatsHourlyAlerts = `-- name: ListStatsHourlyAlerts :many
+select
+  extract(hour from timezone('Asia/Shanghai', starts_at))::int as hour,
+  count(*)::bigint as count
+from alerts
+where starts_at >= $1
+  and starts_at < $2
+  and ($3::uuid is null or service_id = $3)
+group by 1
+order by 1
+`
+
+type ListStatsHourlyAlertsParams struct {
+	FromTime  pgtype.Timestamptz
+	ToTime    pgtype.Timestamptz
+	ServiceID pgtype.UUID
+}
+
+type ListStatsHourlyAlertsRow struct {
+	Hour  int32
+	Count int64
+}
+
+func (q *Queries) ListStatsHourlyAlerts(ctx context.Context, arg ListStatsHourlyAlertsParams) ([]ListStatsHourlyAlertsRow, error) {
+	rows, err := q.db.Query(ctx, listStatsHourlyAlerts, arg.FromTime, arg.ToTime, arg.ServiceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListStatsHourlyAlertsRow
+	for rows.Next() {
+		var i ListStatsHourlyAlertsRow
+		if err := rows.Scan(&i.Hour, &i.Count); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listStatsHourlyHumanIncidentTrend = `-- name: ListStatsHourlyHumanIncidentTrend :many
+select
+  to_char(date_trunc('hour', timezone('Asia/Shanghai', created_at)), 'YYYY-MM-DD"T"HH24:00')::text as bucket,
+  count(*)::bigint as count
+from incidents
+where created_at >= $1
+  and created_at < $2
+  and coalesce(resolve_reason, '') <> 'auto_resolved'
+  and ($3::uuid is null or service_id = $3)
+group by 1
+order by 1
+`
+
+type ListStatsHourlyHumanIncidentTrendParams struct {
+	FromTime  pgtype.Timestamptz
+	ToTime    pgtype.Timestamptz
+	ServiceID pgtype.UUID
+}
+
+type ListStatsHourlyHumanIncidentTrendRow struct {
+	Bucket string
+	Count  int64
+}
+
+func (q *Queries) ListStatsHourlyHumanIncidentTrend(ctx context.Context, arg ListStatsHourlyHumanIncidentTrendParams) ([]ListStatsHourlyHumanIncidentTrendRow, error) {
+	rows, err := q.db.Query(ctx, listStatsHourlyHumanIncidentTrend, arg.FromTime, arg.ToTime, arg.ServiceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListStatsHourlyHumanIncidentTrendRow
+	for rows.Next() {
+		var i ListStatsHourlyHumanIncidentTrendRow
+		if err := rows.Scan(&i.Bucket, &i.Count); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listStatsHourlyIncidents = `-- name: ListStatsHourlyIncidents :many
+select
+  extract(hour from timezone('Asia/Shanghai', created_at))::int as hour,
+  count(*)::bigint as count
+from incidents
+where created_at >= $1
+  and created_at < $2
+  and ($3::uuid is null or service_id = $3)
+group by 1
+order by 1
+`
+
+type ListStatsHourlyIncidentsParams struct {
+	FromTime  pgtype.Timestamptz
+	ToTime    pgtype.Timestamptz
+	ServiceID pgtype.UUID
+}
+
+type ListStatsHourlyIncidentsRow struct {
+	Hour  int32
+	Count int64
+}
+
+func (q *Queries) ListStatsHourlyIncidents(ctx context.Context, arg ListStatsHourlyIncidentsParams) ([]ListStatsHourlyIncidentsRow, error) {
+	rows, err := q.db.Query(ctx, listStatsHourlyIncidents, arg.FromTime, arg.ToTime, arg.ServiceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListStatsHourlyIncidentsRow
+	for rows.Next() {
+		var i ListStatsHourlyIncidentsRow
+		if err := rows.Scan(&i.Hour, &i.Count); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listStatsTopFingerprints = `-- name: ListStatsTopFingerprints :many
@@ -255,20 +711,151 @@ func (q *Queries) ListStatsTopFingerprints(ctx context.Context, arg ListStatsTop
 	return items, nil
 }
 
+const listStatsTopGovernance = `-- name: ListStatsTopGovernance :many
+with alert_counts as (
+  select
+    a.fingerprint,
+    a.service_id,
+    count(*)::bigint as alert_count,
+    (array_agg(a.title order by a.starts_at desc, a.id desc))[1] as alert_title
+  from alerts a
+  where a.starts_at >= $1
+    and a.starts_at < $2
+    and ($3::uuid is null or a.service_id = $3)
+  group by a.fingerprint, a.service_id
+),
+incident_stats as (
+  select
+    i.fingerprint,
+    i.service_id,
+    count(*)::bigint as incident_count,
+    count(*) filter (
+      where i.status = 'Resolved' and coalesce(i.resolve_reason, '') = 'auto_resolved'
+    )::bigint as auto_resolved,
+    count(*) filter (where i.status = 'Resolved')::bigint as resolved,
+    coalesce(
+      avg(extract(epoch from (i.resolved_at - i.created_at)))
+        filter (where i.status = 'Resolved' and i.resolved_at is not null),
+      0
+    )::float8 as avg_resolve_seconds,
+    (array_agg(i.title order by i.created_at desc, i.id desc))[1] as incident_title,
+    (array_agg(i.id order by i.created_at desc, i.id desc))[1] as sample_incident_id
+  from incidents i
+  where i.created_at >= $1
+    and i.created_at < $2
+    and ($3::uuid is null or i.service_id = $3)
+  group by i.fingerprint, i.service_id
+),
+merged as (
+  select
+    coalesce(a.fingerprint, i.fingerprint)::text as fingerprint,
+    coalesce(a.service_id, i.service_id) as service_id,
+    coalesce(a.alert_count, i.incident_count, 0)::bigint as count,
+    coalesce(nullif(i.incident_title, ''), nullif(a.alert_title, ''), coalesce(a.fingerprint, i.fingerprint))::text as title,
+    coalesce(i.auto_resolved, 0)::bigint as auto_resolved,
+    coalesce(i.resolved, 0)::bigint as resolved,
+    coalesce(i.avg_resolve_seconds, 0)::float8 as avg_resolve_seconds,
+    i.sample_incident_id
+  from alert_counts a
+  full outer join incident_stats i
+    on a.fingerprint = i.fingerprint
+   and a.service_id = i.service_id
+)
+select
+  m.fingerprint,
+  m.service_id,
+  s.name as service_name,
+  m.title,
+  m.count,
+  m.auto_resolved,
+  m.resolved,
+  m.avg_resolve_seconds,
+  m.sample_incident_id::uuid as sample_incident_id
+from merged m
+join services s on s.id = m.service_id
+order by m.count desc, m.fingerprint
+limit 10
+`
+
+type ListStatsTopGovernanceParams struct {
+	FromTime  pgtype.Timestamptz
+	ToTime    pgtype.Timestamptz
+	ServiceID pgtype.UUID
+}
+
+type ListStatsTopGovernanceRow struct {
+	Fingerprint       string
+	ServiceID         pgtype.UUID
+	ServiceName       string
+	Title             string
+	Count             int64
+	AutoResolved      int64
+	Resolved          int64
+	AvgResolveSeconds float64
+	SampleIncidentID  pgtype.UUID
+}
+
+func (q *Queries) ListStatsTopGovernance(ctx context.Context, arg ListStatsTopGovernanceParams) ([]ListStatsTopGovernanceRow, error) {
+	rows, err := q.db.Query(ctx, listStatsTopGovernance, arg.FromTime, arg.ToTime, arg.ServiceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListStatsTopGovernanceRow
+	for rows.Next() {
+		var i ListStatsTopGovernanceRow
+		if err := rows.Scan(
+			&i.Fingerprint,
+			&i.ServiceID,
+			&i.ServiceName,
+			&i.Title,
+			&i.Count,
+			&i.AutoResolved,
+			&i.Resolved,
+			&i.AvgResolveSeconds,
+			&i.SampleIncidentID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listStatsUserAcks = `-- name: ListStatsUserAcks :many
 select
-  ack_user_id as user_id,
+  acked.ack_user_id as user_id,
+  u.display_name,
   count(*)::bigint as ack_count,
   coalesce(
-    avg(extract(epoch from (resolved_at - acknowledged_at)))
-      filter (where status = 'Resolved' and resolved_at is not null and acknowledged_at is not null),
+    avg(extract(epoch from (acked.resolved_at - acked.first_ack_at)))
+      filter (where acked.status = 'Resolved' and acked.resolved_at is not null and acked.first_ack_at is not null),
     0
-  )::float8 as avg_handle_seconds
+  )::float8 as avg_handle_seconds,
+  count(*) filter (
+    where extract(dow from timezone('Asia/Shanghai', acked.first_ack_at)) in (0, 6)
+      or extract(hour from timezone('Asia/Shanghai', acked.first_ack_at)) >= 22
+      or extract(hour from timezone('Asia/Shanghai', acked.first_ack_at)) < 8
+  )::bigint as off_hours_ack_count
 from (
   select
     i.status,
     i.acknowledged_at,
     i.resolved_at,
+    coalesce(
+      (
+        select e.created_at
+        from incident_events e
+        where e.incident_id = i.id
+          and e.action = 'ack'
+        order by e.created_at, e.id
+        limit 1
+      ),
+      i.acknowledged_at
+    ) as first_ack_at,
     coalesce(
       (
         select e.actor_id
@@ -287,9 +874,10 @@ from (
     and i.acknowledged_at is not null
     and ($3::uuid is null or i.service_id = $3)
 ) acked
-where ack_user_id is not null
-group by ack_user_id
-order by ack_count desc, ack_user_id
+join users u on u.id = acked.ack_user_id
+where acked.ack_user_id is not null
+group by acked.ack_user_id, u.display_name
+order by ack_count desc, acked.ack_user_id
 `
 
 type ListStatsUserAcksParams struct {
@@ -300,8 +888,10 @@ type ListStatsUserAcksParams struct {
 
 type ListStatsUserAcksRow struct {
 	UserID           pgtype.UUID
+	DisplayName      string
 	AckCount         int64
 	AvgHandleSeconds float64
+	OffHoursAckCount int64
 }
 
 func (q *Queries) ListStatsUserAcks(ctx context.Context, arg ListStatsUserAcksParams) ([]ListStatsUserAcksRow, error) {
@@ -313,7 +903,74 @@ func (q *Queries) ListStatsUserAcks(ctx context.Context, arg ListStatsUserAcksPa
 	var items []ListStatsUserAcksRow
 	for rows.Next() {
 		var i ListStatsUserAcksRow
-		if err := rows.Scan(&i.UserID, &i.AckCount, &i.AvgHandleSeconds); err != nil {
+		if err := rows.Scan(
+			&i.UserID,
+			&i.DisplayName,
+			&i.AckCount,
+			&i.AvgHandleSeconds,
+			&i.OffHoursAckCount,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listStatsUserResolves = `-- name: ListStatsUserResolves :many
+select
+  resolved.resolve_user_id as user_id,
+  u.display_name,
+  count(*)::bigint as resolve_count
+from (
+  select
+    (
+      select e.actor_id
+      from incident_events e
+      where e.incident_id = i.id
+        and e.action = 'resolve'
+        and e.actor_id is not null
+      order by e.created_at, e.id
+      limit 1
+    ) as resolve_user_id
+  from incidents i
+  where i.created_at >= $1
+    and i.created_at < $2
+    and i.status = 'Resolved'
+    and coalesce(i.resolve_reason, '') <> 'auto_resolved'
+    and ($3::uuid is null or i.service_id = $3)
+) resolved
+join users u on u.id = resolved.resolve_user_id
+where resolved.resolve_user_id is not null
+group by resolved.resolve_user_id, u.display_name
+order by resolve_count desc, resolved.resolve_user_id
+`
+
+type ListStatsUserResolvesParams struct {
+	FromTime  pgtype.Timestamptz
+	ToTime    pgtype.Timestamptz
+	ServiceID pgtype.UUID
+}
+
+type ListStatsUserResolvesRow struct {
+	UserID       pgtype.UUID
+	DisplayName  string
+	ResolveCount int64
+}
+
+func (q *Queries) ListStatsUserResolves(ctx context.Context, arg ListStatsUserResolvesParams) ([]ListStatsUserResolvesRow, error) {
+	rows, err := q.db.Query(ctx, listStatsUserResolves, arg.FromTime, arg.ToTime, arg.ServiceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListStatsUserResolvesRow
+	for rows.Next() {
+		var i ListStatsUserResolvesRow
+		if err := rows.Scan(&i.UserID, &i.DisplayName, &i.ResolveCount); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

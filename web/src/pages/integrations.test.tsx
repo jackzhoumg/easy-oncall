@@ -70,7 +70,7 @@ test("integrations page shows sources and channels without an all filter", async
     </QueryClientProvider>,
   );
 
-  expect(await screen.findByRole("heading", { name: "集成中心" })).toBeInTheDocument();
+  expect(await screen.findByRole("heading", { name: "集成" })).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "全部" })).not.toBeInTheDocument();
   expect(screen.getByText("Alertmanager")).toBeInTheDocument();
   expect(await screen.findByText("hook")).toBeInTheDocument();

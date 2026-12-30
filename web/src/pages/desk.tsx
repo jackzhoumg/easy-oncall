@@ -14,6 +14,7 @@ import {
 } from "@/features/incidents/queries";
 import { canAck, canResolve, isOpenIncident, type Incident } from "@/features/incidents/types";
 import { ApiError, apiJson } from "@/lib/api";
+import { useLocale } from "@/lib/i18n";
 import { isTypingTarget } from "@/lib/time";
 
 /** 把值班台主数据加载错误翻译成提示文案。401/403 和普通网络失败要分开说。 */
@@ -47,6 +48,7 @@ function sortOldest(items: Incident[]) {
  * 故障列表靠 React Query 的 refetchInterval 轮询，新告警进来后不必手动刷新。
  */
 export function DeskPage() {
+  const { t } = useLocale();
   const meQuery = useMeQuery();
   const usersQuery = useUsersQuery();
   const schedulesQuery = useSchedulesQuery();
@@ -139,18 +141,18 @@ export function DeskPage() {
           : oncallNames.join("、");
 
   return (
-    <section className="space-y-8">
+    <section className="space-y-5">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="text-lg font-medium tracking-tight">值班台</h1>
-          <p className="mt-1 text-[13px] text-muted-foreground">先处理未认领，再看自己的待办。</p>
+          <h1 className="text-lg font-medium tracking-tight">{t("deskTitle")}</h1>
+          <p className="mt-1 text-[13px] text-muted-foreground">{t("deskLead")}</p>
         </div>
-        <p className="font-data text-xs tabular-nums text-muted-foreground">A 认领 · R 关闭</p>
+        <p className="font-data text-xs tabular-nums text-muted-foreground">{t("deskHotkeys")}</p>
       </div>
 
       <div className="flex flex-wrap items-end gap-x-10 gap-y-5 pb-1">
         <div className="min-w-40">
-          <p className="text-xs text-muted-foreground">当前值班人</p>
+          <p className="text-xs text-muted-foreground">{t("currentOncall")}</p>
           {schedulesQuery.isError ? (
             <div className="mt-2 space-y-2">
               <StatusNotice title="排班加载失败" nextStep={errorCopy.schedules} />
@@ -182,9 +184,9 @@ export function DeskPage() {
           ) : null}
         </div>
         {[
-          { label: "未认领", count: escalating.length, target: "desk-escalating" },
-          { label: "分给我", count: mine.length, target: "desk-mine" },
-          { label: "未关闭", count: open.length, target: "desk-open" },
+          { label: t("unacked"), count: escalating.length, target: "desk-escalating", hot: true },
+          { label: t("assignedToMe"), count: mine.length, target: "desk-mine", hot: false },
+          { label: t("stillOpen"), count: open.length, target: "desk-open", hot: false },
         ].map((item) => (
           <button
             key={item.label}
@@ -195,7 +197,7 @@ export function DeskPage() {
             <span className="block text-xs text-muted-foreground">{item.label}</span>
             <span
               className={`mt-1 block font-data text-2xl tabular-nums tracking-tight ${
-                item.label === "未认领" && item.count > 0 ? "text-p1" : ""
+                item.hot && item.count > 0 ? "text-p1" : ""
               }`}
             >
               {item.count}
@@ -204,7 +206,7 @@ export function DeskPage() {
         ))}
       </div>
 
-      {loading ? <p className="text-sm text-muted-foreground">正在加载值班台</p> : null}
+      {loading ? <p className="text-sm text-muted-foreground">{t("loadingDesk")}</p> : null}
       {actionFailed ? <StatusNotice title="处理失败" nextStep={errorCopy.action} /> : null}
       {loadError ? (
         <div className="space-y-2">

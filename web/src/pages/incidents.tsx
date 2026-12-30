@@ -15,6 +15,7 @@ import {
 } from "@/features/incidents/queries";
 import { canAck, canResolve } from "@/features/incidents/types";
 import { ApiError } from "@/lib/api";
+import { useLocale } from "@/lib/i18n";
 import { isTypingTarget } from "@/lib/time";
 
 /** 把故障列表加载错误翻译成提示。401 要重新登录，403 说明当前角色看不到这批数据。 */
@@ -33,6 +34,7 @@ function incidentsError(error: unknown) {
  * 把选中故障写进 URL，刷新或从命令面板跳过来都能恢复同一条详情。
  */
 export function IncidentsPage() {
+  const { t } = useLocale();
   const [searchParams, setSearchParams] = useSearchParams();
   const [page, setPage] = useState(1);
   const [serviceId, setServiceId] = useState("");
@@ -174,25 +176,25 @@ export function IncidentsPage() {
   }
 
   return (
-    <section className="space-y-6">
+    <section className="space-y-4">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="text-lg font-medium tracking-tight">故障</h1>
-          <p className="mt-1 text-[13px] text-muted-foreground">默认先看未认领。点开一行后在右侧处理。</p>
+          <h1 className="text-lg font-medium tracking-tight">{t("incidentsTitle")}</h1>
+          <p className="mt-1 text-[13px] text-muted-foreground">{t("incidentsLead")}</p>
         </div>
         <div className="flex items-center gap-3">
-          <p className="font-data text-sm tabular-nums text-muted-foreground">{total} 条</p>
+          <p className="font-data text-sm tabular-nums text-muted-foreground">{total} {t("incidentCount")}</p>
           <Button type="button" variant="ghost" onClick={() => setShowCreate((current) => !current)}>
-            {showCreate ? "收起手工创建" : "手工创建"}
+            {showCreate ? t("hideManual") : t("createManual")}
           </Button>
         </div>
       </div>
 
       <div className="flex flex-wrap gap-1">
         {[
-          { id: "all", label: "全部" },
-          { id: "mine", label: "分给我" },
-          { id: "my_teams", label: "我的团队" },
+          { id: "all", label: t("scopeAll") },
+          { id: "mine", label: t("scopeMine") },
+          { id: "my_teams", label: t("scopeTeams") },
         ].map((item) => (
           <Button
             key={item.id}
@@ -262,7 +264,7 @@ export function IncidentsPage() {
       {showCreate ? (
         <form className="surface grid gap-4 p-5 md:grid-cols-4" onSubmit={(event) => void onCreate(event)}>
           <div className="space-y-1">
-            <Label htmlFor="manual-incident-title">手工创建故障</Label>
+            <Label htmlFor="manual-incident-title">故障标题</Label>
             <Input
               id="manual-incident-title"
               value={createTitle}
@@ -318,12 +320,12 @@ export function IncidentsPage() {
               setQuery(event.target.value);
               setPage(1);
             }}
-            placeholder="搜索标题"
+            placeholder={t("filterSearch")}
             className="h-8 w-40"
           />
         </label>
         <label className="flex items-center gap-2 text-xs text-muted-foreground">
-          服务
+          {t("service")}
           <select
             value={serviceId}
             onChange={(event) => {
@@ -331,7 +333,7 @@ export function IncidentsPage() {
               setPage(1);
             }}
           >
-            <option value="">全部</option>
+            <option value="">{t("all")}</option>
             {(servicesQuery.data?.items ?? []).map((service) => (
               <option key={service.id} value={service.id}>
                 {service.name}
@@ -340,7 +342,7 @@ export function IncidentsPage() {
           </select>
         </label>
         <label className="flex items-center gap-2 text-xs text-muted-foreground">
-          级别
+          {t("severity")}
           <select
             value={severity}
             onChange={(event) => {
@@ -348,14 +350,14 @@ export function IncidentsPage() {
               setPage(1);
             }}
           >
-            <option value="">全部</option>
+            <option value="">{t("all")}</option>
             <option value="P1">P1</option>
             <option value="P2">P2</option>
             <option value="P3">P3</option>
           </select>
         </label>
         <label className="flex items-center gap-2 text-xs text-muted-foreground">
-          状态
+          {t("status")}
           <select
             value={status}
             onChange={(event) => {
@@ -363,12 +365,12 @@ export function IncidentsPage() {
               setPage(1);
             }}
           >
-            <option value="">全部</option>
-            <option value="Triggered">未认领</option>
-            <option value="Acknowledged">已认领</option>
-            <option value="Snoozed">已延时</option>
-            <option value="Resolved">已关闭</option>
-            <option value="Suppressed">已抑制</option>
+            <option value="">{t("all")}</option>
+            <option value="Triggered">{t("unackedStatus")}</option>
+            <option value="Acknowledged">{t("ackedStatus")}</option>
+            <option value="Snoozed">{t("snoozedStatus")}</option>
+            <option value="Resolved">{t("resolvedStatus")}</option>
+            <option value="Suppressed">{t("suppressedStatus")}</option>
           </select>
         </label>
         <Button type="button" variant="ghost" size="sm" onClick={() => setShowTime((current) => !current)}>
@@ -436,7 +438,7 @@ export function IncidentsPage() {
       {!incidentsQuery.isLoading && !incidentsQuery.isError && items.length === 0 ? (
         <StatusNotice
           title="空列表"
-          nextStep={status === "Triggered" ? "当前没有未认领故障。把状态改成全部，可以查看已认领和已关闭的记录。" : emptyCopy.incidents}
+          nextStep={status === "Triggered" ? "当前没有未认领故障。把状态改成全部，可以查看已认领和已解决的记录。" : emptyCopy.incidents}
         />
       ) : null}
 

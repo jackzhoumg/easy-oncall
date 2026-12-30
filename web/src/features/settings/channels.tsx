@@ -178,7 +178,7 @@ export function ChannelsPanel({ isAdmin }: { isAdmin: boolean }) {
 
       {/* 新建渠道表单默认收起。日常是测通知和看启用状态，不是每次都新建。 */}
       {isAdmin && creating ? (
-      <form className="space-y-4 surface p-5" onSubmit={(event) => void submit(event)}>
+      <form className="space-y-4 surface px-4 py-3" onSubmit={(event) => void submit(event)}>
         <div className="grid gap-3 md:grid-cols-2">
           <div className="space-y-1">
             <Label htmlFor="channel-name">名称</Label>

@@ -44,8 +44,25 @@ func TestOverviewEmptyWindowIsZero(t *testing.T) {
 	if got.MTTASeconds != 0 || got.MTTRSeconds != 0 || got.AckRate != 0 || got.EscalateRate != 0 || got.AutoResolveRate != 0 {
 		t.Fatalf("rates = %+v", got)
 	}
-	if len(got.TopFingerprints) != 0 || len(got.UserStats) != 0 {
+	if len(got.TopFingerprints) != 0 || len(got.UserStats) != 0 || len(got.TopAlerts) != 0 {
 		t.Fatalf("lists = %+v", got)
+	}
+	if len(got.Hourly) != 24 {
+		t.Fatalf("hourly = %d, want 24", len(got.Hourly))
+	}
+	if got.TrendGrain != "day" {
+		t.Fatalf("trend_grain = %s, want day", got.TrendGrain)
+	}
+	if len(got.Trend) == 0 || len(got.PrevTrend) != len(got.Trend) {
+		t.Fatalf("trend = %d prev = %d", len(got.Trend), len(got.PrevTrend))
+	}
+	for _, bucket := range got.Trend {
+		if bucket.AlertCount != 0 || bucket.HumanIncidentCount != 0 {
+			t.Fatalf("empty trend bucket = %+v", bucket)
+		}
+	}
+	if len(got.AlertDeltas) != 0 {
+		t.Fatalf("alert_deltas = %+v", got.AlertDeltas)
 	}
 }
 
@@ -97,6 +114,9 @@ func TestOverviewCountsNoiseMTTAMTTRAndRates(t *testing.T) {
 	}
 	if got.MTTASeconds != 30 {
 		t.Fatalf("mtta_seconds = %v, want 30", got.MTTASeconds)
+	}
+	if got.HumanMTTASeconds != 30 {
+		t.Fatalf("human_mtta_seconds = %v, want 30", got.HumanMTTASeconds)
 	}
 	if got.MTTRSeconds != 105 {
 		t.Fatalf("mttr_seconds = %v, want 105", got.MTTRSeconds)
@@ -156,6 +176,149 @@ func TestOverviewTopFingerprintsLimitTen(t *testing.T) {
 	}
 	if got.TopFingerprints[0].Fingerprint != "fp-l" || got.TopFingerprints[0].Count != 12 {
 		t.Fatalf("top = %+v, want fp-l count 12", got.TopFingerprints[0])
+	}
+}
+
+func TestOverviewGovernanceMetrics(t *testing.T) {
+	h := newStatsHarness(t)
+	loc := time.FixedZone("Asia/Shanghai", 8*3600)
+	localNow := h.now.In(loc)
+	night := time.Date(localNow.Year(), localNow.Month(), localNow.Day(), 3, 0, 0, 0, loc)
+	if !night.Before(h.now) {
+		night = night.Add(-24 * time.Hour)
+	}
+	from := night.Add(-2 * time.Hour)
+	to := night.Add(3 * time.Hour)
+
+	for i := 0; i < 9; i++ {
+		created := night.Add(time.Duration(i) * time.Minute)
+		resolved := created.Add(20 * time.Second)
+		h.insertAlert("Redis Connection Timeout", created)
+		h.insertIncident("Redis Connection Timeout", created, incidentTimes{
+			resolvedAt: &resolved,
+			reason:     "auto_resolved",
+			status:     "Resolved",
+		})
+	}
+	created := night.Add(30 * time.Minute)
+	ackedAt := created.Add(18 * time.Second)
+	resolvedAt := created.Add(6 * time.Minute)
+	human := h.insertIncident("Checkout API 5xx", created, incidentTimes{
+		ackedAt:    &ackedAt,
+		resolvedAt: &resolvedAt,
+		reason:     "manual",
+		status:     "Resolved",
+		assignee:   h.memberID,
+	})
+	h.insertAckEvent(human, h.memberID, ackedAt)
+	h.insertNotified(human, "escalate")
+	h.insertAlert("Checkout API 5xx", night.Add(30*time.Minute))
+
+	got, err := Overview(context.Background(), h.db, Query{From: ts(from), To: ts(to)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.NoiseRatio != 0.9 {
+		t.Fatalf("noise_ratio = %v, want 0.9", got.NoiseRatio)
+	}
+	if got.OffHoursPages != 10 {
+		t.Fatalf("off_hours_pages = %d, want 10", got.OffHoursPages)
+	}
+	if got.HumanMTTRSeconds != 360 {
+		t.Fatalf("human_mttr_seconds = %v, want 360", got.HumanMTTRSeconds)
+	}
+	if got.EscalateRate != 0.1 {
+		t.Fatalf("escalate_rate = %v, want 0.1", got.EscalateRate)
+	}
+	if len(got.TopAlerts) == 0 || got.TopAlerts[0].Title != "Redis Connection Timeout" {
+		t.Fatalf("top_alerts = %+v", got.TopAlerts)
+	}
+	if !got.TopAlerts[0].Flapping {
+		t.Fatalf("expected flapping on %+v", got.TopAlerts[0])
+	}
+	if got.Hourly[3].Count == 0 {
+		t.Fatalf("hourly[3] = %+v", got.Hourly)
+	}
+}
+
+func TestOverviewTrendDeltasAndUserLoad(t *testing.T) {
+	h := newStatsHarness(t)
+	loc := time.FixedZone("Asia/Shanghai", 8*3600)
+	to := time.Date(2026, 12, 30, 18, 0, 0, 0, loc)
+	from := to.Add(-72 * time.Hour)
+	prevFrom := from.Add(-72 * time.Hour)
+
+	for i := 0; i < 2; i++ {
+		h.insertAlert("Redis Connection Timeout", prevFrom.Add(time.Duration(i+1)*time.Hour))
+	}
+	for i := 0; i < 5; i++ {
+		h.insertAlert("Checkout API 5xx", prevFrom.Add(time.Duration(i+1)*time.Hour))
+	}
+	for i := 0; i < 5; i++ {
+		h.insertAlert("Redis Connection Timeout", from.Add(time.Duration(i+1)*time.Hour))
+	}
+	h.insertAlert("Checkout API 5xx", from.Add(2*time.Hour))
+
+	night := time.Date(2026, 12, 29, 3, 0, 0, 0, loc)
+	ackedAt := night.Add(20 * time.Second)
+	resolvedAt := night.Add(4 * time.Minute)
+	human := h.insertIncident("Redis Connection Timeout", night, incidentTimes{
+		ackedAt:    &ackedAt,
+		resolvedAt: &resolvedAt,
+		reason:     "manual",
+		status:     "Resolved",
+		assignee:   h.memberID,
+	})
+	h.insertAckEvent(human, h.memberID, ackedAt)
+	h.insertResolveEvent(human, h.memberID, resolvedAt)
+
+	autoResolved := night.Add(30 * time.Minute)
+	autoDone := autoResolved.Add(15 * time.Second)
+	h.insertIncident("Checkout API 5xx", autoResolved, incidentTimes{
+		resolvedAt: &autoDone,
+		reason:     "auto_resolved",
+		status:     "Resolved",
+	})
+
+	got, err := Overview(context.Background(), h.db, Query{From: ts(from), To: ts(to)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.TrendGrain != "day" {
+		t.Fatalf("trend_grain = %s, want day", got.TrendGrain)
+	}
+	var alertSum, humanSum, prevSum int64
+	for _, bucket := range got.Trend {
+		alertSum += bucket.AlertCount
+		humanSum += bucket.HumanIncidentCount
+	}
+	for _, bucket := range got.PrevTrend {
+		prevSum += bucket.AlertCount
+	}
+	if alertSum != 6 {
+		t.Fatalf("trend alerts = %d, want 6", alertSum)
+	}
+	if humanSum != 1 {
+		t.Fatalf("trend human incidents = %d, want 1", humanSum)
+	}
+	if prevSum != 7 {
+		t.Fatalf("prev trend alerts = %d, want 7", prevSum)
+	}
+	if len(got.AlertDeltas) < 2 {
+		t.Fatalf("alert_deltas = %+v", got.AlertDeltas)
+	}
+	if got.AlertDeltas[0].Title != "Checkout API 5xx" || got.AlertDeltas[0].Delta != -4 {
+		t.Fatalf("top delta = %+v, want Checkout -4", got.AlertDeltas[0])
+	}
+	if got.AlertDeltas[1].Title != "Redis Connection Timeout" || got.AlertDeltas[1].Delta != 3 {
+		t.Fatalf("second delta = %+v, want Redis +3", got.AlertDeltas[1])
+	}
+	if len(got.UserStats) != 1 {
+		t.Fatalf("user_stats = %+v", got.UserStats)
+	}
+	row := got.UserStats[0]
+	if row.DisplayName != "Member" || row.AckCount != 1 || row.ResolveCount != 1 || row.OffHoursAckCount != 1 {
+		t.Fatalf("user load = %+v", row)
 	}
 }
 
@@ -477,6 +640,17 @@ func (h *statsHarness) insertAckEvent(incidentID, actor pgtype.UUID, at time.Tim
 	_, err := h.db.Exec(context.Background(), `
 		insert into incident_events (incident_id, actor_id, source, action, detail, created_at)
 		values ($1, $2, 'ui', 'ack', '{}', $3)
+	`, incidentID, actor, at)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+func (h *statsHarness) insertResolveEvent(incidentID, actor pgtype.UUID, at time.Time) {
+	h.t.Helper()
+	_, err := h.db.Exec(context.Background(), `
+		insert into incident_events (incident_id, actor_id, source, action, detail, created_at)
+		values ($1, $2, 'ui', 'resolve', '{}', $3)
 	`, incidentID, actor, at)
 	if err != nil {
 		h.t.Fatal(err)

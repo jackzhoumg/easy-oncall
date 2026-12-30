@@ -61,7 +61,7 @@ test("resolves incident from the row without opening drawer", async () => {
   renderWithQuery(
     <IncidentList items={[{ id: "inc-1", title: "HighError", status: "Triggered", severity: "P1", version: 3 }]} />,
   );
-  await userEvent.click(screen.getByRole("button", { name: "关闭" }));
+  await userEvent.click(screen.getByRole("button", { name: "解决" }));
   expect(fetchMock).toHaveBeenCalledWith("/api/v1/incidents/inc-1/resolve", expect.anything());
   expect(screen.queryByRole("dialog", { name: "故障详情" })).not.toBeInTheDocument();
 });
@@ -90,8 +90,8 @@ test("shows unclaimed, no-notify, and monitor recovered labels", () => {
       ]}
     />,
   );
-  expect(screen.getByText("无人认领")).toBeInTheDocument();
-  expect(screen.getByText("无人可通知")).toBeInTheDocument();
+  expect(screen.getByText("待认领")).toBeInTheDocument();
+  expect(screen.getByText("没有可通知对象")).toBeInTheDocument();
   expect(screen.getByText("监控已恢复")).toBeInTheDocument();
 });
 
@@ -162,7 +162,7 @@ test("shows action failure and retry next step when row ack fails", async () => 
   );
   await userEvent.click(screen.getByRole("button", { name: "认领" }));
   expect(await screen.findByText("处理失败")).toBeInTheDocument();
-  expect(screen.getByText("刷新列表后重试，或打开详情确认当前状态。")).toBeInTheDocument();
+  expect(screen.getByText("请刷新列表后重试，或打开详情确认当前状态。")).toBeInTheDocument();
   expect(screen.queryByText("故障列表加载失败。检查网络后重试，或回到值班台看待办。")).not.toBeInTheDocument();
 });
 
@@ -193,7 +193,7 @@ test("shows drawer action failure without reusing list-load copy", async () => {
   const drawer = await screen.findByRole("dialog", { name: "故障详情" });
   await userEvent.click(within(drawer).getByRole("button", { name: "认领" }));
   expect(await within(drawer).findByText("处理失败")).toBeInTheDocument();
-  expect(within(drawer).getByText("刷新列表后重试，或打开详情确认当前状态。")).toBeInTheDocument();
+  expect(within(drawer).getByText("请刷新列表后重试，或打开详情确认当前状态。")).toBeInTheDocument();
   expect(within(drawer).queryByText("故障列表加载失败。检查网络后重试，或回到值班台看待办。")).not.toBeInTheDocument();
 });
 
@@ -221,7 +221,7 @@ test("explains user directory failure in the drawer reassignment area", async ()
   await userEvent.click(screen.getByRole("button", { name: "HighError" }));
   const drawer = await screen.findByRole("dialog", { name: "故障详情" });
   expect(await within(drawer).findByText("用户列表加载失败")).toBeInTheDocument();
-  expect(within(drawer).getByText("检查网络后重试。故障仍可处理；转交前请先刷新用户列表。")).toBeInTheDocument();
+  expect(within(drawer).getByText("请检查网络后重试。故障仍可处理；转交前请先刷新用户列表。")).toBeInTheDocument();
   expect(within(drawer).getByRole("button", { name: "重试" })).toBeInTheDocument();
 });
 
@@ -330,5 +330,5 @@ test("shows drawer-open hotkey ack failure inside the drawer", async () => {
 
   await user.keyboard("a");
   expect(await within(drawer).findByText("处理失败")).toBeInTheDocument();
-  expect(within(drawer).getByText("刷新列表后重试，或打开详情确认当前状态。")).toBeInTheDocument();
+  expect(within(drawer).getByText("请刷新列表后重试，或打开详情确认当前状态。")).toBeInTheDocument();
 });

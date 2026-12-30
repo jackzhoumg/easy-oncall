@@ -31,8 +31,8 @@ test("shows empty monitor guidance", async () => {
     }),
   );
   renderPage();
-  expect(await screen.findByRole("heading", { name: "拨测" })).toBeInTheDocument();
-  expect(await screen.findByText("还没有监控")).toBeInTheDocument();
+  expect(await screen.findByRole("heading", { name: "监控" })).toBeInTheDocument();
+  expect(await screen.findByText("还没有检查项")).toBeInTheDocument();
 });
 
 test("shows monitor heartbeat and 24h uptime", async () => {
@@ -108,5 +108,5 @@ test("shows monitor heartbeat and 24h uptime", async () => {
   renderPage();
   expect((await screen.findAllByText("API 健康检查")).length).toBeGreaterThan(0);
   expect((await screen.findAllByText("99.2%")).length).toBeGreaterThan(0);
-  expect((await screen.findAllByLabelText("最近检查心跳条")).length).toBeGreaterThan(0);
+  expect(await screen.findAllByLabelText("最近检查记录")).toHaveLength(1);
 });

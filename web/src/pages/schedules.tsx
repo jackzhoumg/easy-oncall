@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { emptyCopy, errorCopy, forbiddenCopy, StatusNotice } from "@/components/status-notice";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -22,6 +22,7 @@ import { buildTimelineSlots } from "@/features/schedules/rotation";
 import type { EscalationPolicy, EscalationStep, ScheduleDetail, ScheduleOverride, TeamItem } from "@/features/schedules/types";
 import { WeekTimeline, type TimelineSlot } from "@/features/schedules/week-timeline";
 import { ApiError } from "@/lib/api";
+import { useLocale } from "@/lib/i18n";
 import {
   formatShanghai,
   fromShanghaiInput,
@@ -54,10 +55,10 @@ function pageError(error: unknown, loadTitle: string, loadNext: string) {
 }
 
 /** 把轮转枚举翻成页面文案。按小时轮转时带上间隔，方便核对配置。 */
-function rotationLabel(schedule: ScheduleDetail) {
-  if (schedule.rotation === "daily") return "按天轮转";
-  if (schedule.rotation === "weekly") return "按周轮转";
-  return `每 ${schedule.interval_hours ?? "?"} 小时轮转`;
+function rotationLabel(schedule: ScheduleDetail, locale: "zh" | "en" = "zh") {
+  if (schedule.rotation === "daily") return locale === "en" ? "Daily rotation" : "按天轮转";
+  if (schedule.rotation === "weekly") return locale === "en" ? "Weekly rotation" : "按周轮转";
+  return locale === "en" ? `Every ${schedule.interval_hours ?? "?"} hours` : `每 ${schedule.interval_hours ?? "?"} 小时轮转`;
 }
 
 /** 升级策略至少保留一级，默认通知排班、等待 5 分钟。 */
@@ -68,6 +69,17 @@ function emptyStep(): EscalationStep {
 /** 覆盖窗口已过结束时间则视为历史，只读。 */
 function overrideEnded(override: ScheduleOverride, now = Date.now()) {
   return new Date(override.ends_at).getTime() <= now;
+}
+
+function formatHandoffCountdown(handoffAt: string | undefined, now: number) {
+  if (!handoffAt) return "—";
+  const target = new Date(handoffAt).getTime();
+  if (Number.isNaN(target)) return "—";
+  const remain = Math.max(0, target - now);
+  const hours = Math.floor(remain / 3_600_000);
+  const minutes = Math.floor((remain % 3_600_000) / 60_000);
+  const seconds = Math.floor((remain % 60_000) / 1000);
+  return `${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
 }
 
 /** 两个时间段有交集：覆盖开始早于时段结束，且覆盖结束晚于时段开始。 */
@@ -103,6 +115,7 @@ function markEndedSlots(slots: TimelineSlot[], overrides: ScheduleOverride[]) {
  * 时间一律按 Asia/Shanghai 展示和提交。非管理员只能看，不能改。
  */
 export function SchedulesPage() {
+  const { t, locale } = useLocale();
   // React Query：页面挂载时并行拉当前用户、名单、排班、策略、团队、渠道。
   // 写操作成功后由 mutations 里的 invalidateQueries 刷新这些缓存。
   const meQuery = useMeQuery();
@@ -190,6 +203,12 @@ export function SchedulesPage() {
   });
   const [overrideNotice, setOverrideNotice] = useState<string | null>(null);
   const [teamForm, setTeamForm] = useState({ id: "", name: "", member_ids: [] as string[] });
+  const [now, setNow] = useState(() => Date.now());
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   /** 把当前排班填进表单。starts_at 从 UTC ISO 转成上海本地 datetime-local 值。 */
   function fillScheduleForm(schedule: ScheduleDetail) {
@@ -411,18 +430,16 @@ export function SchedulesPage() {
     <section className="space-y-5">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="text-lg font-medium tracking-tight">排班</h1>
-          <p className="mt-1 text-sm text-muted-foreground">
-            周视图默认看未来 7 天，也可展开到 14 天或切换月视图。点击某一段即可做临时覆盖。编辑以桌面为主。
-          </p>
+          <h1 className="text-lg font-medium tracking-tight">{t("schedulesTitle")}</h1>
+          <p className="mt-1 text-sm text-muted-foreground">{t("schedulesLead")}</p>
         </div>
         <p className="font-data text-sm text-muted-foreground">Asia/Shanghai</p>
       </div>
       <div className="flex flex-wrap gap-2">
         {[
-          { id: "schedule", label: "值班表" },
-          { id: "teams", label: "团队" },
-          { id: "policies", label: "升级策略" },
+          { id: "schedule", label: t("scheduleTab") },
+          { id: "teams", label: t("teamsTab") },
+          { id: "policies", label: t("policiesTab") },
         ].map((item) => (
           <Button
             key={item.id}
@@ -490,53 +507,71 @@ export function SchedulesPage() {
       {selected ? (
         <div className="space-y-4">
           {/* 当前值班人来自后端 /oncall，不是前端自己按轮转算，保证和通知目标一致。 */}
-          <div className="grid gap-3 md:grid-cols-3">
-            <div className="surface px-5 py-5">
-              <p className="text-xs text-muted-foreground">当前值班人</p>
-              {oncallQuery.isLoading ? (
-                <p className="mt-1 text-sm text-muted-foreground">正在读取值班人</p>
-              ) : oncallQuery.isError && oncallQuery.error instanceof ApiError && oncallQuery.error.status === 400 ? (
-                <StatusNotice
-                  title="当前没有值班人"
-                  nextStep="排班已存在，但此刻算不出值班人。请管理员检查参与人和开始时间。"
-                />
-              ) : oncallQuery.isError ? (
-                <StatusNotice title="值班人加载失败" nextStep={errorCopy.oncall} />
-              ) : (
-                <p className="mt-1 text-lg font-semibold">{oncallName ?? "—"}</p>
-              )}
-              <p className="mt-2 font-data text-xs text-muted-foreground">
-                {oncallQuery.data?.override ? "临时覆盖中 · " : ""}
-                {rotationLabel(selected)} · 开始 {formatShanghai(selected.starts_at)}
+          <div className="surface flex flex-wrap items-center justify-between gap-4 px-4 py-3">
+            <div className="flex min-w-0 flex-wrap items-center gap-6">
+              <div>
+                <p className="text-[11px] text-muted-foreground">{t("schedulePrimary")}</p>
+                {oncallQuery.isLoading ? (
+                  <p className="mt-1 text-sm text-muted-foreground">{t("loadingOncall")}</p>
+                ) : oncallQuery.isError && oncallQuery.error instanceof ApiError && oncallQuery.error.status === 400 ? (
+                  <StatusNotice
+                    title="当前没有值班人"
+                    nextStep="排班已存在，但此刻算不出值班人。请管理员检查参与人和开始时间。"
+                  />
+                ) : oncallQuery.isError ? (
+                  <StatusNotice title="值班人加载失败" nextStep={errorCopy.oncall} />
+                ) : (
+                  <p className="mt-1 text-[15px] font-medium">{oncallName ?? "—"}</p>
+                )}
+              </div>
+              <div>
+                <p className="text-[11px] text-muted-foreground">{t("scheduleSecondary")}</p>
+                <p className="mt-1 text-[15px] font-medium">{nextOncallName ?? "—"}</p>
+              </div>
+              <div>
+                <p className="text-[11px] text-muted-foreground">{t("scheduleHandoff")}</p>
+                <p className="mt-1 font-data text-[15px] tabular-nums">{formatHandoffCountdown(oncallQuery.data?.handoff_at, now)}</p>
+                <p className="mt-0.5 font-data text-[11px] tabular-nums text-muted-foreground">{formatShanghai(oncallQuery.data?.handoff_at)}</p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2">
+              <p className="hidden font-data text-xs text-muted-foreground md:block">
+                {oncallQuery.data?.override ? "临时代班中 · " : ""}
+                {rotationLabel(selected, locale)}
               </p>
-            </div>
-            <div className="surface px-5 py-5">
-              <p className="text-xs text-muted-foreground">下一班</p>
-              <p className="mt-1 text-lg font-semibold">{nextOncallName ?? "—"}</p>
-              <p className="mt-2 text-xs text-muted-foreground">交接后由这位接手。单人排班时可能仍是同一人。</p>
-            </div>
-            <div className="surface px-5 py-5">
-              <p className="text-xs text-muted-foreground">交接时间</p>
-              <p className="mt-1 font-data text-lg font-semibold">{formatShanghai(oncallQuery.data?.handoff_at)}</p>
-              <p className="mt-2 text-xs text-muted-foreground">需要提前换人时，点时间轴做临时覆盖。</p>
+              {isAdmin ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() =>
+                    setOverrideDraft({
+                      user_id: usersQuery.data?.items[0]?.id ?? "",
+                      starts_at: toShanghaiInput(new Date().toISOString()),
+                      ends_at: toShanghaiInput(oncallQuery.data?.handoff_at ?? new Date(Date.now() + 8 * 3600_000).toISOString()),
+                    })
+                  }
+                >
+                  {t("override")}
+                </Button>
+              ) : null}
             </div>
           </div>
 
           {/* 周视图默认 7 天，月视图看当月；slots 会按 days 重新切段。 */}
           <div className="flex flex-wrap gap-2">
             <Button type="button" variant={view === "week" ? "default" : "outline"} onClick={() => setView("week")}>
-              周视图
+              {t("weekView")}
             </Button>
             <Button type="button" variant={view === "month" ? "default" : "outline"} onClick={() => setView("month")}>
-              月视图
+              {t("monthView")}
             </Button>
             {view === "week" ? (
               <>
                 <Button type="button" variant={horizon === 7 ? "secondary" : "ghost"} onClick={() => setHorizon(7)}>
-                  近 7 天
+                  {t("last7Days")}
                 </Button>
                 <Button type="button" variant={horizon === 14 ? "secondary" : "ghost"} onClick={() => setHorizon(14)}>
-                  近 14 天
+                  {t("last14Days")}
                 </Button>
               </>
             ) : null}
@@ -559,14 +594,14 @@ export function SchedulesPage() {
           )}
 
           {!isAdmin ? (
-            <StatusNotice title="只读排班" nextStep="排班由管理员维护。需要改值班或临时覆盖时，请联系管理员。" />
+            <StatusNotice title="只读排班" nextStep="排班由管理员维护。需要改值班或临时代班时，请联系管理员。" />
           ) : null}
 
           {/* 覆盖列表：已结束的只能看；未结束的管理员可改可删。时间用 formatShanghai 展示。 */}
           <div className="space-y-2">
-            <h2 className="text-sm font-medium">临时覆盖</h2>
+            <h2 className="text-sm font-medium">{t("overrides")}</h2>
             {(overridesQuery.data ?? []).length === 0 && !overridesQuery.isError ? (
-              <StatusNotice title="还没有覆盖" nextStep="点击时间轴上的某一段，指定替班人和时间窗口。" />
+              <StatusNotice title={t("noOverrides")} nextStep={t("noOverridesNext")} />
             ) : (
               <ul className="divide-y divide-border surface">
                 {(overridesQuery.data ?? []).map((item) => {
@@ -619,7 +654,7 @@ export function SchedulesPage() {
       {/* 覆盖表单：datetime-local 填的是上海本地时间，submitOverride 再转 UTC。 */}
       {overrideDraft && selected ? (
         <form className="space-y-3 surface p-4" onSubmit={(event) => void submitOverride(event)}>
-          <h2 className="text-sm font-medium">{overrideDraft.override ? "修改临时覆盖" : "新建临时覆盖"}</h2>
+          <h2 className="text-sm font-medium">{overrideDraft.override ? "修改临时代班" : "新建临时代班"}</h2>
           <div className="grid gap-3 md:grid-cols-3">
             <label className="space-y-1 text-sm">
               替班人

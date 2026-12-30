@@ -553,6 +553,38 @@ func (q *Queries) ListEnabledMonitors(ctx context.Context) ([]Monitor, error) {
 	return items, nil
 }
 
+const listHeartbeatsSince = `-- name: ListHeartbeatsSince :many
+select id, monitor_id, received_at from heartbeats
+where monitor_id = $1
+  and received_at >= $2
+order by received_at desc
+`
+
+type ListHeartbeatsSinceParams struct {
+	MonitorID  pgtype.UUID
+	ReceivedAt pgtype.Timestamptz
+}
+
+func (q *Queries) ListHeartbeatsSince(ctx context.Context, arg ListHeartbeatsSinceParams) ([]Heartbeat, error) {
+	rows, err := q.db.Query(ctx, listHeartbeatsSince, arg.MonitorID, arg.ReceivedAt)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Heartbeat
+	for rows.Next() {
+		var i Heartbeat
+		if err := rows.Scan(&i.ID, &i.MonitorID, &i.ReceivedAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listMonitorProbeIDs = `-- name: ListMonitorProbeIDs :many
 select probe_id from monitor_probes where monitor_id = $1
 `
@@ -821,6 +853,38 @@ func (q *Queries) ListProbeMonitors(ctx context.Context, probeID pgtype.UUID) ([
 			&i.DeletedAt,
 			&i.UpdatedAt,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listRecentHeartbeats = `-- name: ListRecentHeartbeats :many
+select id, monitor_id, received_at from heartbeats
+where monitor_id = $1
+order by received_at desc
+limit $2
+`
+
+type ListRecentHeartbeatsParams struct {
+	MonitorID pgtype.UUID
+	Limit     int32
+}
+
+func (q *Queries) ListRecentHeartbeats(ctx context.Context, arg ListRecentHeartbeatsParams) ([]Heartbeat, error) {
+	rows, err := q.db.Query(ctx, listRecentHeartbeats, arg.MonitorID, arg.Limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Heartbeat
+	for rows.Next() {
+		var i Heartbeat
+		if err := rows.Scan(&i.ID, &i.MonitorID, &i.ReceivedAt); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
