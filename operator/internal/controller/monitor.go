@@ -89,7 +89,15 @@ func (r *MonitorReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 			_ = r.Status().Update(ctx, &mon)
 			return ctrl.Result{}, err
 		}
-		_ = r.Platform.Do(http.MethodPost, "/api/v1/monitors/"+mon.Status.PlatformID+"/resume", map[string]any{}, nil)
+		// 删除 CR 只会停用平台 Monitor。CR 还在但平台侧被停用时才恢复。
+		// 已启用的 Monitor 不能每次同步都 resume，否则会清掉连续失败计数。
+		if !out.Enabled {
+			if err := r.Platform.Do(http.MethodPost, "/api/v1/monitors/"+mon.Status.PlatformID+"/resume", map[string]any{}, &out); err != nil {
+				mon.Status.Message = err.Error()
+				_ = r.Status().Update(ctx, &mon)
+				return ctrl.Result{}, err
+			}
+		}
 	}
 
 	mon.Status.PlatformID = out.ID
